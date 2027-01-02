@@ -522,10 +522,25 @@ const (
 	// WorkspaceConditionCredentialsStaged (Epic 72 / design 0058 §4.6):
 	// every stageable bound BYO llm-provider credential is sealed into
 	// its llm-relay envelope Secret and a scoped token is staged in the
-	// workspace-namespace handoff Secret. True carries the staged revision
-	// in its message. Only set when relay-only key delivery is enabled
-	// (relayOnlyKeyDelivery.enabled — absent otherwise, mixed-fleet W15).
+	// workspace-namespace handoff Secret ("sealed and sent"). True
+	// carries the staged revision in its message. Written ONLY by the
+	// controller's staging pass. It does NOT say the pod received the
+	// credentials — that is CredentialsDelivered. Only set when
+	// relay-only key delivery is enabled (relayOnlyKeyDelivery.enabled —
+	// absent otherwise, mixed-fleet W15).
 	WorkspaceConditionCredentialsStaged WorkspaceConditionType = "CredentialsStaged"
+	// WorkspaceConditionCredentialsDelivered (design 0061 §6 / M4, split
+	// from CredentialsStaged): the last secret batch the API built for
+	// the pod carried usable relay credentials. True/CredentialsDelivered
+	// on a clean relay batch; False/<relay degrade reason>
+	// (relay_staging_not_ready, relay_fallback_delivery) when the batch
+	// delivered no relay credentials. Written ONLY by the API's
+	// pod-bootstrap path (SetCredentialsDeliveredCondition); the
+	// controller never touches it, so a degrade survives reconciles.
+	// This is the condition that predicts whether the workspace's AI
+	// calls work. Absent when relay-only key delivery is disabled (W15)
+	// and until the pod's first batch.
+	WorkspaceConditionCredentialsDelivered WorkspaceConditionType = "CredentialsDelivered"
 	// WorkspaceConditionCredentialStale (Epic 72 / design 0058 §4.6): a
 	// staged credential fails closed at resolve time — token expired,
 	// staged envelope Secret absent, batch not applying the staged
@@ -587,6 +602,9 @@ const (
 	// ReasonCredentialsStaged: all stageable bound providers sealed +
 	// tokened; the message carries the staged revision.
 	ReasonCredentialsStaged = "CredentialsStaged"
+	// ReasonCredentialsDelivered: CredentialsDelivered=True — the pod's
+	// last batch carried usable relay credentials.
+	ReasonCredentialsDelivered = "CredentialsDelivered"
 	// ReasonStageFailed: the staging pass itself failed (credential source
 	// unreachable, mint-key/pub Secret trouble, seal or mint error) —
 	// surfaced on CredentialsStaged=False.

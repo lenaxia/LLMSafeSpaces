@@ -92,6 +92,15 @@ Four mechanisms. No fifth. The trimmed candidates are recorded in §9 with their
 
 **Tests:** degrade → `CredentialsStaged=False/relay_staging_not_ready` on the CRD; clean batch → back to `True`; M2 fallback → `False/relay_fallback_delivery` (the migration visible per-workspace).
 
+**Amendment (2027-01-01, tsk-noble-geyser-pricks — owner decision 2026-12-31: split the condition).** Reusing `CredentialsStaged` gave the condition two writers: the controller's staging pass sets `True/CredentialsStaged` on every successful pass, and the API's status write triggers exactly such a reconcile, so the degrade was erased within one reconcile (reproduced in envtest on main at `279c5e016`; the condition flapped and a workspace whose AI calls failed could read "staged"). One writer per condition now:
+
+| Condition | Meaning | Writer |
+|---|---|---|
+| `CredentialsStaged` | sealed into `llm-relay` and a token handed off ("sealed and sent") | controller staging pass only |
+| `CredentialsDelivered` | the pod's last secret batch carried usable relay credentials — **the one that predicts whether AI calls work** | API pod-bootstrap path only (`v1.SetCredentialsDeliveredCondition`): `True/CredentialsDelivered` on a clean relay batch, `False/<degrade reason>` (`relay_staging_not_ready`, `relay_fallback_delivery`) on a relay degrade |
+
+The controller never touches `CredentialsDelivered` (pinned by `controller/internal/workspace/staging_delivered_test.go` and `staging_delivered_envtest_test.go`); the API never writes `CredentialsStaged`. The status DTO exposes both as `relayCredentials.{staged,delivered}`. `CredentialsDelivered` is a last-batch fact: it is absent until a pod's first batch and survives suspend (the next pod's batch overwrites it).
+
 ## 7. Non-goals
 
 - **Not** re-litigating 0058's envelope/token/resolve design — the mechanisms harden its delivery, they do not alter it.

@@ -11673,6 +11673,8 @@ components:
             $ref: "#/components/schemas/WorkspaceConditionResult"
         credentialState:
           $ref: "#/components/schemas/CredentialStateResult"
+        relayCredentials:
+          $ref: "#/components/schemas/RelayCredentialsResult"
         agentHealth:
           $ref: "#/components/schemas/AgentHealthResult"
         supervisor:
@@ -11860,6 +11862,21 @@ components:
           type: string
         message:
           type: string
+    RelayCredentialsResult:
+      type: object
+      description: >
+        Relay-only key delivery, both halves side by side. Absent when
+        relay-only delivery is disabled. `staged` is the controller's
+        CredentialsStaged condition (credentials sealed into llm-relay and
+        a token handed off); `delivered` is the API's CredentialsDelivered
+        condition (the pod's last secret batch carried usable relay
+        credentials). `delivered` predicts whether AI calls work: a
+        workspace can be staged=True and delivered=False.
+      properties:
+        staged:
+          $ref: "#/components/schemas/WorkspaceConditionResult"
+        delivered:
+          $ref: "#/components/schemas/WorkspaceConditionResult"
     CredentialStateResult:
       type: object
       properties:

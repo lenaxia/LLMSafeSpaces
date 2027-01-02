@@ -852,7 +852,7 @@ tests:
               provider_slug: openai
             exp_annotations:
               summary: "Relay fallback delivery active (migration mode delivering raw keys)"
-              description: "Design 0061 §4 (M2): not-ready relay staging delivered pre-flip raw-key batches in the last 10m. ANY firing means the migration is still live — the staging producer is absent or tokens are expiring faster than renewal. Investigate the controller's arming (the enable line / exit 85) and the staging reconcile. Flip to strict ONLY after 7 consecutive zero-days (docs/runbooks/relay-only-flip.md)."
+              description: "Design 0061 §4 (M2): not-ready relay staging delivered pre-flip raw-key batches in the last 10m. ANY firing means the migration is still live — the staging producer is absent or tokens are expiring faster than renewal. Investigate the controller's arming (the enable line / exit 85) and the staging reconcile. Flip to strict ONLY after 7 consecutive zero-days (docs/runbooks/relay-only-flip.md). Affected workspaces show CredentialsDelivered=False/relay_fallback_delivery on their CR."
 
   - interval: 1m
     input_series:
@@ -869,7 +869,7 @@ tests:
               reason: relay_staging_not_ready
             exp_annotations:
               summary: "Fail-closed relay batches (zero LLM credentials delivered)"
-              description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector."
+              description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector. Affected workspaces show CredentialsDelivered=False/<reason> on their CR (CredentialsStaged may still read True — it is the controller's sealed-and-sent side, not delivery)."
 
   # ── Session anti-entropy S3: session-index reconcile backlog ──────────
   # A row undecided past K passes counts reap_deferred_overdue every pass

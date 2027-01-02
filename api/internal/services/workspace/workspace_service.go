@@ -1387,6 +1387,7 @@ func (s *Service) GetWorkspaceStatus(ctx context.Context, userID, workspaceID st
 	}
 
 	result.CredentialState = credStateFromConditions(crd.Status.Conditions)
+	result.RelayCredentials = relayCredentialsFromConditions(crd.Status.Conditions)
 	result.AgentHealth = agentHealthFromConditions(crd.Status.Conditions, crd.Status.LastHealthCheckAt)
 	result.Supervisor = supervisorFromCRD(crd.Status.AgentSupervisor)
 
@@ -2406,6 +2407,26 @@ func credStateFromConditions(conditions []v1.WorkspaceCondition) types.Credentia
 		}
 	}
 	return types.CredentialStateResult{Available: false, Reason: "NotChecked"}
+}
+
+// relayCredentialsFromConditions pairs the controller's CredentialsStaged
+// with the API's CredentialsDelivered; nil when relay-only delivery has
+// written neither.
+func relayCredentialsFromConditions(conditions []v1.WorkspaceCondition) *types.RelayCredentialsResult {
+	var out types.RelayCredentialsResult
+	for _, c := range conditions {
+		r := &types.WorkspaceConditionResult{Type: string(c.Type), Status: c.Status, Reason: c.Reason, Message: c.Message}
+		switch c.Type {
+		case v1.WorkspaceConditionCredentialsStaged:
+			out.Staged = r
+		case v1.WorkspaceConditionCredentialsDelivered:
+			out.Delivered = r
+		}
+	}
+	if out.Staged == nil && out.Delivered == nil {
+		return nil
+	}
+	return &out
 }
 
 var connectedRe = regexp.MustCompile(`connected=\[([^\]]*)\]`)

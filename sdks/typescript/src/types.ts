@@ -87,6 +87,13 @@ export interface WorkspaceStatusResult {
   message?: string;
   conditions?: WorkspaceCondition[];
   credentialState: { available: boolean; reason?: string; message?: string };
+  /**
+   * Relay-only key delivery (absent when disabled): `staged` is the
+   * controller's CredentialsStaged (sealed and handed off); `delivered`
+   * is the API's CredentialsDelivered (the pod's last batch carried usable
+   * relay credentials) — the one that predicts whether AI calls work.
+   */
+  relayCredentials?: { staged?: WorkspaceCondition; delivered?: WorkspaceCondition };
   agentHealth: { status: string; providersConfigured: number; agentVersion?: string };
   supervisor?: SupervisorStatus;
   /**

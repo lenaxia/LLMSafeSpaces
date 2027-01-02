@@ -7,12 +7,13 @@
 #        standalone-runnable needs the degraded state reached): tear the
 #        handoff Secret → resync → the raw canary delivers,
 #        relay_fallback_deliveries_total increments,
-#        CredentialsStaged=False/relay_fallback_delivery.
+#        CredentialsDelivered=False/relay_fallback_delivery.
 #   R2 — RECOVERY (first live pin of the recovery half of the arc): the
 #        controller's next reconcile RE-CREATES the deleted handoff
 #        (upsertRelayHandoff's NotFound→Create path, staging.go) → the
-#        fresh batch carries the TOKEN again → CredentialsStaged flips
-#        back to True (the M4 heal arm). The full arc — healthy →
+#        fresh batch carries the TOKEN again → CredentialsDelivered flips
+#        back to True (the M4 heal arm; the API's condition — the
+#        controller's CredentialsStaged is the staging side). The full arc — healthy →
 #        fallback → recovered — closes: a migration-mode blip is a
 #        bounded window, not a stranded workspace (#1548's DOA class).
 #   R3 — EXIT 85 (M1's crash-loud arming, §11 ruling 2, live): point the
@@ -78,9 +79,10 @@ config_field() { # pod field -> the canary provider's rendered value (or "")
     ' 2>/dev/null | jq -r --arg f "$1" '.provider["us61a"].options[$f] // ""' || echo ""
 }
 
-condition_row() { # -> "STATUS REASON" of CredentialsStaged (or "None")
+condition_row() { # [TYPE] -> "STATUS REASON" of TYPE (default CredentialsStaged; or "None")
+    local type="${1:-CredentialsStaged}"
     (kc get workspace "${WS}" -o jsonpath='{.status.conditions}' 2>/dev/null || echo '[]') \
-        | jq -r '[.[] | select(.type == "CredentialsStaged")][0] | (.status // "None") + " " + (.reason // "")' 2>/dev/null || echo "None "
+        | jq -r --arg t "${type}" '[.[] | select(.type == $t)][0] | (.status // "None") + " " + (.reason // "")' 2>/dev/null || echo "None "
 }
 
 force_resync() { # direct secrets-resync via a pod port-forward; suspend/activate fallback
@@ -183,17 +185,17 @@ fi
 
 fell=0
 for _ in $(seq 1 45); do
-    [[ "$(condition_row)" == "False relay_fallback_delivery" ]] && { fell=1; break; }
+    [[ "$(condition_row CredentialsDelivered)" == "False relay_fallback_delivery" ]] && { fell=1; break; }
     sleep 4
 done
 if (( fell )); then
-    ok "R1: CredentialsStaged=False/relay_fallback_delivery (the degraded state reached)"
+    ok "R1: CredentialsDelivered=False/relay_fallback_delivery (the degraded state reached)"
 else
-    note_fail "R1: CredentialsStaged='$(condition_row)' — the fallback outcome never surfaced"
+    note_fail "R1: CredentialsDelivered='$(condition_row CredentialsDelivered)' — the fallback outcome never surfaced"
 fi
 
 # -----------------------------------------------------------------------------
-log "R2 — RECOVERY: the reconcile re-creates the handoff → tokens deliver again → CredentialsStaged heals to True"
+log "R2 — RECOVERY: the reconcile re-creates the handoff → tokens deliver again → CredentialsDelivered heals to True"
 
 # Force the controller's reconcile (suspend/activate: generation bump +
 # fresh pod → fresh batch) — the deleted-handoff NotFound→Create path.
@@ -230,13 +232,13 @@ fi
 
 healed=0
 for _ in $(seq 1 45); do
-    [[ "$(condition_row)" == "True "* ]] && { healed=1; break; }
+    [[ "$(condition_row CredentialsDelivered)" == "True "* ]] && { healed=1; break; }
     sleep 4
 done
 if (( healed )); then
-    ok "R2: CredentialsStaged healed back to True (the M4 heal arm, live — the arc closes: healthy → fallback → recovered)"
+    ok "R2: CredentialsDelivered healed back to True (the M4 heal arm, live — the arc closes: healthy → fallback → recovered)"
 else
-    note_fail "R2: CredentialsStaged='$(condition_row)' — the condition never healed"
+    note_fail "R2: CredentialsDelivered='$(condition_row CredentialsDelivered)' — the condition never healed"
 fi
 
 # -----------------------------------------------------------------------------

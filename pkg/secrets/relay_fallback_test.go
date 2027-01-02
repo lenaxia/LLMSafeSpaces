@@ -13,7 +13,7 @@ package secrets
 // posture — what #1537's sweep asserts) and increments
 // relay_degraded_batches_total{workspace,reason}. The fallback surfaces
 // a NON-NIL BuildDegrade with Reason=DegradeRelayFallbackDelivery (the
-// M4 seam contract — wt-1453's CredentialsStaged hook keys on it), and
+// M4 seam contract — wt-1453's CredentialsDelivered hook (formerly CredentialsStaged) keys on it), and
 // the reason JOINS IsRelayDegrade's set (the builder owns the
 // vocabulary).
 
@@ -172,7 +172,7 @@ func TestRelayFallback_PresentHandoffUnchanged(t *testing.T) {
 }
 
 // The seam contract (wt-1453's M4): the fallback reason JOINS
-// IsRelayDegrade's set — the CredentialsStaged hook picks it up
+// IsRelayDegrade's set — the CredentialsDelivered hook picks it up
 // unchanged.
 func TestIsRelayDegrade_IncludesFallback(t *testing.T) {
 	assert.True(t, IsRelayDegrade(&BuildDegrade{Reason: DegradeRelayFallbackDelivery}))

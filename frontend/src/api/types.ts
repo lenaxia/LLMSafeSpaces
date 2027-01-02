@@ -180,6 +180,12 @@ export interface WorkspaceStatus {
   podName?: string;
   endpoint?: string;
   credentialState?: CredentialState;
+  /** Relay-only key delivery (absent when disabled): `staged` is the
+   * controller's CredentialsStaged (sealed and handed off), `delivered`
+   * the API's CredentialsDelivered (the pod's last secret batch carried
+   * usable relay credentials). `delivered` is the one that predicts
+   * whether AI calls work — staged can be True while delivered is False. */
+  relayCredentials?: RelayCredentials;
   agentHealth?: AgentHealth;
   supervisor?: SupervisorStatus;
   sessions?: AgentSessionInfo[];
@@ -202,6 +208,18 @@ export interface AgentSessionInfo {
   title?: string;
   status: string; // "idle" | "busy"
   contextUsed?: number;
+}
+
+export interface RelayCredentialCondition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface RelayCredentials {
+  staged?: RelayCredentialCondition;
+  delivered?: RelayCredentialCondition;
 }
 
 export interface CredentialState {

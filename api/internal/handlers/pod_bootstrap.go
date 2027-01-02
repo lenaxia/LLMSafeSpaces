@@ -95,7 +95,7 @@ const bootstrapContractV2 = 2
 // *secrets.SecretService.RelayOnlyEnabled). Optional by type assertion,
 // the bootstrapManifestSource pattern: an injector without it (every
 // test double, a mixed-fleet in-process builder) keeps flag-off
-// behavior — the CredentialsStaged condition stays absent (W15).
+// behavior — the CredentialsDelivered condition stays absent (W15).
 type relayFlagAware interface {
 	RelayOnlyEnabled() bool
 }
@@ -216,7 +216,7 @@ func (h *PodBootstrapHandler) SetPromptService(svc *prompt.Service) {
 	h.promptSvc = svc
 }
 
-// SetRelayOutcomeSink wires the CredentialsStaged condition writer
+// SetRelayOutcomeSink wires the CredentialsDelivered condition writer
 // (design 0061 §6/M4) after construction — the SetPromptService
 // pattern. Without it the bootstrap path never writes the condition.
 func (h *PodBootstrapHandler) SetRelayOutcomeSink(sink relayOutcomeSink) {
@@ -436,7 +436,8 @@ func (h *PodBootstrapHandler) Bootstrap(c *gin.Context) {
 			"workspaceID", req.WorkspaceID, "reason", degrade.Reason)
 	}
 	// Design 0061 §6 (M4): surface the RELAY batch outcome on the
-	// Workspace CRD as the existing CredentialsStaged condition —
+	// Workspace CRD as the CredentialsDelivered condition (the API is
+	// its only writer; the controller owns CredentialsStaged) —
 	// False/<reason> on a relay degrade, True on a clean batch. The
 	// condition mirrors the relay tier ONLY (secrets.IsRelayDegrade —
 	// the builder owns the vocabulary): a DEK-tier degrade under flag-on
@@ -459,7 +460,7 @@ func (h *PodBootstrapHandler) Bootstrap(c *gin.Context) {
 				reason = degrade.Reason
 			}
 			if err := h.relaySink.ReportRelayBatchOutcome(c.Request.Context(), req.WorkspaceID, reason); err != nil && h.logger != nil {
-				h.logger.Warn("pod-bootstrap: CredentialsStaged condition write failed",
+				h.logger.Warn("pod-bootstrap: CredentialsDelivered condition write failed",
 					"workspaceID", req.WorkspaceID, "error", err)
 			}
 		}

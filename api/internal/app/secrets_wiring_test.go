@@ -415,7 +415,7 @@ func (f *fakeBootstrapSettingsReader) GetStrings(_ context.Context, _ string) ([
 // the SetRelayOutcomeSink wiring app.go adds (design 0061 §6/M4).
 // Without it, deleting the app.go call compiles, passes every handler
 // test (which wire their own sink), and silently kills the
-// CredentialsStaged condition on flag-on deployments — the exact
+// CredentialsDelivered condition on flag-on deployments — the exact
 // silent-death class LoggerWired/SettingsReaderWired guard against.
 // Mirrors their approach.
 func TestPodBootstrapHandler_RelaySinkWired(t *testing.T) {
@@ -443,7 +443,7 @@ func TestPodBootstrapHandler_RelaySinkWired(t *testing.T) {
 	h.SetRelayOutcomeSink(&fakeRelayOutcomeSink{})
 
 	if !h.HasRelayOutcomeSink() {
-		t.Fatalf("SetRelayOutcomeSink must populate the handler so the relay batch outcome reaches the CredentialsStaged condition; " +
+		t.Fatalf("SetRelayOutcomeSink must populate the handler so the relay batch outcome reaches the CredentialsDelivered condition; " +
 			"otherwise design 0061 M4 is dead code in production")
 	}
 }

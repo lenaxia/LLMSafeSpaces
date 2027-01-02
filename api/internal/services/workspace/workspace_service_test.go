@@ -1371,6 +1371,34 @@ func TestCredStateFromConditions(t *testing.T) {
 	}
 }
 
+// The status DTO shows both relay credential conditions side by side:
+// staged (controller) and delivered (API) are independent — a staged
+// workspace whose last batch delivered nothing must read as not
+// delivered, never as fine.
+func TestRelayCredentialsFromConditions(t *testing.T) {
+	assert.Nil(t, relayCredentialsFromConditions(nil), "flag-off: neither condition, no slice")
+	assert.Nil(t, relayCredentialsFromConditions([]v1.WorkspaceCondition{{Type: v1.WorkspaceConditionCredentialsAvailable, Status: "True"}}))
+
+	got := relayCredentialsFromConditions([]v1.WorkspaceCondition{
+		{Type: v1.WorkspaceConditionCredentialsStaged, Status: "True", Reason: v1.ReasonCredentialsStaged, Message: "1 provider(s) staged at revision r1"},
+		{Type: v1.WorkspaceConditionCredentialsDelivered, Status: "False", Reason: "relay_staging_not_ready", Message: "not delivered"},
+	})
+	require.NotNil(t, got)
+	require.NotNil(t, got.Staged)
+	require.NotNil(t, got.Delivered)
+	assert.Equal(t, "True", got.Staged.Status)
+	assert.Equal(t, "CredentialsStaged", got.Staged.Type)
+	assert.Equal(t, "False", got.Delivered.Status)
+	assert.Equal(t, "relay_staging_not_ready", got.Delivered.Reason)
+	assert.Equal(t, "CredentialsDelivered", got.Delivered.Type)
+
+	onlyStaged := relayCredentialsFromConditions([]v1.WorkspaceCondition{
+		{Type: v1.WorkspaceConditionCredentialsStaged, Status: "True", Reason: v1.ReasonCredentialsStaged},
+	})
+	require.NotNil(t, onlyStaged)
+	assert.Nil(t, onlyStaged.Delivered, "no batch yet: delivered is unknown, not True")
+}
+
 func TestAgentHealthFromConditions(t *testing.T) {
 	past := metav1.NewTime(time.Now().Add(-5 * time.Minute))
 	tests := []struct {

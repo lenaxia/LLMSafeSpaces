@@ -139,11 +139,14 @@ type WorkspaceStatusResult struct {
 	Message         string                     `json:"message,omitempty"`
 	Conditions      []WorkspaceConditionResult `json:"conditions,omitempty"`
 	CredentialState CredentialStateResult      `json:"credentialState"`
-	AgentHealth     AgentHealthResult          `json:"agentHealth"`
-	Sessions        []SessionStatusItem        `json:"sessions,omitempty"`
-	ImageTag        string                     `json:"imageTag,omitempty"`
-	DiskUsedBytes   int64                      `json:"diskUsedBytes,omitempty"`
-	DiskTotalBytes  int64                      `json:"diskTotalBytes,omitempty"`
+	// RelayCredentials surfaces CredentialsStaged (controller) and
+	// CredentialsDelivered (API) side by side; nil when neither is set.
+	RelayCredentials *RelayCredentialsResult `json:"relayCredentials,omitempty"`
+	AgentHealth      AgentHealthResult       `json:"agentHealth"`
+	Sessions         []SessionStatusItem     `json:"sessions,omitempty"`
+	ImageTag         string                  `json:"imageTag,omitempty"`
+	DiskUsedBytes    int64                   `json:"diskUsedBytes,omitempty"`
+	DiskTotalBytes   int64                   `json:"diskTotalBytes,omitempty"`
 	// DiskUsedAt (#2291) is the freshness stamp of the disk pair above:
 	// the time of the controller's last SUCCESSFUL /v1/statusz read.
 	// Nil when the workspace has never been scraped. An old stamp while

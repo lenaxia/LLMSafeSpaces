@@ -50,6 +50,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     elapsed time. The same fix applies to the stamp, stage-changed,
     scope-budget (was an `Eventually` against the 5 s budget) and
     discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **A workspace whose AI calls failed for missing keys could show its
+  credentials as staged** (tsk-noble-geyser-pricks). The API wrote a
+  relay batch degrade (`relay_staging_not_ready`, `relay_fallback_delivery`)
+  onto `CredentialsStaged`, and that status write triggered a reconcile
+  whose staging pass set it back to True. Reproduced in envtest on main:
+  the degrade was gone after one reconcile.
+  - The condition is split, one writer each. The controller keeps
+    `CredentialsStaged` ("sealed and sent"). The API writes the new
+    `CredentialsDelivered` ("the pod's last batch carried usable relay
+    credentials"): True on a clean batch, False/<reason> on a degrade.
+    The API no longer writes `CredentialsStaged`.
+  - `CredentialsDelivered` is the one that predicts whether AI calls
+    work. `GET /workspaces/:id/status` returns both as
+    `relayCredentials.{staged,delivered}` (OpenAPI, Go and TS SDKs), the
+    MCP `workspace_status` tool describes them, and the chat health
+    banner warns when credentials were not delivered (and shows a staging
+    failure as detail).
+  - The `RelayDegradedBatchesActive` / `RelayFallbackDeliveryActive`
+    alerts, the relay-only flip runbook (a staged × delivered table), the
+    CRD condition docs, designs 0058/0061 and the M2/M4 and migration-
+    recovery e2e scripts now use `CredentialsDelivered` for the delivery
+    outcome.
+
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
   cleanup method" question reappeared 4 times after it was answered. A

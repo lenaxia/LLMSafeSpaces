@@ -14,8 +14,10 @@
 #        resync delivers the PRE-FLIP RAW-KEY batch (the provider key
 #        readable in agent-config.json — the migration trade, DELIBERATE
 #        and observable), relay_fallback_deliveries_total increments,
-#        and CredentialsStaged=False/relay_fallback_delivery lands on
-#        the Workspace CRD (M4's condition, wt-1453's seam).
+#        and CredentialsDelivered=False/relay_fallback_delivery lands on
+#        the Workspace CRD (M4's condition — the API's, split from the
+#        controller's CredentialsStaged so the controller's next staging
+#        pass cannot erase it).
 #
 # Environment: the standing post-flip install (relayOnlyKeyDelivery
 # defaults ON since #1534; fallbackMode defaults migration since M2) —
@@ -70,9 +72,10 @@ config_field() { # pod field -> the canary provider's rendered value (or "")
     ' 2>/dev/null | jq -r --arg f "$1" '.provider["m2e2e"].options[$f] // ""' || echo ""
 }
 
-condition_row() { # -> "STATUS REASON" of CredentialsStaged (or "None")
+condition_row() { # [TYPE] -> "STATUS REASON" of TYPE (default CredentialsStaged; or "None")
+    local type="${1:-CredentialsStaged}"
     (kc get workspace "${WS}" -o jsonpath='{.status.conditions}' 2>/dev/null || echo '[]') \
-        | jq -r '[.[] | select(.type == "CredentialsStaged")][0] | (.status // "None") + " " + (.reason // "")' 2>/dev/null || echo "None "
+        | jq -r --arg t "${type}" '[.[] | select(.type == $t)][0] | (.status // "None") + " " + (.reason // "")' 2>/dev/null || echo "None "
 }
 
 # -----------------------------------------------------------------------------
@@ -235,16 +238,16 @@ else
     note_fail "R2: the counter did not increment (existence alone: ${pre_val} → ${post_val}) — a stale series is not a fresh delivery"
 fi
 
-# CredentialsStaged=False/relay_fallback_delivery (the M4 seam contract).
+# CredentialsDelivered=False/relay_fallback_delivery (the M4 seam contract).
 fell=0
 for _ in $(seq 1 45); do
-    if [[ "$(condition_row)" == "False relay_fallback_delivery" ]]; then fell=1; break; fi
+    if [[ "$(condition_row CredentialsDelivered)" == "False relay_fallback_delivery" ]]; then fell=1; break; fi
     sleep 4
 done
 if (( fell )); then
-    ok "R2: CredentialsStaged=False/relay_fallback_delivery on the CRD (the M4 condition, the seam contract)"
+    ok "R2: CredentialsDelivered=False/relay_fallback_delivery on the CRD (the M4 condition, the seam contract)"
 else
-    note_fail "R2: CredentialsStaged='$(condition_row)' — the fallback outcome never surfaced on the CRD"
+    note_fail "R2: CredentialsDelivered='$(condition_row CredentialsDelivered)' — the fallback outcome never surfaced on the CRD"
 fi
 
 # -----------------------------------------------------------------------------

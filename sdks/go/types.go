@@ -272,7 +272,13 @@ type WorkspaceStatus struct {
 	Message         string               `json:"message,omitempty"`
 	Conditions      []WorkspaceCondition `json:"conditions,omitempty"`
 	CredentialState CredentialState      `json:"credentialState"`
-	AgentHealth     AgentHealth          `json:"agentHealth"`
+	// RelayCredentials (relay-only key delivery; nil when disabled):
+	// Staged is the controller's CredentialsStaged (sealed and handed
+	// off), Delivered the API's CredentialsDelivered (the pod's last
+	// batch carried usable relay credentials) — Delivered predicts
+	// whether AI calls work.
+	RelayCredentials *RelayCredentials `json:"relayCredentials,omitempty"`
+	AgentHealth      AgentHealth       `json:"agentHealth"`
 	// Supervisor (#1760) carries the supervisor health-watchdog's agent
 	// restart observations: lifetime restart count, the last restart's
 	// attribution (reason/verdict/lastError/at), and the suppressed
@@ -323,6 +329,12 @@ type WorkspaceCondition struct {
 	Status  string `json:"status"`
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// RelayCredentials pairs the two relay-only credential conditions.
+type RelayCredentials struct {
+	Staged    *WorkspaceCondition `json:"staged,omitempty"`
+	Delivered *WorkspaceCondition `json:"delivered,omitempty"`
 }
 
 type CredentialState struct {

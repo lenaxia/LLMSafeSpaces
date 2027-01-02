@@ -66,11 +66,11 @@ func TestUS61RecoveryE2E_RowsInOrder(t *testing.T) {
 func TestUS61RecoveryE2E_RecoveryAssertsTheFullArc(t *testing.T) {
 	src := mustReadUS61(t)
 	for _, needle := range []string{
-		`R2: the controller RE-CREATED the deleted`,   // the NotFound→Create path, live
-		`R2: the fresh batch carries the TOKEN again`, // the raw canary is gone
-		`R2: CredentialsStaged healed back to True`,   // the M4 heal arm
-		`healthy → fallback → recovered`,              // the arc, named
-		`workspace-relay-${WS}`,                       // the handoff Secret's name shape
+		`R2: the controller RE-CREATED the deleted`,    // the NotFound→Create path, live
+		`R2: the fresh batch carries the TOKEN again`,  // the raw canary is gone
+		`R2: CredentialsDelivered healed back to True`, // the M4 heal arm
+		`healthy → fallback → recovered`,               // the arc, named
+		`workspace-relay-${WS}`,                        // the handoff Secret's name shape
 	} {
 		require.Contains(t, src, needle)
 	}

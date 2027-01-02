@@ -167,4 +167,58 @@ describe("HealthBanner", () => {
     );
     expect(container.innerHTML).toBe("");
   });
+
+  // Relay-only key delivery: "delivered" predicts whether AI calls work.
+  describe("relay credentials", () => {
+    const staged = { type: "CredentialsStaged", status: "True", reason: "CredentialsStaged" };
+
+    it("renders nothing when staged and delivered", () => {
+      const { container } = render(
+        <HealthBanner
+          relayCredentials={{
+            staged,
+            delivered: { type: "CredentialsDelivered", status: "True", reason: "CredentialsDelivered" },
+          }}
+        />,
+      );
+      expect(container.innerHTML).toBe("");
+    });
+
+    it("warns when staged but not delivered (never reads as fine)", () => {
+      render(
+        <HealthBanner
+          relayCredentials={{
+            staged,
+            delivered: { type: "CredentialsDelivered", status: "False", reason: "relay_staging_not_ready" },
+          }}
+        />,
+      );
+      expect(screen.getByText(/AI credentials not delivered.*relay_staging_not_ready.*AI calls will fail/)).toBeInTheDocument();
+    });
+
+    it("names the raw-key fallback for relay_fallback_delivery", () => {
+      render(
+        <HealthBanner
+          relayCredentials={{
+            staged,
+            delivered: { type: "CredentialsDelivered", status: "False", reason: "relay_fallback_delivery" },
+          }}
+        />,
+      );
+      expect(screen.getByText(/raw-key fallback/)).toBeInTheDocument();
+    });
+
+    it("shows a staging failure as detail while delivered credentials stay in use", () => {
+      render(
+        <HealthBanner
+          relayCredentials={{
+            staged: { type: "CredentialsStaged", status: "False", reason: "StageFailed" },
+            delivered: { type: "CredentialsDelivered", status: "True", reason: "CredentialsDelivered" },
+          }}
+        />,
+      );
+      expect(screen.getByText(/Credential staging failed \(StageFailed\).*stay in use/)).toBeInTheDocument();
+      expect(screen.queryByText(/not delivered/)).toBeNull();
+    });
+  });
 });
