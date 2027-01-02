@@ -47,6 +47,7 @@ NEG_ReviewerReapStrikesEventWaiter SprintBoard  NoStrikeForReapWhileWaitingOnEve
 NEG_AnsweredStrike        FailureAccounting    AnsweredNeverStrikes
 NEG_RequeueUncapped       RequeueFairness      NeverStartedEventuallyPicked
 NEG_HarnessOfferNoDeliverability HarnessOffer NoOfferedButUnbuildable
+NEG_NoTurnDeadline        TurnLifecycle        GenerationBounded
 NEG_BlindSourceAdmits     SprintBoard          NoMintWhileMemoryBlind
 NEG_RestartUnobserved     TurnLifecycle        NoStuckBusy
 NEG_DecidedReprobed           SessionIndexReconcile  EventuallyConverges

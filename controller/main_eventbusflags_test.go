@@ -9,6 +9,9 @@ package main
 // must refuse the two malformed arms while admitting the authless one.
 
 import (
+	"github.com/lenaxia/llmsafespaces/controller/internal/workspace"
+
+	"errors"
 	"flag"
 	"testing"
 
@@ -98,4 +101,59 @@ func TestRegisterEventbusFlags_BoardPresenceV2(t *testing.T) {
 	regs = registerEventbusFlagsInto(fs)
 	require.NoError(t, fs.Parse([]string{"--board-presence-v2=false"}))
 	assert.False(t, regs.boardPresenceV2, "the parsed kill-switch MUST land in the struct the caller reads")
+}
+
+// #2585: the provider-deadline flags parse into the config the caller
+// passes to SetupControllers; -1 (the default) is unset.
+func TestRegisterProviderDeadlineFlags(t *testing.T) {
+	fs := flag.NewFlagSet("probe-deadlines", flag.ContinueOnError)
+	f := registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse(nil))
+	c := f.config()
+	assert.Nil(t, c.FirstTokenSeconds)
+	assert.Nil(t, c.StallSeconds)
+	assert.Nil(t, c.RequestSeconds)
+
+	fs = flag.NewFlagSet("probe-deadlines-set", flag.ContinueOnError)
+	f = registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse([]string{"--provider-first-token-timeout-seconds=30", "--provider-stall-timeout-seconds=0", "--provider-request-timeout-seconds=900"}))
+	c = f.config()
+	require.NotNil(t, c.FirstTokenSeconds)
+	assert.Equal(t, 30, *c.FirstTokenSeconds)
+	require.NotNil(t, c.StallSeconds)
+	assert.Equal(t, 0, *c.StallSeconds)
+	require.NotNil(t, c.RequestSeconds)
+	assert.Equal(t, 900, *c.RequestSeconds)
+}
+
+// #2631 review r1: a bound above the ceiling (the 10-digit typo that used
+// to overflow agentd's Duration into a silently disabled deadline) refuses
+// controller startup; the ceiling, 0 and unset are accepted.
+func TestProviderDeadlineFlags_ValidateRefusesOverflow(t *testing.T) {
+	for _, args := range [][]string{
+		{"--provider-first-token-timeout-seconds=9999999999"},
+		{"--provider-stall-timeout-seconds=2147484"},
+		{"--provider-request-timeout-seconds=9223372037"},
+	} {
+		fs := flag.NewFlagSet("probe-deadlines-overflow", flag.ContinueOnError)
+		f := registerProviderDeadlineFlagsInto(fs)
+		require.NoError(t, fs.Parse(args))
+		assert.Error(t, f.validate(), "%v must refuse startup", args)
+	}
+	fs := flag.NewFlagSet("probe-deadlines-ok", flag.ContinueOnError)
+	f := registerProviderDeadlineFlagsInto(fs)
+	require.NoError(t, fs.Parse([]string{"--provider-first-token-timeout-seconds=2147483", "--provider-stall-timeout-seconds=0"}))
+	assert.NoError(t, f.validate())
+	// The literal mirrors opencode.MaxProviderDeadlineSeconds (pinned on
+	// the agentd side too).
+	assert.Equal(t, int64(2147483), workspace.MaxProviderDeadlineSeconds)
+}
+
+// TestFirstStartupFlagError pins main's refuse-startup fold: the first
+// non-nil validation error wins, and all-nil admits startup.
+func TestFirstStartupFlagError(t *testing.T) {
+	first, second := errors.New("first"), errors.New("second")
+	assert.NoError(t, firstStartupFlagError(nil, nil, nil))
+	assert.Equal(t, first, firstStartupFlagError(nil, first, second))
+	assert.Equal(t, second, firstStartupFlagError(second, nil, first))
 }

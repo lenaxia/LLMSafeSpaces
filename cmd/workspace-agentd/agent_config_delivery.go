@@ -150,6 +150,9 @@ func newOpenCodeConfigWriter(path string, opts ...opencode.ConfigWriterOption) *
 	if target := agentConfigTargetDirFromEnv(); target != "" {
 		opts = append(opts, opencode.WithConfigStore(configdelivery.NewStore(filepath.Dir(path), target, esc)))
 	}
+	// #2585: every provider block this writer renders carries the
+	// provider deadlines (first token, stall, request total).
+	opts = append(opts, opencode.WithProviderDeadlines(providerDeadlinesFromEnv()))
 	w := opencode.NewConfigWriter(path, opts...)
 	ensureConfigDelivery(w, path)
 	return w
