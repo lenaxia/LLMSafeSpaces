@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.85] - 2027-01-02
+
 ### Added
 
 - **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
