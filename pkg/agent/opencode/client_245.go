@@ -509,6 +509,9 @@ func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, providerCatalogReadLimit))
 }
 
+// credentialAttemptTimeout bounds one credential-stage attempt.
+const credentialAttemptTimeout = 5 * time.Second
+
 // setAuthV2 is setAuth's 2.x arm: the provider credential through the
 // 2.x credential CRUD (CreateCredentialV2 — POST /api/credential).
 // The translation preserves the V1 verb's contract: stage the
@@ -518,9 +521,6 @@ func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 // path: DELETE + POST again — the 2.x CRUD has no value-update route
 // (PATCH /api/credential/{id} is label-only), so delete-and-recreate
 // is the overwrite translation.
-// credentialAttemptTimeout bounds one credential-stage attempt.
-const credentialAttemptTimeout = 5 * time.Second
-
 func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error {
 	value := credentialValueV2{Type: "key", Key: p.APIKey}
 	if p.BaseURL != "" {
