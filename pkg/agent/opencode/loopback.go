@@ -55,6 +55,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/testguard"
 )
 
 // SessionSummary is the canonical seam type (pkg/agent/seamclient.go)
@@ -1083,6 +1084,11 @@ type AutomationResponse struct {
 // + body out. Non-2xx returns the body as an error (the platform's error
 // JSON names the invalid field — load-bearing for tool users).
 func (c *Client) automationCall(ctx context.Context, method, path, saToken string, body []byte) (*AutomationResponse, error) {
+	// tsk-fabled-deckhand-remembers: a test binary never sends
+	// automation traffic to a non-loopback platform (testguard).
+	if err := testguard.CheckEndpoint(c.baseURL); err != nil {
+		return nil, err
+	}
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)

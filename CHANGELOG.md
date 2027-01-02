@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cmd/workspace-agentd` tests no longer change the live board when run
+  inside a workspace pod. The pod injects `LLMSAFESPACE_API_URL`,
+  `WORKSPACE_ID` and a readable bootstrap token, so a test that assumed
+  the automation deps were unset created real board projects named
+  `p1`. `TestMain` now clears that env and points the token path at a
+  location that does not exist. A new `pkg/testguard` makes every agentd
+  platform call path refuse non-loopback endpoints from a test binary,
+  unless the test sets `LLMSAFESPACES_TEST_ALLOW_LIVE_ENDPOINTS=1`. See
+  `docs/contributing/testing.md`.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.

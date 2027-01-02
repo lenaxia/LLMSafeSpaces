@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/testguard"
 )
 
 // bootstrapResponse is the JSON envelope returned by POST /internal/v1/pod-bootstrap.
@@ -251,6 +252,10 @@ func fetchBootstrapSecrets(ctx context.Context, apiURL, workspaceID, token, clie
 		ClientManifestHash: clientManifestHash,
 	})
 	if err != nil {
+		return nil, false, nil, "", nil, nil, err
+	}
+	// Test binaries never reach a live platform (testguard).
+	if err := testguard.CheckEndpoint(apiURL); err != nil {
 		return nil, false, nil, "", nil, nil, err
 	}
 
