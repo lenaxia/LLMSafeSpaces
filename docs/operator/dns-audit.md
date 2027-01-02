@@ -122,7 +122,7 @@ The exact changes are checked in as patches under `deploy/observability/dns-audi
    - `kubernetes/apps/kube-system/cilium/app/helm-release.yaml`: adds `hubble.export` (= `cilium-hubble-export.values.yaml`). Cilium agents roll (`rollOutCiliumPods: true`).
    - `kubernetes/apps/kube-system/hubble-access/` (new Flux Kustomization, `dependsOn` cilium) and `kubernetes/apps/kube-system/kustomization.yaml`: the hubble-relay and hubble-ui ingress lockdown.
    - `kubernetes/apps/monitoring/vector/app/helm-release.yaml`: the IRSA annotation, a read-only hostPath mount of `/var/run/cilium/hubble`, `AWS_REGION`, and the `dns_audit_hubble` → `dns_audit` → `dns_audit_cloudwatch` pipeline (= `vector-helmrelease.values.yaml` + `vector-dns-audit.yaml`, with `stream_name` escaped for the chart's `tpl`).
-   - `kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml`: `networkPolicy.dnsAudit.enabled: true`. This needs a chart version that includes this change.
+   - `kubernetes/apps/llmsafespaces/llmsafespaces/app/helm-release.yaml`: `networkPolicy.dnsAudit.enabled: true`. This needs a chart version that includes this change. That chart version also carries the workspace network sandbox, which refuses to render prod's `workspaceEgress.enabled: false` without `networkPolicy.cilium.enabled: true` (or `workspaceEgress.externalPolicies`); apply that sandbox values change first, or in the same commit ([networking](networking.md)).
 
    Verified offline against the pinned charts:
    - `helm template` of Cilium 1.17.6 renders `hubble-export-*` into `cilium-config`.
