@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // #1850 persistence-by-construction — the integration tier. Three
@@ -36,7 +37,7 @@ func TestIntegration_ShortIDWriteOnce(t *testing.T) {
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1850-writeonce", "ses_"+h.ID()
 
-	minted, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	minted, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.True(t, shortid.IsShortIDForm(minted), "minted %q must be a phrase", minted)
 
@@ -74,62 +75,57 @@ func TestIntegration_ShortIDWriteOnce(t *testing.T) {
 	assert.NoError(t, err, "backfilling a NULL (legacy) short_id must stay legal")
 }
 
-func TestIntegration_RowCreatingUpsertsBirthWithPhrase(t *testing.T) {
+// TestIntegration_ObservationLegsNeverBirthARow is session anti-entropy
+// ID1's real-PG pin for the six observation legs: on an id with no row
+// each answers ErrSessionUnknown and NO row exists afterwards (before
+// ID1 each was a phrase-bearing INSERT — the N4 arbitrary-id mint). On an
+// existing row each write lands and never touches the phrase.
+func TestIntegration_ObservationLegsNeverBirthARow(t *testing.T) {
 	svc, h := newIntegrationService(t)
 	ctx := h.NewContext()
-	wsID := "int-ws-1850-birth"
+	wsID := "int-ws-id1-observe-" + h.ID()
 
-	readPhrase := func(ses string) string {
-		var got string
+	rows := func(ses string) int {
+		var n int
 		require.NoError(t, svc.DB.QueryRowContext(ctx,
-			`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`,
-			wsID, ses).Scan(&got))
-		return got
+			`SELECT count(*) FROM session_index WHERE workspace_id = $1 AND session_id = $2`,
+			wsID, ses).Scan(&n))
+		return n
 	}
+	legs := map[string]func(ses string) error{
+		"UpsertSessionMessage":      func(ses string) error { return svc.UpsertSessionMessage(ctx, wsID, ses, time.Now()) },
+		"UpsertSessionTitle":        func(ses string) error { return svc.UpsertSessionTitle(ctx, wsID, ses, "t") },
+		"UpsertSessionContextUsed":  func(ses string) error { return svc.UpsertSessionContextUsed(ctx, wsID, ses, 99) },
+		"UpdateSessionLastSeen":     func(ses string) error { return svc.UpdateSessionLastSeen(ctx, wsID, ses) },
+		"UpsertSessionMessageCount": func(ses string) error { return svc.UpsertSessionMessageCount(ctx, wsID, ses, 9) },
+		"UpsertSessionParent":       func(ses string) error { return svc.UpsertSessionParent(ctx, wsID, ses, "ses_parent_up") },
+	}
+	for name, leg := range legs {
+		// A harness id and a foreign (pi-format 32-hex) id alike.
+		for _, ses := range []string{"ses_unknown_" + h.ID(), "0123456789abcdef0123456789abcdef"} {
+			assert.ErrorIs(t, leg(ses), types.ErrSessionUnknown, "%s(%s)", name, ses)
+			assert.Zero(t, rows(ses), "%s births no row for %s", name, ses)
+		}
+	}
+	phrase, err := svc.EnsureSessionPhrase(ctx, wsID, "ses_unknown_"+h.ID())
+	assert.ErrorIs(t, err, types.ErrSessionUnknown)
+	assert.Empty(t, phrase)
 
-	// Each upsert births a row that must carry a canonical phrase
-	// from birth — no phrase-less window, no lazy settlement.
-	sesMsg := "ses_msg_" + h.ID()
-	require.NoError(t, svc.UpsertSessionMessage(ctx, wsID, sesMsg, time.Now()))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesMsg)),
-		"UpsertSessionMessage birthed a row without a phrase (lazy settlement)")
-
-	sesTitle := "ses_title_" + h.ID()
-	require.NoError(t, svc.UpsertSessionTitle(ctx, wsID, sesTitle, "t"))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesTitle)),
-		"UpsertSessionTitle birthed a row without a phrase")
-
-	sesCtx := "ses_ctx_" + h.ID()
-	require.NoError(t, svc.UpsertSessionContextUsed(ctx, wsID, sesCtx, 99))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesCtx)),
-		"UpsertSessionContextUsed birthed a row without a phrase")
-
-	sesSeen := "ses_seen_" + h.ID()
-	require.NoError(t, svc.UpdateSessionLastSeen(ctx, wsID, sesSeen))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesSeen)),
-		"UpdateSessionLastSeen birthed a row without a phrase")
-
-	// Review r1 finding 3: the two upserts that were unit-pinned on
-	// SQL shape only get integration birth pins too — every birth
-	// path, no tier gap.
-	sesCount := "ses_count_" + h.ID()
-	require.NoError(t, svc.UpsertSessionMessageCount(ctx, wsID, sesCount, 9))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesCount)),
-		"UpsertSessionMessageCount birthed a row without a phrase")
-
-	sesParent := "ses_parent_" + h.ID()
-	require.NoError(t, svc.UpsertSessionParent(ctx, wsID, sesParent, "ses_parent_up"))
-	assert.True(t, shortid.IsShortIDForm(readPhrase(sesParent)),
-		"UpsertSessionParent birthed a row without a phrase")
-
-	// And the existing-phrase-wins idempotency: after the registration
-	// seam minted P1, a message upsert must NOT change it.
+	// The existing-phrase-wins idempotency: after the registry's birth
+	// minted P1, every observation lands and none changes it.
 	sesReg := "ses_reg_" + h.ID()
-	p1, err := svc.EnsureSessionRegistered(ctx, wsID, sesReg, "opencode")
+	p1, err := svc.EnsureSessionRegistered(ctx, wsID, sesReg, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
-	require.NoError(t, svc.UpsertSessionMessage(ctx, wsID, sesReg, time.Now()))
-	require.NoError(t, svc.UpsertSessionTitle(ctx, wsID, sesReg, "t2"))
-	assert.Equal(t, p1, readPhrase(sesReg), "a post-mint upsert changed the phrase (re-generation)")
+	for name, leg := range legs {
+		require.NoError(t, leg(sesReg), name)
+	}
+	var got string
+	require.NoError(t, svc.DB.QueryRowContext(ctx,
+		`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`, wsID, sesReg).Scan(&got))
+	assert.Equal(t, p1, got, "a post-birth observation changed the phrase (re-generation)")
+	again, err := svc.EnsureSessionPhrase(ctx, wsID, sesReg)
+	require.NoError(t, err)
+	assert.Equal(t, p1, again)
 }
 
 // TestIntegration_OriginalPhraseSurvivesConcurrentPostSpawnWrites is
@@ -144,7 +140,7 @@ func TestIntegration_OriginalPhraseSurvivesConcurrentPostSpawnWrites(t *testing.
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1850-race", "ses_"+h.ID()
 
-	original, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	original, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.True(t, shortid.IsShortIDForm(original))
 
@@ -196,7 +192,7 @@ func TestIntegration_ListSessionIndexCarriesCreatedAt(t *testing.T) {
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1850-created", "ses_"+h.ID()
 
-	_, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	_, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 
 	rows, err := svc.ListSessionIndex(ctx, wsID)

@@ -636,7 +636,9 @@ func boardManagerWireCall(ctx context.Context, client *opencode.Client, name, sa
 	case "board_pause_story":
 		return client.BoardManagerTaskAction(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "taskId"), "pause")
 	case "board_resume_story":
-		return client.BoardManagerTaskAction(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "taskId"), "resume")
+		// The wire body carries rerun (the explicit re-run lever past the
+		// merged-PR hold) beside requestId.
+		return client.BoardResumeTask(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "taskId"), wire)
 	case "board_import_plan":
 		return client.BoardImportPlan(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "projectId"), wire)
 	default:

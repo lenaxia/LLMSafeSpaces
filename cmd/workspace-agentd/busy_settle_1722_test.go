@@ -32,12 +32,12 @@ import (
 )
 
 // newSettleTestClient serves the session list plus a scriptable
-// /session/status live-turn registry (the #1672 busy floor input).
+// /session/status live-turn registry (the #1672 busy floor input). A nil
+// registry serves the route as 404 — unreadable, so neither the floor
+// nor the ceiling (busy_source.go) takes part and the authority settle
+// is pinned on its own.
 func newSettleTestClient(t *testing.T, registry map[string]string, ids ...string) *OpenCodeClient {
 	t.Helper()
-	if registry == nil {
-		registry = map[string]string{}
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/provider":
@@ -45,6 +45,10 @@ func newSettleTestClient(t *testing.T, registry map[string]string, ids ...string
 		case "/config/providers":
 			_ = json.NewEncoder(w).Encode(map[string]any{"providers": []map[string]any{{}}})
 		case "/session/status":
+			if registry == nil {
+				http.NotFound(w, r)
+				return
+			}
 			out := map[string]struct {
 				Type string `json:"type"`
 			}{}
