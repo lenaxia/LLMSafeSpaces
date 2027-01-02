@@ -62,7 +62,7 @@ jobs:
           cache: true
 
       - name: Install setup-envtest
-        run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20
+        run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
 
       - name: Download envtest binaries (cached)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
