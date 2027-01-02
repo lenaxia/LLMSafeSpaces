@@ -187,6 +187,11 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		}
 		var cerr *connect.Error
 		if errors.As(err, &cerr) {
+			if m.GetDeleteSession() != nil && cerr.Code() == connect.CodeNotFound {
+				// The harness's definitive not-found: the session is
+				// already gone, so its record goes too.
+				a.forgetDeletedSession(m.GetSessionId())
+			}
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
@@ -198,6 +203,9 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		// tsk-ember-pelican-supports: counted by outcome; a killed
 		// harness process clears the session's live state.
 		a.noteInterruptResult(m.GetSessionId(), res)
+	}
+	if m.GetDeleteSession() != nil {
+		a.forgetDeletedSession(m.GetSessionId())
 	}
 	if res == nil {
 		res = &abiv1.ActionResult{}

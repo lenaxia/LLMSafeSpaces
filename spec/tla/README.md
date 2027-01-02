@@ -2011,6 +2011,36 @@ tombstoning reap later brought it to 357,732 states and added
 `NEG_ReapWithoutTombstone`, the fifth NEG). The per-row pass streak and
 the `reap_deferred_overdue` alert after K = 10 undecided passes are
 observability. They change no verdict and are not modeled.
+
+### Scope note: the agentd-plane delete tombstone (tsk-remote-marigold-triumphs, PR #2853)
+
+**Not modeled; no model changes.** The pi harness answered a deleted (or
+never-created) session as a live idle one, so the by-ID probe — the model's
+`h[k]` read — returned "live" for a key the harness no longer held. The fix
+makes the production probe honest: the pi bridge answers the definitive
+not-found for a deleted id with no persisted file, and for a read of an id it
+has never seen, and the API adapter types it as `agent.ErrSessionNotFound`.
+This is the model's existing premise (the probe reads the harness truth;
+gone is definitive, indeterminate defers), so no invariant or action
+changes.
+
+The agentd-side half is also out of this model's scope. A harness-confirmed
+delete (success, or the harness's `not_found`) drops the session-state
+authority's record and tombstones the id, bounded at 4096 entries, oldest
+evicted. A late harness event, a delivery registration or a reseed seed for
+a tombstoned id is then dropped at the fold (`applyLocked`, counted in
+`DroppedEvents`). That is a new legitimate-drop class at the authority fold:
+events for a session that no longer exists. It is the agentd-plane twin of
+this model's `DeleteTombstones` discipline (and of `NEG_DeleteWithoutTombstone`).
+It changes no verdict `SessionPropagation` (one live session/child, no
+deletion) or `FailureAccounting` reason about: the `deleted` registry state
+there is the worker registry's soft-deleted row, not the harness session
+this tombstone covers.
+The pi aggregator does the same: after a delete, a late fold for the id lands
+on a detached cell, and an explicit create lifts the tombstone.
+
+Pins: `cmd/workspace-agentd/sessionstate/deleted_session_test.go`,
+`cmd/workspace-agentd/pi_bridge_notfound_test.go`.
 ## RequeueFairness.tla — the fail-verdict requeue's ordering, both directions
 
 `RequeueFairness.tla` (tsk-torrid-pulley-types) abstracts everything but the
