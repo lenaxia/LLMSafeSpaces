@@ -504,11 +504,20 @@ func TestLane_EntryPointsAgree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Makefile: %v", err)
 	}
+	filters, err := os.ReadFile(filepath.Join("..", "..", ".github", "ci-filters.txt"))
+	if err != nil {
+		t.Fatalf("read ci-filters.txt: %v", err)
+	}
 	wf, mk := string(workflow), string(makefile)
-	for _, want := range []string{"spec/tla/run-tlc-lane.sh", "'spec/tla/**'", "schedule:", "workflow_dispatch:"} {
+	for _, want := range []string{"spec/tla/run-tlc-lane.sh", "sed -n 's/^tla=//p'", "schedule:", "workflow_dispatch:"} {
 		if !strings.Contains(wf, want) {
-			t.Fatalf("tla-model-checking.yml must contain %q — the lane script, the per-PR path filter, the nightly schedule, the manual trigger", want)
+			t.Fatalf("tla-model-checking.yml must contain %q — the lane script, the per-PR `tla` path gate, the nightly schedule, the manual trigger", want)
 		}
+	}
+	// The per-PR path filter lives in .github/ci-filters.txt (a job-level
+	// gate, so the required aggregator still reports on every PR).
+	if !strings.Contains(string(filters), "\ntla spec/tla/**\n") {
+		t.Fatal("ci-filters.txt must define `tla spec/tla/**` — the per-PR path filter of the TLA lane")
 	}
 	if !strings.Contains(mk, "spec/tla/run-tlc-lane.sh") {
 		t.Fatal("the Makefile `tla` target must invoke spec/tla/run-tlc-lane.sh — CI and the developer run the same script")

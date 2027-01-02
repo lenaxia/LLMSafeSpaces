@@ -34,12 +34,12 @@ import (
 // newSettleTestClient serves the session list plus a scriptable
 // live-turn registry (the #1672 busy floor input) on the 2.x wire:
 // GET /api/session/active is presence-only — a present session is a
-// live turn, whatever its entry's type word.
+// live turn, whatever its entry's type word. A nil registry serves the
+// route as 404 — unreadable, so neither the floor nor the ceiling
+// (busy_source.go) takes part and the authority settle is pinned on
+// its own.
 func newSettleTestClient(t *testing.T, registry map[string]string, ids ...string) *OpenCodeClient {
 	t.Helper()
-	if registry == nil {
-		registry = map[string]string{}
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/provider":
@@ -47,6 +47,10 @@ func newSettleTestClient(t *testing.T, registry map[string]string, ids ...string
 		case "/api/model":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
 		case "/api/session/active":
+			if registry == nil {
+				http.NotFound(w, r)
+				return
+			}
 			active := map[string]map[string]string{}
 			for id := range registry {
 				active[id] = map[string]string{"type": "running"}

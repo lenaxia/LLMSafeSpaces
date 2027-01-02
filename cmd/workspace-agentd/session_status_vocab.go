@@ -66,16 +66,19 @@ type sessionStatusClass struct {
 // (the answers are the decision) and its consumption (every surface
 // reads it): the pin drives the statusz floor, MCP session_metadata,
 // and the presence row per row and asserts one answer.
+//
+// "running" is the 2.x presence word: the seam's 2.x registry arm
+// (GET /api/session/active) carries the entry's type verbatim, and a
+// present entry is a live turn. Without this row session_metadata
+// answered busy:false for every running session on a 2.x pod
+// (tsk-fossil-trinket-cheers).
 var sessionStatusTable = map[string]sessionStatusClass{
 	"busy":       {liveTurn: true},
+	"running":    {liveTurn: true},
 	"retry":      {liveTurn: true},
 	"error":      {liveTurn: true},
 	"compacting": {liveTurn: true},
-	// The 2.x active map's presence word (GET /api/session/active
-	// entries are {type: "running"}; the seam's GetSessionStatuses
-	// renders it verbatim): presence is a live turn.
-	"running": {liveTurn: true},
-	"idle":    {liveTurn: false},
+	"idle":       {liveTurn: false},
 }
 
 // sessionStatusSaysBusy classifies one raw /session/status value with

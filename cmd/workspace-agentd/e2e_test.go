@@ -168,7 +168,11 @@ func TestE2E_SSEToStatusz(t *testing.T) {
 				{"id": "ses_1"}, {"id": "ses_2"}, {"id": "ses_3"},
 			}})
 		case "/api/session/active":
-			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{}})
+			// No readable live registry: this pins the SSE → tracker →
+			// statusz path on its own. A readable registry would be the
+			// registry CEILING's input (busy_source.go) and would settle
+			// the SSE busy marks it does not list.
+			http.NotFound(w, r)
 		case "/api/session/ses_1":
 			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": "ses_1", "title": "Auth refactor"}})
 		case "/api/session/ses_2":

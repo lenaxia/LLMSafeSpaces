@@ -30,7 +30,9 @@ import (
 )
 
 // newBusyTruthTestClient serves one session per ID handed to it (the
-// 2.x wire: /api/* routes behind the {data} envelope).
+// 2.x wire: /api/* routes behind the {data} envelope), with the live
+// registry route absent (GET /api/session/active 404 — unreadable, so
+// inert).
 func newBusyTruthTestClient(t *testing.T, ids ...string) *OpenCodeClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +48,10 @@ func newBusyTruthTestClient(t *testing.T, ids ...string) *OpenCodeClient {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
 		case "/api/session/active":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+			// No readable live registry: these tests pin the tracker ∥
+			// authority overlay on its own. An empty readable registry
+			// would be the registry CEILING's input (busy_source.go).
+			http.NotFound(w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

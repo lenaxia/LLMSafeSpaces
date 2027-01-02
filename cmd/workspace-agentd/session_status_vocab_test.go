@@ -58,10 +58,10 @@ var d9Expected = []struct {
 	liveTurn bool
 }{
 	{"busy", true},
+	{"running", true}, // the 2.x presence word (GET /api/session/active)
 	{"retry", true},
 	{"error", true},
 	{"compacting", true},
-	{"running", true},
 	{"idle", false},
 	{"wire-drift-unknown", false},
 }
@@ -111,7 +111,7 @@ func TestPin_D9_OneBusyAnswerPerStatusValue(t *testing.T) {
 // session is live while mcpCompact compacts it inline against a
 // tearing-down turn) can no longer return silently.
 func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
-	for _, st := range []string{"busy", "retry", "error", "compacting", "running"} {
+	for _, st := range []string{"busy", "running", "retry", "error", "compacting"} {
 		t.Run(st, func(t *testing.T) {
 			f := newFakeAgent()
 			s1 := f.newSession("d9-" + st)

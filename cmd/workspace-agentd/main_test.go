@@ -553,6 +553,9 @@ func TestSessionStatusTracker_MergesIntoCachedState(t *testing.T) {
 		connected: []string{"opencode"},
 		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
 		sessions:  []ocV2FakeSession{{id: "ses_1"}, {id: "ses_2"}},
+		// The live registry agrees with the SSE mark below (ses_1 has a
+		// turn running): the registry ceiling keeps what it backs.
+		active: []string{"ses_1"},
 	}.handler())
 	defer server.Close()
 
