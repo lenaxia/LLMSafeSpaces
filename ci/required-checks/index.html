@@ -2279,6 +2279,16 @@
 
 
 <h1 id="required-checks-and-the-merge-queue">Required checks and the merge queue<a class="headerlink" href="#required-checks-and-the-merge-queue" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>Status (2026-12-31): no merge queue.</strong> <code>lenaxia/LLMSafeSpaces</code> is owned
+by a personal account, and GitHub offers merge queues only on
+organization-owned repositories. The <code>merge_group</code> triggers below are
+inert: nothing depends on them, and if a queue ever exists they run the
+full, unfiltered set. The <code>Required: &lt;workflow&gt;</code> aggregators are what
+matters today. Each is the one check per workflow that reports on every
+PR, including PRs whose path filters skip every heavy job
+(<a href="../workflow-costs/">workflow-costs.md</a>).</p>
+</blockquote>
 <p><code>main</code> merges through a GitHub merge queue (squash). The queue builds a
 temporary <code>gh-readonly-queue/main/pr-&lt;n&gt;-&lt;sha&gt;</code> commit (main + the PRs ahead
 in the queue + this PR), fires the <code>merge_group</code> event (type
@@ -2299,7 +2309,9 @@ checks the following:</p>
 <li>the workflow file exists and its <code>name:</code> matches;</li>
 <li>it triggers on <code>merge_group</code> with <code>types: [checks_requested]</code> and has no
   workflow-level <code>paths</code> / <code>paths-ignore</code> filter on <code>pull_request</code> (a
-  required check has to report on every PR and every merge group);</li>
+  required check has to report on every PR and every merge group; heavy
+  jobs are path-filtered at job level instead, see
+  <a href="../workflow-costs/">workflow-costs.md</a>);</li>
 <li>the required check is the <code>name:</code> of a <code>required</code> job with
   <code>if: always()</code> that runs <code>hack/ci-required-gate.sh</code>;</li>
 <li>that job <code>needs</code> every other job in the workflow except the advisory
@@ -2322,7 +2334,7 @@ checks the following:</p>
 <td>CI</td>
 <td><code>.github/workflows/ci.yml</code></td>
 <td><code>Required: CI</code></td>
-<td><code>coverage-delta</code>, <code>sdk-canary</code></td>
+<td><code>coverage-delta</code>, <code>sdk-canary</code>, <code>track-red</code></td>
 </tr>
 <tr>
 <td>Security scan</td>
@@ -2391,10 +2403,11 @@ in one step:</p>
   export and manifest merge is gated on
   <code>github.event_name != 'pull_request' &amp;&amp; github.event_name != 'merge_group'</code>.
   <code>gitleaks-history</code> (push/schedule only) is gated the same way.</li>
-<li><strong>Fast paths apply as on a PR.</strong> The <code>changes</code> jobs diff
-  <code>origin/main...HEAD</code>. On a merge group that diff covers this PR plus the
-  PRs ahead of it in the queue, so it's never narrower than the PR's own
-  diff.</li>
+<li><strong>The full set runs.</strong> Path filters (<code>hack/ci-filters.sh</code>,
+  <a href="../workflow-costs/">workflow-costs.md</a>) apply to <code>pull_request</code> events
+  only. On a merge group, as on a push to main, every filter is true:
+  both Go suites, every lane, and multi-arch image builds (which still
+  don't publish).</li>
 <li><strong>PR-only work stays off it.</strong> <code>coverage-delta</code> (the PR comment) keeps
   <code>if: github.event_name == 'pull_request'</code>. Nothing in a <code>merge_group</code>
   workflow reads <code>github.event.pull_request.*</code> (the payload has
@@ -2427,7 +2440,7 @@ green and the PR is approved, so they keep gating at PR time.</p>
 </tr>
 <tr>
 <td>Envtest, Migration safety, Workspace lifecycle integration, pi e2e</td>
-<td>Path-filtered lanes with pinned <code>paths:</code> triggers. Same follow-up: a job-level <code>changes</code> gate (<code>hack/ci-paths-changed.sh</code>) plus a <code>required</code> aggregator.</td>
+<td>Path-filtered lanes with pinned <code>paths:</code> triggers. Same follow-up: a job-level <code>changes</code> gate (a filter in <code>.github/ci-filters.txt</code>) plus a <code>required</code> aggregator.</td>
 </tr>
 <tr>
 <td>Mutation testing (<code>threshold ratchet</code>)</td>
@@ -2442,7 +2455,7 @@ green and the PR is approved, so they keep gating at PR time.</p>
 <p>To add a workflow to the required set:</p>
 <ol>
 <li>Drop its workflow-level <code>paths</code> filter in favour of a <code>changes</code> job
-   (see <code>tla-model-checking.yml</code>).</li>
+   and a filter in <code>.github/ci-filters.txt</code> (see <code>tla-model-checking.yml</code>).</li>
 <li>Add <code>merge_group: {types: [checks_requested]}</code>.</li>
 <li>Add a <code>required</code> aggregator.</li>
 <li>Add a row to the table above.</li>
@@ -2470,7 +2483,7 @@ green and the PR is approved, so they keep gating at PR time.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 16:35:31 UTC"><span class="timeago" datetime="2027-01-01T16:35:31+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 16:35:31 UTC">2027-01-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 2, 2027 10:01:55 UTC"><span class="timeago" datetime="2027-01-02T10:01:55+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 2, 2027 10:01:55 UTC">2027-01-02</span>
   </span>
 
     
@@ -2480,7 +2493,7 @@ green and the PR is approved, so they keep gating at PR time.</p>
     <span class="md-icon" title="Created">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14.47 15.08 11 13V7h1.5v5.25l3.08 1.83c-.41.28-.79.62-1.11 1m-1.39 4.84c-.36.05-.71.08-1.08.08-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8c0 .37-.03.72-.08 1.08.69.1 1.33.32 1.92.64.1-.56.16-1.13.16-1.72 0-5.5-4.5-10-10-10S2 6.5 2 12s4.47 10 10 10c.59 0 1.16-.06 1.72-.16-.32-.59-.54-1.23-.64-1.92M18 15v3h-3v2h3v3h2v-3h3v-2h-3v-3z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 16:35:31 UTC"><span class="timeago" datetime="2027-01-01T16:35:31+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 16:35:31 UTC">2027-01-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 31, 2026 10:27:53 UTC"><span class="timeago" datetime="2026-12-31T10:27:53+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 31, 2026 10:27:53 UTC">2026-12-31</span>
   </span>
 
     
