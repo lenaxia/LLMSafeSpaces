@@ -105,6 +105,22 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- $cnps := list }}
+  {{- range (splitList "," (include "llmsafespaces.sandbox.requiredPolicies" .)) }}
+  {{- if hasPrefix "CiliumNetworkPolicy/" . }}
+  {{- $cnps = append $cnps (trimPrefix "CiliumNetworkPolicy/" .) }}
+  {{- end }}
+  {{- end }}
+  {{- with $cnps }}
+  # Workspace network sandbox: the controller checks the required
+  # CiliumNetworkPolicies exist (uncached get) before creating a
+  # workspace pod. Read-only, named policies only.
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    verbs: ["get"]
+  {{- end }}
 
   - apiGroups: [""]
     resources: ["events"]
@@ -233,6 +249,15 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+{{- end }}
+{{- if .Values.workspaceDNS.enabled }}
+  # Workspace network sandbox (tsk-mild-uniform-reviews): the controller
+  # reads the workspace DNS resolver's ClusterIP (uncached) to set each
+  # workspace pod's nameserver. get on that one Service only.
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: [{{ include "llmsafespaces.workspaceDNS.fullname" . | quote }}]
+    verbs: ["get"]
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
