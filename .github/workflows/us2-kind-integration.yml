@@ -41,6 +41,11 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - name: Run US-2 L3 integration checks
+        env:
+          # Authenticates mise's GitHub API calls in the runtimes/base build
+          # (shared NAT egress exhausts the unauthenticated 60/h quota);
+          # the script passes it only as the BuildKit secret github_token.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/us2-kind-integration.sh
 
       - name: Dump diagnostics on failure

@@ -204,7 +204,9 @@ else
         warn "  SKIP_RUNTIME_BUILD=1 — re-using ${RUNTIME_IMAGE}"
     else
         log "  building ${RUNTIME_IMAGE} (dev-OS content)"
-        docker build "${BUILD_ARGS[@]}" \
+        # github_token secret: authenticates mise's GitHub API calls when
+        # GITHUB_TOKEN is exported; unset builds unauthenticated.
+        docker build "${BUILD_ARGS[@]}" --secret id=github_token,env=GITHUB_TOKEN \
             -f runtimes/base/Dockerfile -t "${RUNTIME_IMAGE}" .
     fi
 
