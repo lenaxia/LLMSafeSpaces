@@ -753,6 +753,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Idle auto-suspend no longer suspends a workspace whose agents are
+  working off the user-proxy path** (tsk-visioned-toybox-restricts;
+  workspace 091fa3f6 was suspended mid-release on 2026-12-29 while the
+  orchestrator merged and tagged on a parked board, killing the in-pod
+  release scripts). The board-pending endpoint now also returns the
+  newest agentd session frame (assistant output and tool calls of every
+  session) and live-claim heartbeat. Activity younger than
+  `idleTimeoutSeconds` resets the idle clock, with no max-age, so an
+  abandoned workspace still suspends one timeout after its last activity.
+  Live claims and declared waits on paused rows defer the suspend under
+  the new `BoardClaimsHeld` reason, bounded by `--idle-suspend-max-deferral`.
+  The pod's authenticated `/internal/v1/automation/*` tool calls refresh
+  `last-activity-at`, except agentd's periodic telemetry routes.
 - **Idle board workers without a declared wait are no longer reaped as
   refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
   live-process leg is the wsstate ACTIVE set, but only the user proxy
