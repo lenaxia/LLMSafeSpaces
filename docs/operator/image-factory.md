@@ -85,3 +85,41 @@ staleness is information, never a lockout.
   toast (a fully-retired selection aborts the refresh).
 - **Pill absent after a publish**: check the config is `ready` (pills
   are Ready-only) and the bases table actually lists the new version.
+
+## Provider `codebuild-ecr`: two required settings
+
+The AWS provider (CodeBuild + ECR; full reference in
+`api/internal/imagefactory/provider/codebuildecr/README.md`) needs two
+settings outside `imageFactory.providers.codebuild-ecr`. Prod first ran it
+without either.
+
+```yaml
+imageFactory:
+  provider: codebuild-ecr
+  providers:
+    codebuild-ecr:
+      region: "${AWS_REGION}"
+      projectName: "${IMAGE_FACTORY_PROJECT_NAME}"
+      repository: "${IMAGE_FACTORY_ECR_REPO_URI}"
+      contextBucket: "${IMAGE_FACTORY_CONTEXT_BUCKET}"
+serviceAccount:
+  api:
+    annotations:
+      eks.amazonaws.com/role-arn: "${IMAGE_FACTORY_API_ROLE_ARN}"   # 1. required
+# 2. webhooks.allowedImageRegistries: the chart adds the ECR entry itself
+```
+
+1. **IRSA on the API ServiceAccount.** Every AWS call is signed with the
+   API pod's web identity. Without `eks.amazonaws.com/role-arn`, every call
+   fails (the admin health panel's probe shows `unauthorized`). The render
+   fails when the annotation is missing and the chart creates the
+   ServiceAccount. With `serviceAccount.api.create: false`, annotate your
+   own ServiceAccount.
+2. **An allowlist entry for the ECR repository.** Built images launch as
+   `<repository>:<tag>@<digest>`, and the workspace webhook refuses explicit
+   images whose registry prefix is not listed. The chart appends the
+   repository's parent path (`<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/`
+   for `…/llmsafespaces/ws`) to `webhooks.allowedImageRegistries`, unless
+   it is already listed. You don't have to add it yourself.
+   Confirm it on the controller:
+   `kubectl -n <ns> get deploy <release>-controller -o yaml | grep allowed-image-registries`.
