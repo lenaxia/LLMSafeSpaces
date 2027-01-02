@@ -75,11 +75,14 @@ env:
 jobs:
   legs:
     name: "${{ matrix.leg.id }} / ${{ matrix.profile }}"
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # netlag runs tc netem on lo (CAP_NET_ADMIN) and cpuquota writes the
+    # cgroup tree; the self-hosted runner pods have neither (read-only
+    # cgroupfs), so those cells stay GitHub-hosted.
+    runs-on: ${{ (matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' || (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # 30 cells: cap the fan-out so a run never takes the repository's
+      # 33 cells: cap the fan-out so a run never takes the repository's
       # whole runner allowance from PR CI.
       max-parallel: 6
       matrix:
@@ -92,6 +95,7 @@ jobs:
           - { id: origin-e2e, pkg: ./cmd/workspace-agentd/, run: TestOriginE2E, binary: pin, needs_2x: false }
           - { id: livestream-2469, pkg: ./cmd/workspace-agentd/, run: TestPin_2469_RealBinaryLivestream, binary: pin, needs_2x: true }
           - { id: session-title, pkg: ./pkg/agent/opencode/, run: "TestV2SessionTitle_|TestV2SessionParent_", binary: pin, needs_2x: true }
+          - { id: provider-deadline, pkg: ./pkg/agent/opencode/, run: TestV2ProviderDeadline_, binary: pin, needs_2x: true }
           - { id: ocstorage-gc, pkg: ./pkg/ocstorage/, run: TestIntegration_RealOpencodeStorageGC, binary: pin, needs_2x: true }
           - { id: abort-1722, pkg: ./cmd/workspace-agentd/, run: TestIntegration1722, binary: v1, needs_2x: false }
           - { id: irsa-credential-delivery, pkg: ./cmd/workspace-agentd/, run: TestV2CredentialDelivery_, binary: pin, needs_2x: true }

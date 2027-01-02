@@ -3,6 +3,10 @@ name: E2E (PR)
 on:
   pull_request:
     branches: [main]
+  # Merge queue (docs/ci/required-checks.md): a merge group runs the full
+  # set; the changes gate filters pull_request events only.
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -29,16 +33,18 @@ jobs:
           fetch-depth: 0
 
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          files=$(git diff --name-only origin/main...HEAD)
-          if [ -z "$files" ]; then
-            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$files" | grep -qE '^frontend/|^\.github/workflows/e2e-pr\.yml$'; then
-            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            changed=$(bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" | sed -n 's/^frontend=//p')
           else
-            echo "frontend_changed=false" >> "$GITHUB_OUTPUT"
+            changed=true
           fi
+          echo "frontend_changed=${changed}" >> "$GITHUB_OUTPUT"
+          echo "frontend_changed=${changed}"
 
   e2e-frontend:
     name: Frontend E2E (Playwright, mocked)
@@ -197,3 +203,20 @@ jobs:
         if: always()
         working-directory: local
         run: docker compose -f ci-compose.yaml down -v
+
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md); pinned by
+  # tests/ghaworkflows/required_checks_test.go.
+  required:
+    name: "Required: E2E (PR)"
+    if: always()
+    needs: [changes, e2e-frontend, e2e-fullstack]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh

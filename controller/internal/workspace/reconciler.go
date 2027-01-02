@@ -41,6 +41,11 @@ type WorkspaceReconciler struct {
 	// defaultHostResolver (net.DefaultResolver) when nil.
 	HostResolver HostResolver
 
+	// SandboxNetwork is the workspace network sandbox config
+	// (sandbox_network.go): the pre-create policy gate and the workspace
+	// DNS resolver. Zero value = both off.
+	SandboxNetwork SandboxNetworkConfig
+
 	// InferenceRelayURL is the self-hosted relay URL for free-tier inference
 	// (Epic 42 InferenceRelay fleet). When set, workspace pods route opencode
 	// free-tier provider requests through this URL for IP distribution. When

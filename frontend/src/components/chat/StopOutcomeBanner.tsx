@@ -5,6 +5,10 @@ import { ApiClientError } from "../../api/client";
 export type StopOutcome =
   | { kind: "stopping" }
   | { kind: "stopped"; discarded: boolean }
+  // The agent process did not stop in time (or Force stop) and was killed
+  // and restarted; the session's history is kept
+  // (tsk-ember-pelican-supports).
+  | { kind: "killed"; discarded: boolean }
   // Accepted while a turn was being admitted: that turn is aborted as
   // soon as it starts (agentd's latch, #2746).
   | { kind: "latched"; discarded: boolean }
@@ -47,6 +51,9 @@ export function StopOutcomeBanner({ outcome, queuedCount, onRetry, onForce, onDi
       break;
     case "stopped":
       text = "Stopped." + queueNote(queuedCount, outcome.discarded);
+      break;
+    case "killed":
+      text = "Stopped — the agent process was restarted to stop it; the session's history is kept." + queueNote(queuedCount, outcome.discarded);
       break;
     case "latched":
       text = "Stop accepted — a turn is starting and will be stopped as soon as it begins." + queueNote(queuedCount, outcome.discarded);

@@ -497,6 +497,19 @@ type SessionInfo struct {
 	ContextUsed int64          `json:"contextUsed"`
 }
 
+// SessionStatusBusy is the SessionInfo.Status value statusz renders for a
+// session with a live turn. agentd renders it from the harness live
+// registry (cmd/workspace-agentd/busy_source.go), the same verdict MCP
+// session_list and session_metadata serve.
+const SessionStatusBusy = "busy"
+
+// SessionStatusIsBusy is the one reader-side test of a rendered statusz
+// session status. The controller's drain snapshot and idle-suspend busy
+// count, and agentd's own SessionsActive count, all call it.
+func SessionStatusIsBusy(status string) bool {
+	return status == SessionStatusBusy
+}
+
 // CPUUsage reports cumulative CPU consumption from cgroup v2 cpu.stat.
 type CPUUsage struct {
 	// UsageMicros is cumulative CPU microseconds consumed (cpu.stat usage_usec).

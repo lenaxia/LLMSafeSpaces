@@ -228,6 +228,21 @@ spec:
             {{- if .Values.bedrock.invokeRoleArn }}
             - --bedrock-invoke-role-arn={{ .Values.bedrock.invokeRoleArn }}
             {{- end }}
+            {{- /* Workspace network sandbox (tsk-mild-uniform-reviews): no
+                    workspace pod before its sandbox policies and the
+                    workspace DNS resolver exist; pods resolve through the
+                    resolver. */}}
+            {{- with include "llmsafespaces.sandbox.requiredPolicies" . }}
+            - --required-sandbox-policies={{ . }}
+            {{- end }}
+            {{- if .Values.workspaceDNS.enabled }}
+            - --workspace-dns-service={{ .Release.Namespace }}/{{ include "llmsafespaces.workspaceDNS.fullname" . }}
+            - --workspace-dns-pod-selector={{ include "llmsafespaces.workspaceDNS.selectorFlag" . }}
+            - --workspace-dns-cluster-domain={{ .Values.workspaceDNS.clusterDomain }}
+            {{- if eq (include "llmsafespaces.workspaceDNS.clusterDNSOpen" .) "true" }}
+            - --workspace-dns-cluster-dns-open=true
+            {{- end }}
+            {{- end }}
             {{- /* Design 0072 (the workspace event bus): arm the bus in
                     every agentd sidecar. The ADDRESS is credentialess
                     (host:port — pod specs are readable); the PASSWORD

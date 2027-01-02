@@ -199,22 +199,25 @@ func TestStatuszHandler_RegistryFloorThroughTheRealHandler(t *testing.T) {
 	assert.Equal(t, "busy", got["w24"], "#1672: registry-busy must reach the statusz surface the listing reads")
 }
 
-// TestCachedState_RegistryFloorNeverUnbusies: the floor is ADD-ONLY. A
-// registry "idle" must not clear a tracker busy mark — the idle leg
-// belongs to the tracker/authority (#1646-adjacent stale-busy classes
-// are corrected by events and the authority, never by this overlay).
-func TestCachedState_RegistryFloorNeverUnbusies(t *testing.T) {
+// TestCachedState_RegistryCeilingUnbusiesStaleMarks: the floor is no
+// longer add-only (tsk-fossil-trinket-cheers). A readable registry that
+// does not list the session as live un-busies a tracker mark that
+// predates the read — the interrupted-turn shape that held a restart
+// drain — and settles the mark. A mark NEWER than the read survives
+// (TestBusySource_CeilingKeepsATurnNewerThanTheRegistryRead).
+func TestCachedState_RegistryCeilingUnbusiesStaleMarks(t *testing.T) {
 	client, fake := newRegistryFloorTestClient(t,
 		map[string]string{"s1": "idle"},
 		"s1")
 	fake.setRegistry(map[string]string{"s1": "idle"})
 	tracker := newSessionStatusTracker()
-	tracker.set("s1", "busy") // a live SSE busy mark
+	tracker.set("s1", "busy") // a mark whose end event never came
 
 	cache := &providerCache{}
 	_, _, sessions, _ := cachedState(context.Background(), client, cache, tracker, nil)
-	assert.Equal(t, "busy", sessions[0].Status,
-		"a registry idle must never un-busy a tracker mark (add-only floor)")
+	assert.Equal(t, "idle", sessions[0].Status,
+		"a registry idle un-busies a tracker mark older than the read")
+	assert.Equal(t, "idle", tracker.get("s1"), "the stale tracker mark is settled")
 }
 
 // TestCachedState_RegistryUnavailableKeepsComposition: when the live
@@ -222,8 +225,8 @@ func TestCachedState_RegistryFloorNeverUnbusies(t *testing.T) {
 // rendered composition is EXACTLY today's tracker ∥ authority answer —
 // the floor degrades inert, never wrong.
 func TestCachedState_RegistryUnavailableKeepsComposition(t *testing.T) {
-	// A fake with NO /session/status route (all unknown paths return
-	// an empty JSON object, which decodes as an empty registry).
+	// A fake with NO /session/status route (404): the registry is
+	// unreadable, so neither the floor nor the ceiling takes part.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/provider":
@@ -235,9 +238,9 @@ func TestCachedState_RegistryUnavailableKeepsComposition(t *testing.T) {
 				ID    string `json:"id"`
 				Title string `json:"title"`
 			}{{ID: "s1", Title: "s1"}, {ID: "s2", Title: "s2"}})
+		case "/session/status":
+			http.NotFound(w, r)
 		default:
-			// /session/status lands here: an empty object — an EMPTY
-			// registry, the honest "registry knows nothing" answer.
 			_ = json.NewEncoder(w).Encode(map[string]string{})
 		}
 	}))
