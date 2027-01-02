@@ -11,6 +11,7 @@ import (
 	"time"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 
@@ -275,6 +276,42 @@ func fillEmpty(dst *settings.WorkspaceResources, d settings.WorkspaceResources) 
 			*p.dst = *p.src
 		}
 	}
+}
+
+// sizedAboveDefaults reports whether any resource value the CR carries is
+// larger than the matching instance default — a workspace that was sized
+// up (by kubectl, an operator, or a resize that predates the
+// AnnotationCustomResources marker) rather than one sitting on the
+// defaults. Refresh compute must never shrink such a workspace
+// (tsk-level-keystone-wiggles). Empty values are gaps, not sizes. A value
+// that does not parse counts as above the defaults: when the size cannot
+// be read, keeping it is the safe verdict.
+func sizedAboveDefaults(cur *v1.ResourceRequirements, d settings.WorkspaceResources) bool {
+	if cur == nil {
+		return false
+	}
+	for _, p := range [][2]string{
+		{cur.CPU, d.CPU}, {cur.CPULimit, d.CPULimit}, {cur.Memory, d.Memory}, {cur.MemoryLimit, d.MemoryLimit},
+	} {
+		if p[0] == "" {
+			continue
+		}
+		have, err := resource.ParseQuantity(p[0])
+		if err != nil {
+			return true
+		}
+		if p[1] == "" {
+			continue
+		}
+		want, err := resource.ParseQuantity(p[1])
+		if err != nil {
+			return true
+		}
+		if have.Cmp(want) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeResources writes the four values while preserving the CR's other
