@@ -87,25 +87,25 @@ any of them is incomplete:
 2. **CI fixture-freshness gate** — `.github/workflows/ci.yml` ("Opencode bump
    requires fixture refresh"): a PR that changes `ARG OPENCODE_VERSION` without
    touching `pkg/agent/opencode/testdata/` fails CI.
-3. **The behavioral contract script** — `local/opencode-binary-contract.sh`:
+3. **The behavioral contract script** — `local/opencode-binary-contract-v2.sh`:
 
    ```bash
-   OPENCODE_BIN=/path/to/candidate ./local/opencode-binary-contract.sh
+   OPENCODE_BIN=/path/to/candidate ./local/opencode-binary-contract-v2.sh
    ```
 
    It boots the candidate binary and probes the semantics the unit goldens
-   cannot: **B1** V1 message route executes (control) · **B2** V2 prompt route
-   exists (400-on-invalid, not SPA/404) · **B3** `Model.Ref` shape
-   (`{id,providerID}` accepted, legacy `{modelID}` rejected — the exact
-   1.18.15 drift) · **B4** idle admission makes `prompted` observable for
-   defect-class deaths (the #1119 outbox completion seam) · **B5** durable
-   event log monotonic seq + `messageID` on admitted. Any FAIL = do NOT bump.
+   cannot: **C1** `/api/info` answers a JSON version (the generation check
+   agentd refuses 1.x on) · **C2** the dead 1.x routes are the HTML
+   catch-all / 405 · **C3** the prompt route rejects an empty body · **C4**
+   `Model.Ref` shape · **C5** inbox admission and idempotent re-POST ·
+   **C6** durable event log monotonic seq · **C7** `/api/session/active`
+   busy truth. Any FAIL = do NOT bump.
    Validate polarity against a **pristine upstream tarball** — a locally
    installed fork can report an old version with new behavior.
 
 The supported path for moving the pin is
 `.github/workflows/opencode-version-bump.yml` (weekly + dispatch with a target
-version): it refuses known-bad windows (v1.18.16–.18 — v1-DB breakage), opens
+version): it refuses 1.x targets (unsupported) and any known-bad window, opens
 a bump PR updating `runtimes/opencode/Dockerfile` + the `local/bootstrap.sh`
 mirror with the fixture-refresh runbook front and center, and never
 automerges — the fixture refresh is a human+spike decision (REFRESH.md).

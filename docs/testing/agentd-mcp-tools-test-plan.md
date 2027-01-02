@@ -19,6 +19,8 @@
 
 ## 2. Empirically validated wire contract (opencode 1.18.15, live pod, 2026-09-13)
 
+> **Historical (opencode 1.x).** opencode 1.x is unsupported (removed 2026-12-31; agentd refuses a 1.x binary at boot). The V1 rows below record the 1.18.15 contract the tools were first built against; the live contract is the 2.x `/api/*` surface (`pkg/agent/opencode/dialect_v2.go`, `local/opencode-binary-contract-v2.sh`).
+
 Every shape below was exercised against the real binary in the live workspace pod (session `ses_f66ef51e3ffeFahEENfR3r2ia4`). These are the contract the tests pin.
 
 | Fact | Endpoint | Evidence |

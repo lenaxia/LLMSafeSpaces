@@ -145,7 +145,7 @@ func TestReleasePreflightScript_StructurePins(t *testing.T) {
 		{`does not resolve`, "P1: the nonexistent-tag detector"},
 		{`does not belong to this image`, "P2: foreign-digest index membership"},
 		{`repo-validated pin`, "P4: unvalidated-opencode detector"},
-		{`opencode-binary-contract.sh`, "P4: the behavioral contract script invocation"},
+		{`opencode-binary-contract-v2.sh`, "P4: the behavioral contract script invocation"},
 		{`--offline`, "explicit degraded mode must exist and be loud"},
 		{`never use as a merge gate`, "offline degradation must carry its warning"},
 		{`agentdDelivery.image is empty`, "P2: the absent-agentd-ref detector (mandatory delivery pin)"},

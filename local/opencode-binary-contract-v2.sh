@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# opencode-binary-contract-v2.sh — the 2.x variant of the behavioral
-# bump-gate (opencode 1.18.35 → 2.4.5 port, #2234). Run against every 2.x
-# candidate binary BEFORE any pin bump merges — the 1.x contract
-# (opencode-binary-contract.sh) stays the gate for 1.18.x binaries; this
-# script gates the 2.x line the same way: execution behavior, not shapes.
+# opencode-binary-contract-v2.sh — the behavioral bump-gate for opencode
+# 2.x (born in the 1.18.35 → 2.4.5 port, #2234; the 1.x script went with
+# opencode 1.x support). Run against every candidate binary BEFORE any pin
+# bump merges: execution behavior, not shapes.
 #
 # Usage: OPENCODE_BIN=/path/to/opencode ./local/opencode-binary-contract-v2.sh
 #
