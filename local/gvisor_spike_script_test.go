@@ -181,3 +181,59 @@ func TestGvisorSpike_WorkflowShape(t *testing.T) {
 		}
 	}
 }
+
+// A refused apply (the webhook denying the admin opt-out is the case the
+// leg exists to detect) or a failed DB seed must be recorded per
+// workspace and must not abort the leg: launch_ws is the record-and-
+// continue wrapper main() uses for all three workspaces.
+func TestGvisorSpike_LaunchWsRecordsApplyFailureAndContinues(t *testing.T) {
+	bash := requireBash(t)
+	src, err := os.ReadFile(filepath.Join(gvisorSpikeDir, "workspace.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(src)[strings.Index(string(src), "\nmain() {"):]
+	if strings.Count(m, "    launch_ws \"$") != 3 || strings.Contains(m, "    create_ws ") {
+		t.Error("main() must launch all three workspaces through launch_ws (record-and-continue), never bare create_ws")
+	}
+	body := strings.Replace(string(src), "\nmain \"$@\"\n", "\n", 1)
+	for _, tc := range []struct{ name, stub, want string }{
+		{"apply denied", `
+for a in "$@"; do
+  case "$a" in
+    apply) cat >/dev/null; echo 'admission webhook denied: spec.runtimeClass is admin-gated' >&2; exit 1 ;;
+    jsonpath=*) echo eA==; exit 0 ;;
+  esac
+done
+exit 0
+`, "R rc-oc.apply fail:"},
+		{"seed failed", `
+for a in "$@"; do
+  case "$a" in
+    psql) exit 2 ;;
+    apply) cat >/dev/null; exit 0 ;;
+    jsonpath=*) echo eA==; exit 0 ;;
+  esac
+done
+exit 0
+`, "R rc-oc.apply fail:db_seed_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := writeKubectlStub(t, tc.stub)
+			script := "set -Eeuo pipefail\n" + body +
+				"\nlaunch_ws \"$RC_OC\" opencode 1\necho after-launch\n"
+			cmd := exec.Command(bash, "-c", script)
+			cmd.Env = append(os.Environ(), "PATH="+stub+":"+os.Getenv("PATH"), "CLUSTER_NAME=t")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("launch_ws must not abort the leg: %v: %s", err, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("want %q, got:\n%s", tc.want, out)
+			}
+			if !strings.Contains(string(out), "after-launch") {
+				t.Errorf("the leg must continue past a failed launch:\n%s", out)
+			}
+		})
+	}
+}

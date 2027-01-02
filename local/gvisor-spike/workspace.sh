@@ -51,7 +51,7 @@ create_ws() { # id harness optout(0|1)
         ann=$'  annotations:\n    llmsafespaces.dev/allow-runtime-class-override: "true"'
         rc='  runtimeClass: ""'
     fi
-    seed_db "$1"
+    seed_db "$1" || { echo "db seed failed"; return 1; }
     cat <<EOF | kubectl apply -f -
 apiVersion: llmsafespaces.dev/v1
 kind: Workspace
@@ -69,6 +69,18 @@ $rc
   storage:
     size: 2Gi
 EOF
+}
+
+# launch_ws <id> <harness> <optout>: create + wait, record-and-continue.
+# A refused apply (e.g. the webhook denying the admin opt-out) or a failed
+# DB seed is a FINDING for that workspace, never an abort of the leg.
+launch_ws() {
+    local out
+    if ! out=$(create_ws "$@" 2>&1); then
+        r "$(label "$1").apply" "fail:$(printf '%s' "$out" | tail -c 200 | tr ' \n' '_|')"
+        return 0
+    fi
+    wait_ready "$1" || true
 }
 
 # wait_ready <id>: seconds from now until every container of the pod is
@@ -160,12 +172,9 @@ battery() { # id round
 }
 
 main() {
-    create_ws "$GV_OC" opencode 0
-    wait_ready "$GV_OC" || true
-    create_ws "$RC_OC" opencode 1
-    wait_ready "$RC_OC" || true
-    create_ws "$GV_PI" pi 0
-    wait_ready "$GV_PI" || true
+    launch_ws "$GV_OC" opencode 0
+    launch_ws "$RC_OC" opencode 1
+    launch_ws "$GV_PI" pi 0
     sleep 30 # settle: first harness poll, idle steady state
     for id in "$GV_OC" "$RC_OC" "$GV_PI"; do facts "$id" || true; done
     runsc_rss || true
