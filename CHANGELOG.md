@@ -456,6 +456,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
+- **Board, adopting an orphaned project now fully releases dead claims and
+  refuses a live reviewer claim** (tsk-solvent-hammer-upholds, code dive
+  2026-12-31). AdoptProject's force-clear of expired claims only cleared
+  the token and assignee, so the backlog row kept its lease, typed wait
+  (an event-wait could outlive its claim), persona provenance, nudge
+  ladder and attempts flag, and `stage_entered_at` was not stamped. Its
+  live-claim guard only checked in_progress, so a live in_review reviewer
+  claim was adopted past instead of refused (design 0078 §C2 refuses any
+  unexpired claim). Now:
+  - the guard refuses unexpired claims on in_progress AND in_review;
+  - an expired in_progress claim returns to backlog with every claim
+    column cleared and `stage_entered_at` stamped; an expired in_review
+    claim clears in place (the row stays in_review, unclaimed, with
+    `implementer_session` kept for the bounce); a pending_input row is a
+    human wait and carries through untouched;
+  - every claim-clearing UPDATE in `pkg/board` (25 sites) now uses one of
+    three named fragments in `pkg/board/claim_release.go`:
+    `claimReleaseSQL` (both identities cleared),
+    `claimReleaseKeepImplementerSQL` (review affinity kept) and
+    `claimEndSQL` (identity kept: forward exits to in_review/done). The
+    file documents which variant applies where. Sites that missed the
+    typed wait or nudge ladder (the throttle requeue, the RC done write,
+    salvage, rearm) now clear them too; every mint resets them anyway;
+  - `TestScan_ClaimClearsUseReleaseFragments` fails on any raw
+    `claim_token=NULL` / `lease_expires_at=NULL` outside
+    `claim_release.go`.
 
 - **Session-index reconcile: probes make progress across passes** (session
   anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
