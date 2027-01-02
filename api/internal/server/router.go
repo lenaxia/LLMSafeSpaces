@@ -535,10 +535,8 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 	}
 
 	router.Use(middleware.SecurityMiddleware(logger, cfg.SecurityConfig))
-
-	// Story CF1: the config plane's one notify per successful config
-	// write. Engine-level and before any route is registered, so every
-	// route in configWriterRoutes carries it.
+	// Story CF1: one config-plane notify per successful config write; engine-level,
+	// before any route is registered, so every route in configWriterRoutes carries it.
 	if cfg.ConfigPlane != nil {
 		router.Use(configPlaneMiddleware(cfg.ConfigPlane))
 	}
