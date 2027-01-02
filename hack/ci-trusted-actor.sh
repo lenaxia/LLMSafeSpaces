@@ -16,7 +16,10 @@
 #   runs-on-small
 #              the light-job runs-on (the small scale set, named
 #              <CI_RUNNER>-small): the same switch, one variable
-#              ${{ (<trusted>) && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
+#              ${{ (<trusted>) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, 'ubuntu-') && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
+#              A GitHub-hosted label in the variable (the documented
+#              rollback CI_RUNNER=ubuntu-24.04) sends the small set to
+#              ubuntu-24.04 too, never to a nonexistent ubuntu-*-small.
 #   if         the guard for jobs pinned to a self-hosted label:
 #              ${{ <trusted> }}
 #   predicate  <trusted> alone
@@ -74,7 +77,7 @@ runs_on_expr() {
 }
 
 runs_on_small_expr() {
-  printf '${{ (%s) && vars.CI_RUNNER && format('"'"'{0}-small'"'"', vars.CI_RUNNER) || '"'"'%s'"'"' }}' "$(predicate)" "$HOSTED_DEFAULT"
+  printf '${{ (%s) && vars.CI_RUNNER && !startsWith(vars.CI_RUNNER, '"'"'ubuntu-'"'"') && format('"'"'{0}-small'"'"', vars.CI_RUNNER) || '"'"'%s'"'"' }}' "$(predicate)" "$HOSTED_DEFAULT"
 }
 
 if_expr() {

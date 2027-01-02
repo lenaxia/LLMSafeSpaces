@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llmsafespaces-home-small`; `vars.CI_RUNNER` stays unset, so nothing moves
   yet). Jobs that need Docker (services, kind, buildx) are GitHub-hosted
   literals; `merge_group` is never trusted; light jobs take a small-set
-  expression (`format('{0}-small', vars.CI_RUNNER)`); test-full's root-only
+  expression (`format('{0}-small', vars.CI_RUNNER)`, with any `ubuntu-*`
+  value (the rollback) resolving to `ubuntu-24.04` on both sets); the
+  300-minute shared-folder-spike keeps its trusted-actor guard on PRs; test-full's root-only
   protected-symlinks step is its own hosted job, `test-root-seams`; the
   test/test-full helm and promtool installs are sudo-free. The privileged
   `lenaxia-dind-runner` lanes (US-70 pool, shared-folder-spike) run hosted, and

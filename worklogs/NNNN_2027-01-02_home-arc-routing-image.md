@@ -32,3 +32,24 @@ Date: 2027-01-02. Design: the home-ARC (no-DinD) design rev 2/3, §1-§3, §5.
   owner's go.
 - `local-services` (Postgres/Redis without `services:`), the envtest cache
   path and opencode via `gh release download`: the follow-up PR.
+
+## Review round 1 (head 8026094a1, CHANGES_REQUESTED)
+
+- **spike-fork-pr-unguarded:** the trusted-predicate `if:` is back on
+  shared-folder-spike (the `pull_request` trigger stays for the maintainer's
+  PRs). New pin `TestSelfHosted_LongHostedJobsGuardUntrustedPRs`: any
+  pull_request-triggered job over 180m, plus the explicit list
+  (shared-folder-spike), must carry exactly the shared guard. The 60-180m PR
+  lanes keep their unguarded, pre-existing behaviour.
+- **rollback-sentinel-small-label:** `runs-on-small` now has
+  `!startsWith(vars.CI_RUNNER, 'ubuntu-')`, so `CI_RUNNER=ubuntu-24.04` (or any
+  hosted label) resolves the small set to `ubuntu-24.04`. `smallLabel` no
+  longer blesses `<hosted>-small`. New trust rows cover rollback on push,
+  schedule and ubuntu-latest. `TestSelfHosted_RollbackSentinelHostedOnBothSets`
+  checks both sets directly, without smallLabel, and reddens the unguarded
+  expression. The evaluator learns `startsWith`.
+- Merged origin/main (#2784 CI cost filters, #2758, #2828, #2832, #2661 ...):
+  the tla `tlc` `if:` takes main's job-level gate; `test-root-seams` gates on
+  the `code` filter like test-full, and is added to `ciGoSuite` and the
+  workflow-costs gated-jobs and inventory tables. The `Required:` aggregators
+  stay hosted literals.

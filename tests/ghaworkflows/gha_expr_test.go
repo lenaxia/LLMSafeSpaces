@@ -255,6 +255,11 @@ func exprCall(name string, args []any) (any, error) {
 			return false, nil
 		}
 		return strings.Contains(strings.ToLower(exprString(args[0])), strings.ToLower(exprString(args[1]))), nil
+	case "startswith":
+		if len(args) != 2 {
+			return nil, fmt.Errorf("startsWith takes 2 arguments")
+		}
+		return strings.HasPrefix(strings.ToLower(exprString(args[0])), strings.ToLower(exprString(args[1]))), nil
 	case "format":
 		if len(args) < 1 {
 			return nil, fmt.Errorf("format takes a format string")
@@ -412,6 +417,9 @@ func TestGHExprEvaluator(t *testing.T) {
 		{`vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04'`, "llmsafespaces-ci-small"},
 		{`vars.UNSET && format('{0}-small', vars.UNSET) || 'ubuntu-24.04'`, "ubuntu-24.04"},
 		{`format('{{{0}}}-{1}', 'a', 'b')`, "{a}-b"},
+		{`startsWith('Ubuntu-24.04', 'ubuntu-')`, true},
+		{`startsWith('llmsafespaces-home', 'ubuntu-')`, false},
+		{`!startsWith(vars.UNSET, 'ubuntu-')`, true},
 		{`(false || true) && 'z'`, "z"},
 		{`false || true && 'z'`, "z"},
 		{`'it''s'`, "it's"},

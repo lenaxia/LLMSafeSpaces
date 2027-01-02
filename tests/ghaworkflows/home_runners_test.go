@@ -15,6 +15,7 @@ package ghaworkflows
 //  4. the Go packages the routable jobs run need no Docker either.
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -351,5 +352,94 @@ func TestSelfHosted_HeavyGoPackagesNeedNoDocker(t *testing.T) {
 	}
 	if !dockerExecRe.MatchString(`exec.Command("docker", "ps")`) || !dockerExecRe.MatchString(`exec.CommandContext(ctx, "kind", "create")`) || !dockerExecRe.MatchString(`os.Getenv("DOCKER_HOST")`) {
 		t.Error("dockerExecRe misses a known Docker exec shape")
+	}
+}
+
+// guardedLongHostedJobs are the pull_request-triggered jobs that must carry
+// the shared trusted guard (hack/ci-trusted-actor.sh if), so an untrusted or
+// fork PR can't start them. Pinned explicitly, so raising the threshold
+// below can never silently drop one. Every job over longHostedJobMinutes
+// must be listed here.
+var guardedLongHostedJobs = map[string]bool{
+	// 300m kind + gVisor spike. Its guard predates the hosted move; it
+	// protected the privileged DinD pool and now protects the hosted queue.
+	"shared-folder-spike.yml/shared-folder-spike": true,
+}
+
+// longHostedJobMinutes: above this timeout-minutes, a pull_request-triggered
+// job must be guarded. The 60-180m PR lanes (pi-e2e, posture-gate,
+// workspace-lifecycle, tlc, flake legs) have always run for every PR that
+// touches their paths. Their fork exposure is unchanged by the home-runner
+// routing, so they stay unguarded.
+const longHostedJobMinutes = 180
+
+func hasPullRequestTrigger(on yaml.Node) bool {
+	switch on.Kind {
+	case yaml.ScalarNode:
+		return on.Value == "pull_request"
+	case yaml.SequenceNode:
+		for _, n := range on.Content {
+			if n.Value == "pull_request" {
+				return true
+			}
+		}
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == "pull_request" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestSelfHosted_LongHostedJobsGuardUntrustedPRs: a pull_request-triggered
+// job running longer than longHostedJobMinutes, or listed in
+// guardedLongHostedJobs, gates `if:` on exactly the shared trusted predicate.
+// Its untrusted runs are then skipped rather than queued for hours on the
+// hosted runners that every required lane shares.
+func TestSelfHosted_LongHostedJobsGuardUntrustedPRs(t *testing.T) {
+	ex := trustedExprs(t)
+	seen := map[string]bool{}
+	for _, w := range loadAllWorkflows(t) {
+		if !hasPullRequestTrigger(w.wf.On) {
+			continue
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(w.raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		jobs := mapGet(doc.Content[0], "jobs")
+		for i := 0; jobs != nil && i+1 < len(jobs.Content); i += 2 {
+			id, j := jobs.Content[i].Value, jobs.Content[i+1]
+			where := w.name + "/" + id
+			minutes := 0
+			if tm := mapGet(j, "timeout-minutes"); tm != nil {
+				if _, err := fmt.Sscanf(tm.Value, "%d", &minutes); err != nil {
+					minutes = 0
+				}
+			}
+			long := minutes > longHostedJobMinutes
+			if !long && !guardedLongHostedJobs[where] {
+				continue
+			}
+			seen[where] = true
+			if long && !guardedLongHostedJobs[where] {
+				t.Errorf("%s: %dm pull_request job is not in guardedLongHostedJobs — add it with the shared guard", where, minutes)
+			}
+			ifNode := mapGet(j, "if")
+			got := ""
+			if ifNode != nil {
+				got = strings.TrimSpace(ifNode.Value)
+			}
+			if got != ex.guard {
+				t.Errorf("%s: long pull_request-triggered job must gate `if:` on exactly the shared trusted predicate (`%s if`); got %q", where, trustedActorScript, got)
+			}
+		}
+	}
+	for where := range guardedLongHostedJobs {
+		if !seen[where] {
+			t.Errorf("%s: listed in guardedLongHostedJobs but not found as a pull_request-triggered job", where)
+		}
 	}
 }
