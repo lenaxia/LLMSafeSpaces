@@ -186,7 +186,9 @@ func (c *Client) cleanupIRSACredential(ctx context.Context, p secrets.LLMProvide
 	if !c.isV2Server(ctx) {
 		return
 	}
-	if err := c.DeleteCredentialV2(ctx, p.Slug); err != nil {
+	dctx, cancel := context.WithTimeout(ctx, credentialAttemptTimeout)
+	defer cancel()
+	if err := c.DeleteCredentialV2(dctx, p.Slug); err != nil {
 		if c.logger != nil {
 			c.logger.Warn("PushCredentials: cleanup delete of a stale IRSA/empty-key credential failed",
 				zap.String("slug", p.Slug),
