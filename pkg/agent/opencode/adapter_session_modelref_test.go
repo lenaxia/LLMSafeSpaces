@@ -146,6 +146,21 @@ func TestClientSessionSetModel_RefusalIsTyped(t *testing.T) {
 	require.True(t, errors.Is(err, agent.ErrHTTPStatus), "the refusal is the typed HTTP status verdict: %v", err)
 }
 
+// TestClientSessionSetModel_TaggedNotFoundIsSessionNotFound: a 2.x 404
+// tagged SessionNotFoundError on the model route is the definitive
+// not-found verdict (#2190), not only an HTTP status.
+func TestClientSessionSetModel_TaggedNotFoundIsSessionNotFound(t *testing.T) {
+	c, ts := newSeamV2Client(t, "pw")
+	ts.handlers["POST /api/session/ses_s/model"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found"}`))
+	}
+	err := c.SessionSetModel(context.Background(), "ses_s", agent.ModelRefWire{Provider: "thekaocloud", ID: "glm-5.3"})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, agent.ErrSessionNotFound), "a tagged 404 on the model route is session-not-found: %v", err)
+}
+
 // compile-time: the adapter arm satisfies the dedicated-read shape the
 // HarnessRouter dispatches (the agent.Adapter contract).
 var _ interface {
