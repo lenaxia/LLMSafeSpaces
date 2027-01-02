@@ -33,12 +33,13 @@ package main
 
 import (
 	"bytes"
-	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -169,40 +170,43 @@ func TestInitFS_HappyPath_FreshPVC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `{"models":[]}`, string(fmBytes))
 
-	// Gate-script patterns doc (2026-10-29 owner ruling): the embedded
-	// canonical #1812 worked patterns materialize at
-	// $runtimeDir/docs/gate-script-patterns.md — the stable pod path
-	// trigger_create's description points agents at. Boot-time copy:
-	// init-fs runs before any app container, so the doc precedes the
-	// first agent session.
-	docBytes, err := os.ReadFile(filepath.Join(tr.rt, "docs", gateScriptPatternsDocName))
-	require.NoError(t, err, "gate-script patterns doc must materialize at $runtimeDir/docs/")
-	assert.Equal(t, string(gateScriptPatternsDoc), string(docBytes))
+	// Platform docs (owner rulings 2026-10-29, 2026-10-30, 2026-12-29):
+	// the embedded tree — the README.md index plus the topic folders —
+	// materializes under $runtimeDir/docs/, the stable pod paths the
+	// tool descriptions point agents at. Boot-time copy: init-fs runs
+	// before any app container, so the docs precede the first agent
+	// session. The index is stamped with the binary's version.
+	assertPlatformDocsMaterialized(t, filepath.Join(tr.rt, "docs"))
+}
 
-	// Worked-pattern example directories (2026-10-30 owner ruling): the
-	// Sprint Board story patterns and the workflow DAG patterns
-	// materialize one-file-per-example under $runtimeDir/docs/ — the
-	// stable pod paths the board_create_task/board_import_plan and
-	// workflow_create descriptions point agents at.
-	patternDirs := []struct {
-		fsys     embed.FS
-		embedded string
-		pod      string
-	}{
-		{sprintBoardPatternsFS, "sprint_board_patterns", "sprint-board-patterns"},
-		{workflowPatternsFS, "workflow_patterns", "workflow-patterns"},
-	}
-	for _, d := range patternDirs {
-		entries, err := d.fsys.ReadDir(d.embedded)
-		require.NoError(t, err)
-		require.NotEmpty(t, entries, "%s must embed at least one example", d.embedded)
-		for _, e := range entries {
-			want, err := d.fsys.ReadFile(filepath.Join(d.embedded, e.Name()))
-			require.NoError(t, err)
-			got, err := os.ReadFile(filepath.Join(tr.rt, "docs", d.pod, e.Name()))
-			require.NoError(t, err, "%s/%s must materialize at $runtimeDir/docs/%s/", d.embedded, e.Name(), d.pod)
-			assert.Equal(t, string(want), string(got))
+// assertPlatformDocsMaterialized: every embedded doc is present under
+// podDocs (the index stamped, everything else verbatim) and the legacy
+// redirects resolve.
+func assertPlatformDocsMaterialized(t *testing.T, podDocs string) {
+	t.Helper()
+	n := 0
+	require.NoError(t, fs.WalkDir(platformDocsFS, platformDocsRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
+		rel := strings.TrimPrefix(p, platformDocsRoot+"/")
+		want, err := platformDocsFS.ReadFile(p)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(podDocs, filepath.FromSlash(rel)))
+		require.NoError(t, err, "%s must materialize at $runtimeDir/docs/%s", rel, rel)
+		if rel == platformDocsIndex {
+			assert.NotContains(t, string(got), platformVersionToken, "the index is version-stamped at boot")
+			assert.Contains(t, string(got), "Platform version: `")
+		} else {
+			assert.Equal(t, string(want), string(got), rel)
+		}
+		n++
+		return nil
+	}))
+	require.Greater(t, n, 10, "the whole tree materializes")
+	for old := range legacyDocRedirects {
+		_, err := os.Stat(filepath.Join(podDocs, old))
+		assert.NoError(t, err, "legacy path %s keeps resolving for one release", old)
 	}
 }
 
@@ -301,102 +305,54 @@ func TestInitFS_Idempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "pw-two\n", string(pw), "password re-installed on re-run")
 
-	// The gate-docs copy rides the idempotent re-run: still present,
+	// The platform-docs copy rides the idempotent re-run: still present,
 	// still the embedded bytes (identical-content no-op).
-	docBytes, err := os.ReadFile(filepath.Join(tr.rt, "docs", gateScriptPatternsDocName))
-	require.NoError(t, err, "gate-script patterns doc must survive the idempotent re-run")
-	assert.Equal(t, string(gateScriptPatternsDoc), string(docBytes))
+	assertPlatformDocsMaterialized(t, filepath.Join(tr.rt, "docs"))
 }
 
-// TestInitFS_GateDocCopyBlocked_NeverBlocksBoot pins step 7's
-// best-effort contract (2026-10-29 owner ruling): the gate-docs copy is
-// ADVISORY content and must never be able to fail a boot. A directory
-// planted at the doc's stable pod path breaks the final rename (a file
-// cannot replace a directory); init-fs must still exit 0, log the
-// failure loudly as non-fatal, and complete the init. If a future edit
-// routes step 7 through fail() instead, every workspace pod crash-loops
-// at Init:Error (controller/internal/workspace/boot_failure.go class)
-// and THIS test reddens — the non-fatal posture must stay executed, not
-// just read.
-func TestInitFS_GateDocCopyBlocked_NeverBlocksBoot(t *testing.T) {
-	bin := buildAgentdBinary(t)
-	tr := newInitFSTree(t)
-	tr.writePasswordSource(t, "pw\n", "")
-
-	// Block the copy: a directory where the doc belongs makes the
-	// temp-file rename fail.
-	require.NoError(t, os.MkdirAll(filepath.Join(tr.rt, "docs", gateScriptPatternsDocName), 0o755))
-
-	exit, stderr := runInitFSSubcommand(t, bin, tr.args()...)
-	require.Equal(t, 0, exit, "a failed gate-docs copy must NEVER block boot; stderr=%q", stderr)
-	assert.Contains(t, stderr, "gate-docs copy failed (non-fatal)",
-		"the blocked copy must be logged loudly (the bytes live in the binary — degradation is to the pointer alone)")
-	assert.Contains(t, stderr, "init-fs: ok",
-		"the init must run to completion past the failed copy")
-}
-
-// TestInitFS_PatternDocsCopyBlocked_NeverBlocksBoot pins step 8's
-// best-effort contract — the worked-pattern example directories carry
-// exactly the same never-block-boot posture as the step-7 gate doc
-// (PR #1998 review: the wiring-level failure posture of the new boot
-// step was unpinned; a future edit routing it through fail() would
-// crash-loop every workspace pod at Init:Error and redden nothing).
-// A directory planted at one embedded example's stable pod path breaks
-// that dir's per-file rename; init-fs must still exit 0, log THAT dir's
-// failure loudly as non-fatal, complete the init, and the OTHER dir
-// must still materialize in full (the two copies are independent —
-// one blocked dir never degrades its sibling).
-func TestInitFS_PatternDocsCopyBlocked_NeverBlocksBoot(t *testing.T) {
+// TestInitFS_PlatformDocsCopyBlocked_NeverBlocksBoot pins step 7's
+// best-effort contract: the docs copy is ADVISORY content and must
+// never be able to fail a boot. A directory planted at one doc's pod
+// path breaks that file's rename (a file cannot replace a directory);
+// init-fs must still exit 0, log the failure loudly as non-fatal,
+// complete the init, and every OTHER doc — in the same folder and in
+// sibling folders — must still materialize. If a future edit routes
+// step 7 through fail() instead, every workspace pod crash-loops at
+// Init:Error (controller/internal/workspace/boot_failure.go class) and
+// THIS test reddens.
+func TestInitFS_PlatformDocsCopyBlocked_NeverBlocksBoot(t *testing.T) {
 	bin := buildAgentdBinary(t)
 
-	for _, tc := range []struct {
-		name        string
-		blockedFile string // a planted DIRECTORY at this embedded example's pod path
-		blockedLog  string // the non-fatal line that must fire
-		healthyPod  string // the sibling-dir example that must still materialize
-		healthyFS   embed.FS
-		healthySrc  string
-	}{
-		{
-			name:        "board dir blocked",
-			blockedFile: "sprint-board-patterns/code-story.md",
-			blockedLog:  "sprint-pattern-docs copy failed (non-fatal)",
-			healthyPod:  "workflow-patterns/placeholder-rules.md",
-			healthyFS:   workflowPatternsFS,
-			healthySrc:  "workflow_patterns/placeholder-rules.md",
-		},
-		{
-			name:        "workflow dir blocked",
-			blockedFile: "workflow-patterns/placeholder-rules.md",
-			blockedLog:  "workflow-pattern-docs copy failed (non-fatal)",
-			healthyPod:  "sprint-board-patterns/process-discipline.md",
-			healthyFS:   sprintBoardPatternsFS,
-			healthySrc:  "sprint_board_patterns/process-discipline.md",
-		},
+	for _, blocked := range []string{
+		"triggers/gate-script-patterns.md",
+		"sprint-board/code-story.md",
+		"workflows/placeholder-rules.md",
+		platformDocsIndex,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(blocked, func(t *testing.T) {
 			tr := newInitFSTree(t)
 			tr.writePasswordSource(t, "pw\n", "")
-
-			// Block the copy: a directory where one embedded example
-			// belongs makes that file's temp-file rename fail (a file
-			// cannot replace a directory — the step-7 blocker shape).
-			require.NoError(t, os.MkdirAll(filepath.Join(tr.rt, "docs", filepath.FromSlash(tc.blockedFile)), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(tr.rt, "docs", filepath.FromSlash(blocked)), 0o755))
 
 			exit, stderr := runInitFSSubcommand(t, bin, tr.args()...)
-			require.Equal(t, 0, exit, "a failed pattern-docs copy must NEVER block boot; stderr=%q", stderr)
-			assert.Contains(t, stderr, tc.blockedLog,
+			require.Equal(t, 0, exit, "a failed docs copy must NEVER block boot; stderr=%q", stderr)
+			assert.Contains(t, stderr, "platform-docs copy failed (non-fatal)",
 				"the blocked copy must be logged loudly (the bytes live in the binary — degradation is to the pointer alone)")
-			assert.Contains(t, stderr, "init-fs: ok",
-				"the init must run to completion past the failed copy")
+			assert.Contains(t, stderr, "init-fs: ok", "the init must run to completion past the failed copy")
 
-			// The sibling dir materializes in full — one blocked dir is
-			// never collateral damage for the other.
-			want, err := tc.healthyFS.ReadFile(tc.healthySrc)
-			require.NoError(t, err)
-			got, err := os.ReadFile(filepath.Join(tr.rt, "docs", filepath.FromSlash(tc.healthyPod)))
-			require.NoError(t, err, "the unblocked sibling dir must still materialize")
-			assert.Equal(t, string(want), string(got))
+			require.NoError(t, fs.WalkDir(platformDocsFS, platformDocsRoot, func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				rel := strings.TrimPrefix(p, platformDocsRoot+"/")
+				if rel == blocked {
+					return nil
+				}
+				info, statErr := os.Stat(filepath.Join(tr.rt, "docs", filepath.FromSlash(rel)))
+				require.NoError(t, statErr, "%s must still materialize past the blocked %s", rel, blocked)
+				assert.True(t, info.Mode().IsRegular(), rel)
+				return nil
+			}))
 		})
 	}
 }
