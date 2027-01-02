@@ -387,9 +387,12 @@ type Authority struct {
 	// signal's clock, R5/US-69.12).
 	lastSeqAt time.Time
 	sessions  map[string]*sessionRecord
-	subs      map[*subscriber]struct{}
-	buffering bool
-	pending   [][]byte
+	// deletedSessions tombstones the sessions a confirmed delete dropped
+	// (deleted.go): nothing may recreate their records.
+	deletedSessions map[string]time.Time
+	subs            map[*subscriber]struct{}
+	buffering       bool
+	pending         [][]byte
 	// ring is the design-0069 replay window: every published frame,
 	// evict-oldest under count + byte budgets. a.mu-guarded; appended
 	// in fanoutLocked so nothing that consumes a seq escapes it.
@@ -667,7 +670,7 @@ func (a *Authority) RegisterDeliverySession(sessionID string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.sessions[sessionID] != nil {
+	if a.sessions[sessionID] != nil || a.sessionDeletedLocked(sessionID) {
 		return
 	}
 	a.sessions[sessionID] = newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_UNKNOWN)
@@ -761,6 +764,12 @@ func (a *Authority) parseContained(raw []byte) (evt *abiv1.Event, ok bool, err e
 // publication — I1: a published seq is never reused after crash) and
 // updates the projection + fanout. mu must be held.
 func (a *Authority) applyLocked(evt *abiv1.Event) {
+	if a.sessionDeletedLocked(eventSessionID(evt)) {
+		// A late event for a deleted session: folding it would recreate
+		// the record the delete dropped.
+		a.droppedEvents++
+		return
+	}
 	next := a.seq + 1
 	if err := a.cursor.persist(next); err != nil {
 		// Never publish a seq that could be reused after a crash: a cursor
@@ -869,6 +878,13 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 
 	a.mu.Lock()
 	a.buffering = true
+	// A store read that still lists a deleted session (a stale busy
+	// poll) must not reseed it.
+	for id := range seeds {
+		if a.sessionDeletedLocked(id) {
+			delete(seeds, id)
+		}
+	}
 	// #1342 S12 backstop: a generation change means the previous harness
 	// died. In-flight tool parts that never reached terminal state are
 	// orphans by definition (nothing will ever fold their PART_END) —
