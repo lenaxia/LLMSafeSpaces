@@ -177,7 +177,6 @@ func TestPin_2469_RealBinaryLivestreamRendersMidTurn(t *testing.T) {
 	t.Logf("real binary: version=%s base=%s (localspawn)", spawn.Version, spawn.BaseURL)
 	setAgentAddr(spawn.BaseURL)
 	client := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 10 * time.Second}}
-	client = client.withServerGeneration(true)
 
 	sessID := livestreamSession(t, spawn)
 
@@ -193,11 +192,10 @@ func TestPin_2469_RealBinaryLivestreamRendersMidTurn(t *testing.T) {
 	// pin's charter is the livestream chain, and a half-wired board
 	// singleton in a test binary is out of its scope (their own suites
 	// pin them).
-	askGen := newOCAskGeneration(client)
 	authority, err := sessionstate.New(sessionstate.Config{
 		PlatformDir: t.TempDir(),
 		Parser:      &opencode.ABITranslator{},
-		Admitter:    opencodeAdmitter{password: spawn.Password, client: client, gen: askGen},
+		Admitter:    opencodeAdmitter{password: spawn.Password, client: client},
 		Passwords:   []string{spawn.Password},
 		Logger:      zap.NewNop(),
 	})

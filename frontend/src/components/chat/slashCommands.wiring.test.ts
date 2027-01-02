@@ -126,7 +126,7 @@ describe("slash-command action wiring (#2145 — one pin per command)", () => {
       error: {
         code: "not_supported",
         capability: "abi.actions",
-        detail: "typed actions require AGENTD_STATE_AUTHORITY (design 0055 M4/D4: single delivery regime)",
+        detail: "the pod does not declare the compact action",
       },
     });
     const m = makeCtx();
@@ -136,7 +136,7 @@ describe("slash-command action wiring (#2145 — one pin per command)", () => {
 
     expect(ctx.notify).toHaveBeenCalledWith({
       kind: "error",
-      text: expect.stringContaining("AGENTD_STATE_AUTHORITY"),
+      text: expect.stringContaining("does not declare the compact action"),
     });
     const first = m.notify.mock.calls[0];
     if (!first) throw new Error("no notify call recorded");

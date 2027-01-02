@@ -5,7 +5,7 @@ package handlers
 
 // D3 outbox handler tests (design 0050 §D3, #907): accept-then-202,
 // clientMessageID dedupe, cap 429, queue listing reads the real outbox,
-// and the full worker delivery through the adapter seam.
+// and the full worker delivery through the agentd ledger terminus.
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -28,15 +27,12 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 )
 
-// newOutboxTestEnv wires a miniredis-backed outbox + the REAL opencode
-// adapter (fake backend) into an e2e env — the outbox branch requires
-// both, and the real adapter is the production delivery seam.
+// newOutboxTestEnv wires a miniredis-backed outbox into an e2e env whose
+// stub pod's delivery ledger admits every POST (the production delivery
+// seam is the agentd terminus).
 func newOutboxTestEnv(t *testing.T) *e2eEnv {
 	t.Helper()
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1"},"parts":[{"type":"text","text":"ok"}]}`))
-	}))
+	backend := httptest.NewServer(&admittingLedger{})
 	t.Cleanup(backend.Close)
 	env := newE2EEnv(t, backend)
 	mr := miniredis.RunT(t)
@@ -126,24 +122,12 @@ func TestOutbox_ListQueueReadsOutbox(t *testing.T) {
 	assert.Contains(t, w2.Body.String(), "queued message", "queue listing reads the real outbox")
 }
 
-// TestOutbox_WorkerDeliversThroughAdapter is the D3 end-to-end seam test:
-// accept (202) → worker → REAL opencode adapter.Send (V1 /message) →
-// entry leaves the outbox. The delivery path is the production one,
-// including the model selector forwarded in the #917 object wire form.
-func TestOutbox_WorkerDeliversThroughAdapter(t *testing.T) {
-	var mu sync.Mutex
-	var sent []map[string]any
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			sent = append(sent, body)
-			mu.Unlock()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1"},"parts":[{"type":"text","text":"ok"}]}`))
-	}))
+// TestOutbox_WorkerDeliversThroughLedger is the D3 end-to-end seam test:
+// accept (202) → worker → the agentd ledger Deliver POST → entry leaves
+// the outbox, the model selector forwarded on the Deliver payload.
+func TestOutbox_WorkerDeliversThroughLedger(t *testing.T) {
+	ledger := &admittingLedger{}
+	backend := httptest.NewServer(ledger)
 	defer backend.Close()
 
 	env := newE2EEnv(t, backend)
@@ -157,14 +141,13 @@ func TestOutbox_WorkerDeliversThroughAdapter(t *testing.T) {
 	ok := env.handler.DeliverOutboxOnceForTest("ws-1", "ses_1")
 	require.True(t, ok, "worker must find the pending entry")
 
-	mu.Lock()
-	defer mu.Unlock()
+	sent := ledger.deliveries()
 	require.Len(t, sent, 1)
-	assert.Equal(t, "deliver me", firstPartText(t, sent[0]))
+	assert.Equal(t, "deliver me", deliveredText(t, sent[0]))
 	m, ok := sent[0]["model"].(map[string]any)
-	require.True(t, ok, "model selector forwarded in the object wire form (#917)")
-	assert.Equal(t, "glm-5.3", m["modelID"])
-	assert.Equal(t, "thekaocloud", m["providerID"])
+	require.True(t, ok, "model selector forwarded on the Deliver payload")
+	assert.Equal(t, "glm-5.3", m["id"])
+	assert.Equal(t, "thekaocloud", m["provider"])
 
 	entries, err := env.handler.GetOutboxForTest().List(context.Background(), "ws-1", "ses_1")
 	require.NoError(t, err)
@@ -197,88 +180,11 @@ func TestOutbox_WorkerDisconnectImmunity(t *testing.T) {
 	assert.Empty(t, entries, "message delivered despite client disconnect — the D3 contract")
 }
 
-func firstPartText(t *testing.T, body map[string]any) string {
-	t.Helper()
-	parts, ok := body["parts"].([]any)
-	require.True(t, ok)
-	p0, ok := parts[0].(map[string]any)
-	require.True(t, ok)
-	txt, _ := p0["text"].(string)
-	return txt
-}
-
 func listOutbox(t *testing.T, env *e2eEnv) []outbox.Entry {
 	t.Helper()
 	entries, err := env.handler.GetOutboxForTest().List(context.Background(), "ws-1", "ses_1")
 	require.NoError(t, err)
 	return entries
-}
-
-// TestOutbox_RetrySkipsAlreadyDelivered pins the D3 r2 dedupe: when a
-// prior delivery attempt timed out but the turn COMPLETED and persisted
-// (the transcript now holds the user text newer than accept), the retry
-// must NOT redeliver — it treats the entry as delivered. This kills the
-// dominant duplicate-turn source (delivery timeout while opencode
-// finishes).
-func TestOutbox_RetrySkipsAlreadyDelivered(t *testing.T) {
-	accepted := time.Now().Add(-time.Minute)
-	var mu sync.Mutex
-	sendCalls := 0
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			mu.Lock()
-			sendCalls++
-			mu.Unlock()
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/message"):
-			// History in opencode's wire shape (info.role — see
-			// ocMessage): the user message WAS persisted (prior attempt
-			// completed server-side).
-			// created must be AFTER the entry's AcceptedAt (accept
-			// time ~= now): prior-attempt completion persisted later.
-			created := accepted.Add(90 * time.Second)
-			createdMS := created.UnixMilli()
-			fmt.Fprintf(w, `[{"info":{"id":"msg_u1","role":"user","time":{"created":%d}},"parts":[{"type":"text","text":"already ran"}]}]`, createdMS)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"msg_1"},"parts":[{"type":"text","text":"ok"}]}`))
-	}))
-	defer backend.Close()
-
-	env := newE2EEnv(t, backend)
-	mr := miniredis.RunT(t)
-	env.handler.SetOutboxForTest(outbox.New(redis.NewClient(&redis.Options{Addr: mr.Addr()})))
-
-	// Shrink the backoff so the retried entry is immediately due.
-	origBackoff, origMax := outbox.RetryBackoff, outbox.MaxBackoff
-	outbox.RetryBackoff, outbox.MaxBackoff = time.Millisecond, time.Millisecond
-	t.Cleanup(func() { outbox.RetryBackoff, outbox.MaxBackoff = origBackoff, origMax })
-
-	// Seed an entry, then mark one failed attempt through the service
-	// seam (attempts=1) whose text matches the persisted transcript.
-	ob := env.handler.GetOutboxForTest()
-	_, err := ob.Accept(context.Background(), "ws-1", "ses_1", "u-1", "cm-r", "already ran", nil)
-	require.NoError(t, err)
-	_ = ob.DeliverOnce(context.Background(), "ws-1", "ses_1", func(ctx context.Context, _, _ string, _ outbox.Entry) error {
-		return errors.New("simulated timeout")
-	})
-	// Let the (shrunk) backoff gate elapse AFTER the failed attempt —
-	// before the fix this slept before the seeding, and the bridge pass
-	// raced the 1ms NextAttemptAt (passed standalone on wall-clock luck,
-	// failed under full-suite load).
-	time.Sleep(10 * time.Millisecond)
-
-	// Now the handler-bridge delivery: attempts=1 AND the transcript
-	// holds the text — must NOT hit /message again.
-	ok := env.handler.DeliverOutboxOnceForTest("ws-1", "ses_1")
-	require.True(t, ok)
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Zero(t, sendCalls, "retry must skip redelivery when the transcript already holds the text")
-
-	after, _ := ob.List(context.Background(), "ws-1", "ses_1")
-	assert.Empty(t, after, "entry treated as delivered and removed")
 }
 
 // TestOutbox_RetryEndpoint_Integration exercises the retry flow at the
@@ -307,7 +213,7 @@ func TestOutbox_RetryEndpoint_Integration(t *testing.T) {
 	require.NotEmpty(t, acc.MessageID)
 
 	// Park it terminal: MaxAttempts failing deliveries through the real
-	// bridge (the fake backend 200s, so fail via a dead session id is
+	// bridge (the stub ledger admits, so fail via a dead session id is
 	// not possible — instead drive the service seam with a failing
 	// deliverer, which is the same state machine).
 	ob := env.handler.GetOutboxForTest()
@@ -338,7 +244,7 @@ func TestOutbox_RetryEndpoint_Integration(t *testing.T) {
 	w4 := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/queue/ob_missing/retry", nil)
 	require.Equal(t, http.StatusNotFound, w4.Code)
 
-	// Bridge delivery now completes it (fake backend 200s).
+	// Bridge delivery now completes it (the stub ledger admits).
 	ok := env.handler.DeliverOutboxOnceForTest("ws-1", "ses_1")
 	require.True(t, ok)
 	entries, _ = ob.List(context.Background(), "ws-1", "ses_1")

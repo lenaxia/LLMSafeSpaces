@@ -264,11 +264,8 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 
 	t.Run("opencode kit probes opencode HTTP", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "")
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// The opencode /provider shape with one connected free model.
-			_, _ = w.Write([]byte(`{"connected":["opencode"],"all":[{"id":"opencode","models":{"glm-free":{"id":"glm-free","name":"GLM Free","cost":{"input":0,"output":0},"limit":{"context":128000,"output":32000}}}}]}`))
-		}))
-		defer srv.Close()
+		// The opencode 2.x catalog with one loaded free model.
+		srv := relayCatalogServer(t, []string{"opencode"}, []map[string]any{relayModelRow("opencode", "glm-free", 0, 128000)})
 		kit, kitErr := newRelayInjectorKit(os.Getenv)
 		require.NoError(t, kitErr)
 		models, err := kit.FetchFreeModels(ctx, srv.URL, "pw")
@@ -296,7 +293,7 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 		kit, kitErr := newRelayInjectorKit(os.Getenv)
 		require.NoError(t, kitErr)
 		// baseURL points at a server that would FAIL any opencode-shaped
-		// probe (the pi bridge 404s GET /provider): the pi kit must not
+		// probe (the pi bridge 404s GET /api/provider): the pi kit must not
 		// touch it.
 		var probed bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

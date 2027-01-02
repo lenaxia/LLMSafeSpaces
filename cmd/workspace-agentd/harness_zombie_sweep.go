@@ -29,23 +29,17 @@ package main
 // Safety belts (STRICT failure semantics, the #1310 lesson — a failed
 // or ambiguous read never reads as "idle"):
 //
-//   - the live-turn registry is read FIRST, through the harness seam
-//     (the ONE selection point — construction-time generation
-//     dispatch, never a per-call probe); any fetch error aborts the
-//     whole sweep (a transport failure must never manufacture a
-//     no-turn verdict). V1 → GET /session/status (the five-value
-//     registry, wire-identical to the pre-port read); 2.x-pinned →
-//     GET /api/session/active, where the map is PRESENCE-ONLY: a
-//     session present in the map is running, absence = idle (the
-//     portRoutes row for /session/status → /api/session/active; the
-//     5-value vocabulary re-derives from session.execution.* events
-//     on the consumers that need it — for a registry read, presence
-//     IS the answer).
+//   - the live-turn registry is read FIRST, through the harness seam;
+//     any fetch error aborts the whole sweep (a transport failure must
+//     never manufacture a no-turn verdict). GET /api/session/active —
+//     the map is PRESENCE-ONLY: a session present in the map is
+//     running, absence = idle (the 5-value vocabulary re-derives from
+//     session.execution.* events on the consumers that need it — for a
+//     registry read, presence IS the answer).
 //   - only sessions the registry proves turnless are walked: an
-//     explicit "idle" entry or absence from the registry (V1 reports
-//     only sessions with active turns; the 2.x active map lists only
-//     running sessions). busy/retry/error/compacting — any present
-//     2.x entry, and any UNKNOWN vocab value (wire drift) — are
+//     explicit "idle" entry or absence from the registry (the active
+//     map lists only running sessions). busy/retry/error/compacting —
+//     any present entry, and any UNKNOWN vocab value (wire drift) — are
 //     conservatively live: never touched. This is deliberately
 //     stricter than the tracker's registrySaysBusy floor ("error"
 //     counts as live here) because the sweep WRITES; a skipped
@@ -115,13 +109,10 @@ const (
 	// runaway upstream stays bounded).
 	zombieSweepBodyCap = 8 << 20
 
-	// zombieSweepSessionListStart / zombieSweepSessionListCap bound the
-	// session enumeration: the list starts at 500 rows and doubles
-	// until a partial page proves completeness, never past the cap (a
-	// store past 10k sessions in one workspace is already an anomaly —
-	// the cap is loud, and the surplus sessions ride the next interval).
-	zombieSweepSessionListStart = 500
-	zombieSweepSessionListCap   = 10000
+	// zombieSweepSessionListCap bounds the session enumeration (a store
+	// past 10k sessions in one workspace is already an anomaly — the cap
+	// is loud, and the surplus sessions ride the next interval).
+	zombieSweepSessionListCap = 10000
 )
 
 // Test seams (vars, not consts — the clock.go discipline: production
@@ -160,8 +151,7 @@ var zombieSweepTrigger = make(chan struct{}, 1)
 // zombieSweepNewSeam is the sweep's seam-client resolution: production
 // routes through the ONE harness-selection point (seamClientWithPassword
 // — the sweep is opencode-gated, so the arm is the opencode loopback);
-// tests pin the generation (WithServerGeneration) against a fake
-// harness. Var, not const — the clock.go seam discipline.
+// tests point it at a fake harness. Var, not const — the clock.go seam discipline.
 var zombieSweepNewSeam = seamClientWithPassword
 
 // harnessZombieSweepArmed reports whether the zombie sweeper runs for
@@ -219,15 +209,11 @@ type harnessZombieSweeper struct {
 	// routes through — the ONE harness-selection point
 	// (seamClientWithPassword), resolved PER SWEEP so agent-addr
 	// changes ride through (the session notifier's factory
-	// precedent). The resolved client's generation is CONSTRUCTION
-	// truth on its side (WithServerGeneration — the supervisor's
-	// binary pin; never a per-call probe): a 2.x-pinned seam consults
-	// GET /api/session/active (the presence-only busy map — absence
-	// from the map = idle), a V1/unpinned seam consults GET
-	// /session/status, byte-identical to the pre-port registry read.
-	// The walk/settle store path stays on the V1 part routes: the 2.x
-	// API has no part-update equivalent (the portRoutes no-equivalent
-	// decision — the #2151 lane-7 2.x redesign note).
+	// precedent). The seam consults GET /api/session/active (the
+	// presence-only busy map — absence from the map = idle). The
+	// settle write stays on the 1.x part route: the 2.x API has no
+	// part-update equivalent (the portRoutes no-equivalent decision —
+	// the #2151 lane-7 2.x redesign note).
 	newSeam func(password string) agent.SeamClient
 	// now is the clock seam (agentdNow in production; the #1532 class —
 	// no real-clock reads inside testable logic).
@@ -366,11 +352,8 @@ func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) boo
 	// STRICT order: the live registry is read BEFORE anything else — a
 	// transport failure is an ABORT, never an idle verdict. The read
 	// routes through the harness seam (newSeam — the ONE selection
-	// point): construction-time generation dispatch on the seam client,
-	// never a per-call wire probe. V1/unpinned → GET /session/status
-	// (the five-value registry, wire-identical to the pre-port read);
-	// 2.x-pinned → GET /api/session/active (presence-only — absence
-	// from the map = idle, any present entry = a live turn).
+	// point): GET /api/session/active (presence-only — absence from the
+	// map = idle, any present entry = a live turn).
 	registry, err := s.newSeam(s.client.password).GetSessionStatuses(sweepCtx)
 	if err != nil {
 		zombieSweepMetrics.runs.WithLabelValues(reason, "registry_unread").Inc()
@@ -411,72 +394,17 @@ func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) boo
 	return true
 }
 
-// listAllSessions enumerates EVERY session in the harness's store. The
-// GET /session default page is 100 rows and the cap is SILENT (no
-// cursor, no total) — the live #2151 audit found the zombie backlog
-// concentrated in OLD sessions, which the most-recently-updated sort
-// pushes past the default page. The enumeration grows the limit until
-// a partial page proves completeness (a full page means the list was
-// truncated, so a bigger limit is fetched — each retry subsumes the
-// previous). Bounded by zombieSweepSessionListCap.
-//
-// Dual-stack (#2392): a 2.x-pinned client pages GET /api/session —
-// the {data, cursor} envelope makes exhaustion OBSERVABLE (an empty
-// cursor.next ends the walk; V1's silent cap is what the limit-growth
-// discipline above works around). The V1 arm stays byte-identical.
+// listAllSessions enumerates EVERY session in the harness's store
+// (#2392) — the live #2151 audit found the zombie backlog concentrated
+// in OLD sessions, past the default page: the cursor-paginated GET
+// /api/session walk. The envelope carries {data, cursor.next}; an
+// EMPTY next cursor is the observable exhaustion signal that ends the
+// walk (the SessionListPageV2 shape's documented contract — the opaque
+// base64 blob rides back as ?cursor=, URL-escaped). Bounded by
+// zombieSweepSessionListCap: a runaway cursor walk (a server that
+// never returns an empty next) stops at the cap and the surplus rides
+// the next interval.
 func (s *harnessZombieSweeper) listAllSessions(ctx context.Context) ([]agentd.SessionInfo, error) {
-	if s.client.serverGenerationV2() {
-		return s.listAllSessionsV2(ctx)
-	}
-	limit := zombieSweepSessionListStart
-	for {
-		resp, err := s.client.doRequest(ctx, "/session?limit="+strconv.Itoa(limit))
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf("GET /session: status %d", resp.StatusCode)
-		}
-		var sessions []struct {
-			ID string `json:"id"`
-		}
-		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &sessions)
-		_ = resp.Body.Close()
-		if decodeErr != nil {
-			return nil, fmt.Errorf("GET /session: decode: %w", decodeErr)
-		}
-		if len(sessions) < limit || limit >= zombieSweepSessionListCap {
-			if len(sessions) == limit {
-				log.Warn("zombie sweep: session list hit the enumeration cap — surplus sessions ride the next interval",
-					zap.Int("count", len(sessions)), zap.Int("cap", zombieSweepSessionListCap))
-			}
-			out := make([]agentd.SessionInfo, len(sessions))
-			for i := range sessions {
-				out[i] = agentd.SessionInfo{ID: sessions[i].ID}
-			}
-			return out, nil
-		}
-		limit *= 2
-		if limit >= zombieSweepSessionListCap {
-			// Clamp the growth AT the cap: the doubling sequence
-			// (500, 1000, …) would otherwise overshoot to 16000 on a
-			// 10k-cap — the request itself must never exceed the cap.
-			limit = zombieSweepSessionListCap
-		}
-	}
-}
-
-// listAllSessionsV2 is listAllSessions' 2.x arm: the cursor-paginated
-// GET /api/session walk. The envelope carries {data, cursor.next};
-// an EMPTY next cursor is the observable exhaustion signal that ends
-// the walk (the SessionListPageV2 shape's documented contract — the
-// opaque base64 blob rides back as ?cursor=, URL-escaped). Bounded by
-// the same session-count cap as the V1 arm: a runaway cursor walk
-// (a server that never returns an empty next) stops at
-// zombieSweepSessionListCap sessions and the surplus rides the next
-// interval — the V1 discipline, restated for a cursor protocol.
-func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.SessionInfo, error) {
 	var out []agentd.SessionInfo
 	cursor := ""
 	for {
@@ -508,9 +436,7 @@ func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.
 		// The ambiguous-page guard: an EMPTY page that still claims more
 		// rows (cursor.next non-empty) would never grow `out`, so the
 		// row cap below never fires and the walk spins to the sweep's
-		// context budget on every attempt (the V1 arm terminates
-		// structurally on a partial page; the cursor arm needs the
-		// explicit shape). A server that answers this shape is LYING
+		// context budget on every attempt. A server that answers this shape is LYING
 		// about the enumeration — the strict-sweep posture treats it as
 		// a loud ambiguous read, never a repair over a half-read store.
 		if len(page.Data) == 0 && page.Cursor.Next != "" {
@@ -532,97 +458,19 @@ func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.
 }
 
 // sweepSession walks one turnless session's transcript pages and
-// settles every aged running tool part it finds.
-//
-// Dual-stack (#2392 r1): a 2.x-pinned client walks the 2.x read route
-// (GET /api/session/{id}/message — the {data, cursor} envelope) and the
-// re-read rides GET /api/session/{id}/message/{mid}; the SETTLE write
-// (the part PATCH) has NO 2.x route by the port decision (the
-// portRoutes no-equivalent row) — on a 2.x server the write is
-// REFUSED (the server's 404 on the dead V1 part route) and counted
-// patch_failed, so the net is honest about the boundary: zombies are
-// DETECTED and the settle gap stays LOUD in the metrics (never a
-// silent ok). The V1 arm stays byte-identical.
-func (s *harnessZombieSweeper) sweepSession(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
-	if s.client.serverGenerationV2() {
-		s.sweepSessionV2(ctx, sessionID, now, stats)
-		return
-	}
-	stats.sessionsWalked++
-	cursor := ""
-	for page := 0; page < zombieSweepPageBudget; page++ {
-		if ctx.Err() != nil {
-			return
-		}
-		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(zombieSweepPageSize)
-		if cursor != "" {
-			path += "&before=" + url.QueryEscape(cursor)
-		}
-		resp, err := s.client.doRequest(ctx, path)
-		if err != nil {
-			log.Debug("zombie sweep: session page fetch failed — session skipped (next sweep retries)",
-				zap.String("sessionID", sessionID), zap.Error(err))
-			return
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			log.Debug("zombie sweep: session page fetch refused — session skipped",
-				zap.String("sessionID", sessionID), zap.Int("status", resp.StatusCode))
-			return
-		}
-		var msgs []zombieSweepMessage
-		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msgs)
-		next := resp.Header.Get("X-Next-Cursor")
-		_ = resp.Body.Close()
-		if decodeErr != nil {
-			log.Warn("zombie sweep: session page decode failed — session skipped (next sweep retries)",
-				zap.String("sessionID", sessionID), zap.Error(decodeErr))
-			return
-		}
-		if len(msgs) == 0 {
-			return
-		}
-		for mi := range msgs {
-			for pi := range msgs[mi].Parts {
-				p := &msgs[mi].Parts[pi]
-				if p.Type != "tool" || p.State == nil || p.State.Status != "running" {
-					continue
-				}
-				if p.ID == "" || p.MessageID == "" {
-					continue // wire drift — unaddressable, leave to the read-time repair
-				}
-				if p.State.Time.Start <= 0 {
-					// Belt fail-closed: a zero/missing start stamp cannot
-					// PROVE age (the zero time would read as ~2.56M hours
-					// old — the belt would fail OPEN on this write path).
-					// Never a candidate; left to the read-time repair.
-					stats.startMissing++
-					zombieSweepMetrics.parts.WithLabelValues("start_missing").Inc()
-					continue
-				}
-				if now.Sub(time.UnixMilli(p.State.Time.Start)) < zombieSweepMinAge {
-					stats.young++
-					zombieSweepMetrics.parts.WithLabelValues("young").Inc()
-					continue
-				}
-				stats.candidates++
-				if stats.settled+stats.patchFailed+stats.rereadConflicts >= zombieSweepWriteBudget {
-					log.Warn("zombie sweep: write budget spent — sweep finishing early",
-						zap.String("sessionID", sessionID))
-					return
-				}
-				s.settlePart(ctx, sessionID, p, now, stats)
-			}
-		}
-		if next == "" {
-			return
-		}
-		cursor = next
-	}
-	log.Warn("zombie sweep: page budget exhausted — deep tail left to the read-time repair (bounded by design)",
-		zap.String("sessionID", sessionID))
-}
-
+// settles every aged running tool part it finds (#2392 r1): the walk
+// pages GET /api/session/{id}/message (the {data, cursor} envelope —
+// an empty cursor.next is the observable exhaustion signal). The 2.x
+// message row carries the parts under `content` (no parts array, no
+// per-part messageID/sessionID — both derive from the row and the
+// walk's session); the tool part's age witness is the PART-level
+// time.created (the 2.x state object has no time). The re-read rides
+// GET /api/session/{id}/message/{mid}; the SETTLE write (the part
+// PATCH) has NO 2.x route by the port decision (the portRoutes
+// no-equivalent row) — the write is REFUSED (the server's 404 on the
+// dead part route) and counted patch_failed, so the net is honest
+// about the boundary: zombies are DETECTED and the settle gap stays
+// LOUD in the metrics (never a silent ok).
 // settlePart re-reads the candidate's owning message and writes the
 // terminal state through the harness's own part-update API. The re-read
 // closes the stale-snapshot race: the write body is built from the
@@ -681,17 +529,7 @@ func (s *harnessZombieSweeper) settlePart(ctx context.Context, sessionID string,
 	)
 }
 
-// sweepSessionV2 is sweepSession's 2.x arm: the walk pages
-// GET /api/session/{id}/message (the {data, cursor} envelope — an
-// empty cursor.next is the observable exhaustion signal; V1's
-// X-Next-Cursor header is gone). The 2.x message row carries the parts
-// under `content` (no parts array, no per-part messageID/sessionID —
-// both derive from the row and the walk's session); the tool part's
-// age witness is the PART-level time.created (the 2.x state object has
-// no time — the portRoutes row). The candidate logic (the age belt,
-// the start-missing belt, the write budget, the settle call) is the
-// shared V1 code path over the mapped rows.
-func (s *harnessZombieSweeper) sweepSessionV2(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
+func (s *harnessZombieSweeper) sweepSession(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
 	stats.sessionsWalked++
 	cursor := ""
 	for page := 0; page < zombieSweepPageBudget; page++ {
@@ -792,8 +630,7 @@ type zombieSweepPartV2 struct {
 	} `json:"time"`
 }
 
-// parts maps the 2.x row into the sweep's shared V1-shaped part
-// vocabulary: messageID derives from the row, sessionID from the walk.
+// parts maps the 2.x row into the sweep's part vocabulary: messageID derives from the row, sessionID from the walk.
 func (m zombieSweepMessageV2) parts(sessionID string) []zombieSweepPart {
 	out := make([]zombieSweepPart, 0, len(m.Content))
 	for _, c := range m.Content {
@@ -820,52 +657,23 @@ func (m zombieSweepMessageV2) parts(sessionID string) []zombieSweepPart {
 }
 
 // readPart fetches one message by ID and returns the part by ID.
-// Dual-stack (#2392 r1): the 2.x arm reads GET /api/session/{id}/
-// message/{mid} (the {data} envelope, the part under content — the
-// fresh-state re-read closes the stale-snapshot race on 2.x too); the
-// V1 arm stays byte-identical.
 func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
 	return s.readPartMatching(ctx, sessionID, messageID, func(p *zombieSweepPart) bool { return p.ID == partID })
 }
 
 // readToolPartByCall reads the tool part of one message by its CALL id
-// (an ask's ToolRef carries the call id): V1 parts carry it as callID
-// beside their own prt_ id; 2.x tool content is keyed by the call id.
+// (an ask's ToolRef carries the call id): 2.x tool content is keyed by
+// the call id.
 func (s *harnessZombieSweeper) readToolPartByCall(ctx context.Context, sessionID, messageID, callID string) (*zombieSweepPart, bool, error) {
 	return s.readPartMatching(ctx, sessionID, messageID, func(p *zombieSweepPart) bool { return p.CallID == callID || p.ID == callID })
 }
 
-func (s *harnessZombieSweeper) readPartMatching(ctx context.Context, sessionID, messageID string, match func(*zombieSweepPart) bool) (*zombieSweepPart, bool, error) {
-	if s.client.serverGenerationV2() {
-		return s.readPartV2(ctx, sessionID, messageID, match)
-	}
-	resp, err := s.client.doRequest(ctx, "/session/"+sessionID+"/message/"+messageID)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, false, fmt.Errorf("GET /session/%s/message/%s returned %d: %s",
-			sessionID, messageID, resp.StatusCode, string(b))
-	}
-	var msg zombieSweepMessage
-	if err := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msg); err != nil {
-		return nil, false, fmt.Errorf("GET /session/%s/message/%s: decode: %w", sessionID, messageID, err)
-	}
-	for i := range msg.Parts {
-		if match(&msg.Parts[i]) {
-			return &msg.Parts[i], true, nil
-		}
-	}
-	return nil, false, nil
-}
-
-// readPartV2 is readPart's 2.x arm: GET /api/session/{id}/message/{mid}
-// answers {data: {id, content}} — the part is located in content and
+// readPartMatching reads GET /api/session/{id}/message/{mid} (#2392
+// r1) — {data: {id, content}} — and locates the part in content,
 // mapped through the row (messageID from the row, the age witness from
-// the part-level time.created).
-func (s *harnessZombieSweeper) readPartV2(ctx context.Context, sessionID, messageID string, match func(*zombieSweepPart) bool) (*zombieSweepPart, bool, error) {
+// the part-level time.created). The fresh-state re-read closes the
+// stale-snapshot race.
+func (s *harnessZombieSweeper) readPartMatching(ctx context.Context, sessionID, messageID string, match func(*zombieSweepPart) bool) (*zombieSweepPart, bool, error) {
 	resp, err := s.client.doRequest(ctx, (&opencode.DialectV2{}).SessionMessagePath(sessionID)+"/"+messageID)
 	if err != nil {
 		return nil, false, err
@@ -921,27 +729,6 @@ func terminalPartBody(sessionID string, fresh *zombieSweepPart, now time.Time) (
 		State:     state,
 	}
 	return json.Marshal(part)
-}
-
-// unixMilli converts an epoch-milliseconds stamp (the opencode wire
-// time vocabulary) to a time.Time. Zero/missing stamps decode to the
-// ZERO time — whose Sub reads as ~2.56M hours old, i.e. AGED, the
-// opposite of young. The sweep's belt sites therefore gate on
-// start > 0 before converting (start_missing, never a candidate);
-// the audit-side counters keep this raw reading (a read, not a write).
-func unixMilli(ms int64) time.Time {
-	if ms <= 0 {
-		return time.Time{}
-	}
-	return time.UnixMilli(ms)
-}
-
-// zombieSweepMessage is the minimal decode of one transcript item
-// (the presence recount's discipline: decode only the fields the walk
-// needs, never the full payload). The single-message endpoint shares
-// the envelope shape.
-type zombieSweepMessage struct {
-	Parts []zombieSweepPart `json:"parts"`
 }
 
 // zombieSweepPart is the minimal decode of one part.

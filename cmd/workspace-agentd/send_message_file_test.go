@@ -73,8 +73,7 @@ func fileDeliveredText(t *testing.T, f *fakeAgent, id string, n int) string {
 	require.Eventually(t, func() bool { return len(f.sentFor(id)) == n },
 		7*time.Second, 25*time.Millisecond, "detached delivery must land")
 	f.awaitMsgDone(t, id, n)
-	parts := f.sentFor(id)[n-1]["parts"].([]any)
-	return parts[0].(map[string]any)["text"].(string)
+	return f.sentText(t, id, n-1)
 }
 
 // (a) THE round-trip pin: the same body, both spellings, identical

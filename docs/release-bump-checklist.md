@@ -30,7 +30,7 @@
 | `runtimeEnvironments.base.image.tag` (chart) | CalVer (mirror) | mirrors the seed's default row; repolint fails on drift or non-CalVer (§Guards) | bump in the same PR as the seed row |
 | agentd overlay artifact | digest pin | release workflow output: `release.yml` merge-agentd job prints the `controller.agentdDelivery` values block | image = `ghcr.io/lenaxia/llmsafespaces/agentd@sha256:<index digest>` from **the agentd index** — never any other image's digest |
 | opencode overlay artifact | digest pin | `release.yml` merge-opencode job prints the `controller.opencodeDelivery` values block | image = `ghcr.io/lenaxia/llmsafespaces/opencode@sha256:…` from **the opencode index** |
-| opencode upstream version | upstream semver, platform-validated | `runtimes/opencode/Dockerfile` `ARG OPENCODE_VERSION` (currently 1.18.15); mirrored in `local/bootstrap.sh` | moves ONLY via `.github/workflows/opencode-version-bump.yml` — never sed by hand (see §3) |
+| opencode upstream version | upstream semver, platform-validated | `runtimes/opencode/Dockerfile` `ARG OPENCODE_VERSION` (currently 2.5.1); mirrored in `local/bootstrap.sh` | moves ONLY via `.github/workflows/opencode-version-bump.yml` — never sed by hand (see §3) |
 | per-arch binary sha256 (`binarySHA256Amd64/Arm64`) | break-glass overrides | stamped on each artifact's OCI index as annotations by CI; controller resolves them at startup | leave empty (image-only) in the normal form; if the index lacks annotations, set BOTH from the artifact's own build output — never from a platform image digest |
 | relay-proxy binaries (VM fleet) | release assets + sha256 | `controller.inferenceRelay.artifact.{urls,sha256Arm64,sha256Amd64}`; built by `make relay-bin`, published on the release (`publish-relay-binaries.yml` for ad-hoc builds) | recompute `sha256sum` per arch from the assets this release attached |
 | image-factory catalog seeds (extensions) | content pins (mise/apt versions) | `api/internal/imagefactory/catalog.seed.yaml` `extensions:` | ride the base's cadence, not the platform train |
@@ -87,25 +87,25 @@ any of them is incomplete:
 2. **CI fixture-freshness gate** — `.github/workflows/ci.yml` ("Opencode bump
    requires fixture refresh"): a PR that changes `ARG OPENCODE_VERSION` without
    touching `pkg/agent/opencode/testdata/` fails CI.
-3. **The behavioral contract script** — `local/opencode-binary-contract.sh`:
+3. **The behavioral contract script** — `local/opencode-binary-contract-v2.sh`:
 
    ```bash
-   OPENCODE_BIN=/path/to/candidate ./local/opencode-binary-contract.sh
+   OPENCODE_BIN=/path/to/candidate ./local/opencode-binary-contract-v2.sh
    ```
 
    It boots the candidate binary and probes the semantics the unit goldens
-   cannot: **B1** V1 message route executes (control) · **B2** V2 prompt route
-   exists (400-on-invalid, not SPA/404) · **B3** `Model.Ref` shape
-   (`{id,providerID}` accepted, legacy `{modelID}` rejected — the exact
-   1.18.15 drift) · **B4** idle admission makes `prompted` observable for
-   defect-class deaths (the #1119 outbox completion seam) · **B5** durable
-   event log monotonic seq + `messageID` on admitted. Any FAIL = do NOT bump.
+   cannot: **C1** `/api/info` answers a JSON version (the generation check
+   agentd refuses 1.x on) · **C2** the dead 1.x routes are the HTML
+   catch-all / 405 · **C3** the prompt route rejects an empty body · **C4**
+   `Model.Ref` shape · **C5** inbox admission and idempotent re-POST ·
+   **C6** durable event log monotonic seq · **C7** `/api/session/active`
+   busy truth. Any FAIL = do NOT bump.
    Validate polarity against a **pristine upstream tarball** — a locally
    installed fork can report an old version with new behavior.
 
 The supported path for moving the pin is
 `.github/workflows/opencode-version-bump.yml` (weekly + dispatch with a target
-version): it refuses known-bad windows (v1.18.16–.18 — v1-DB breakage), opens
+version): it refuses 1.x targets (unsupported) and any known-bad window, opens
 a bump PR updating `runtimes/opencode/Dockerfile` + the `local/bootstrap.sh`
 mirror with the fixture-refresh runbook front and center, and never
 automerges — the fixture refresh is a human+spike decision (REFRESH.md).

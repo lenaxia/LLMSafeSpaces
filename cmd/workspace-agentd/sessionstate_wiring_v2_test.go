@@ -77,20 +77,15 @@ func newFake2xAgent(t *testing.T) *fake2xAgent {
 	return f
 }
 
-// resolve2xGen builds the pod-side client + the shared generation pin,
-// resolved against the fake's /api/info (the #2238 probe discipline),
-// and stores the process latch — production's converged state (both
-// resolve from the same /api/info body-read).
-func resolve2xGen(t *testing.T) (*OpenCodeClient, *ocAskGeneration) {
+// new2xClient builds the pod-side client against the fake, asserting
+// the fake's /api/info answers the 2.x verdict (the boot refusal's
+// probe, server_generation.go).
+func new2xClient(t *testing.T) *OpenCodeClient {
 	t.Helper()
 	oc := &OpenCodeClient{password: fake2xPassword, client: &http.Client{}}
-	gen := newOCAskGeneration(oc)
-	require.True(t, gen.v2(context.Background()),
-		"the fake's /api/info must resolve the 2.x generation (the pin the arms dispatch on)")
-	old := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(true)
-	t.Cleanup(func() { agentdServerGeneration.Store(old) })
-	return oc, gen
+	v2, _ := probeServerGeneration(context.Background(), oc)
+	require.True(t, v2, "the fake's /api/info must resolve the 2.x generation")
+	return oc
 }
 
 func (f *fake2xAgent) mint(prefix string) string {
@@ -266,30 +261,18 @@ func writeJSON2x(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// TestOpencodeAdmitter_V1Route405sOn2x pins the incident's mechanism:
-// the V1 admission POST against a 2.x-only server fails with the 405
-// the live pod answered — the bare construction (nil gen) keeps the V1
-// arm, exactly the pre-fix production posture.
-func TestOpencodeAdmitter_V1Route405sOn2x(t *testing.T) {
-	newFake2xAgent(t)
-	adm := opencodeAdmitter{password: fake2xPassword}
-	_, err := adm.Admit(context.Background(), "ses_fake2x_1", "msg_entry_1", "hello", "", time.Time{})
-	require.Error(t, err, "the V1 admission route is deleted on 2.x — the incident's exact failure")
-	require.Contains(t, err.Error(), "405")
-}
-
 // TestOpencodeAdmitter_V2KeyedPromptAdmits pins the 2.x admission arm:
 // the keyed inbox prompt lands (the entry-derived messageID is the
-// inbox id — the V1 keyed-upsert semantics preserved), the returned id
+// inbox id), the returned id
 // is the ledger's promotion-correlation key, and the pre-prompt model
 // set still crosses on the generation-neutral route.
 func TestOpencodeAdmitter_V2KeyedPromptAdmits(t *testing.T) {
 	f := newFake2xAgent(t)
-	oc, gen := resolve2xGen(t)
-	adm := opencodeAdmitter{password: fake2xPassword, client: oc, gen: gen}
+	oc := new2xClient(t)
+	adm := opencodeAdmitter{password: fake2xPassword, client: oc}
 
 	id, err := adm.Admit(context.Background(), "ses_fake2x_1", "msg_entry_1", "hello v2", "p/m", time.Time{})
-	require.NoError(t, err, "the 2.x arm must admit through the inbox prompt (was: the V1 route's 405 → admission exhausted retries)")
+	require.NoError(t, err, "the admission must land through the inbox prompt")
 	require.Equal(t, "msg_entry_1", id, "the keyed id IS the returned store id — the ledger's promotion correlation key")
 
 	text, ok := f.promptText("msg_entry_1")
@@ -311,8 +294,8 @@ func TestOpencodeAdmitter_V2KeyedPromptAdmits(t *testing.T) {
 // route these arms used is deleted on 2.x (the incident's 405 class).
 func TestOpencodeActor_V2Pins(t *testing.T) {
 	f := newFake2xAgent(t)
-	_, gen := resolve2xGen(t)
-	actor := opencodeActor{password: fake2xPassword, gen: gen}
+	new2xClient(t)
+	actor := opencodeActor{password: fake2xPassword}
 	ctx := context.Background()
 	const sid = "ses_fake2x_1"
 
@@ -378,8 +361,8 @@ func TestOpencodeActor_V2Pins(t *testing.T) {
 // the user's message").
 func TestOpencodeActor_V2Send_UnexpressibleModelDegrades(t *testing.T) {
 	f := newFake2xAgent(t)
-	_, gen := resolve2xGen(t)
-	actor := opencodeActor{password: fake2xPassword, gen: gen}
+	new2xClient(t)
+	actor := opencodeActor{password: fake2xPassword}
 	ctx := context.Background()
 
 	t.Run("bare modelID degrades to the session default", func(t *testing.T) {
@@ -421,32 +404,12 @@ func TestOpencodeActor_V2Send_UnexpressibleModelDegrades(t *testing.T) {
 }
 
 // TestSessionInterrupter_2xPodInterrupts pins the #1342 force-path
-// interrupt's generation dispatch (review r1+r2): newSessionInterrupter
-// must route through the seam client's Abort (2.x: POST
-// /api/session/:id/interrupt; 1.x: the pinned V1 abort) AND construct
-// the client PER CALL — production's construction sites run during
-// the boot window (before /api/info answers), so a client captured at
-// closure-construction is pinned V1 for the process lifetime
-// (WithServerGeneration(false) freezes the unresolved verdict; probed:
-// Abort 405s the deleted V1 route even after the latch resolves).
-// THE ORDER IS THE PIN: the interrupter is constructed with the latch
-// UNRESOLVED (V1, the boot-window truth), the probe lands (latch →
-// true), and only then does the interrupt fire — it must reach the
-// 2.x interrupt route, never the frozen V1 verdict.
+// interrupt: newSessionInterrupter routes through the seam client's
+// Abort (POST /api/session/:id/interrupt on 2.x).
 func TestSessionInterrupter_2xPodInterrupts(t *testing.T) {
 	f := newFake2xAgent(t)
-	// The boot-window state: the latch UNRESOLVED (false — the V1
-	// verdict a boot-window construction would capture).
-	old := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(false)
-	t.Cleanup(func() { agentdServerGeneration.Store(old) })
 	interrupt := newSessionInterrupter(fake2xPassword)
 	const sid = "ses_fake2x_intr"
-
-	// The /api/info probe lands mid-process (pinServerGenerationWhenKnown
-	// converges): the latch flips true AFTER the interrupter exists —
-	// exactly production's ordering.
-	agentdServerGeneration.Store(true)
 
 	err := interrupt(context.Background(), sid)
 	require.NoError(t, err, "the force-path interrupt must reach the 2.x interrupt route (the V1 abort route 405s — the pre-fix silent failure)")

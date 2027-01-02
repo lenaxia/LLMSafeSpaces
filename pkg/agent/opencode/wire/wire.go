@@ -7,14 +7,13 @@
 // consume it; nothing else may import it. Shapes are pinned by golden
 // fixtures in ../testdata — see the opencode upgrade runbook.
 //
-// Parsing is dual-shape tolerant by design. Two reasons with live-capture
-// evidence (see testdata/REFRESH.md): (1) the same logical event type is
-// named differently on different surfaces — the /event SSE stream emits
-// unsuffixed types ("message.part.updated") while the persisted event
-// store emits version-suffixed types ("message.part.updated.1"); (2) the
-// fleet runs mixed opencode versions during image rollouts. Decoders
-// accept every supported shape rather than branching on versions at
-// runtime.
+// The 2.x decoders live in wire_v2.go. The decoders in this file are the
+// 1.x-era event shapes (message.*, session.status, step-finish parts),
+// suffix-tolerant because the 1.x /event stream emitted unsuffixed types
+// ("message.part.updated") while the persisted store emitted
+// version-suffixed ones ("message.part.updated.1"). They never match a
+// 2.x frame (the taxonomies are disjoint); consumers run both sets
+// without branching on versions at runtime.
 package wire
 
 import (
@@ -62,9 +61,8 @@ func IsPartUpdated(eventType string) bool {
 // MESSAGE-LEVEL progress per the #1685 owner ruling: progress means a
 // message was COMPLETED by the LLM or SENT by the user. The completion
 // anchor is info.time.completed — present on final message.updated
-// upserts and absent on mid-flight ones in every golden fixture (all
-// four testdata captures; pinned by
-// TestGoldenFixture_MessageLevelProgress_CompletionAnchor). Ruling R1
+// upserts and absent on mid-flight ones in every 1.x golden capture
+// (pinned by TestParseMessageLevelProgress). Ruling R1
 // (rework r3): the previous len(info.Cost)==0 discriminator was inert
 // on the real wire — "cost" rides EVERY upsert as a JSON number
 // (including the in-flight pre-streaming creation upsert, where it is
@@ -347,23 +345,6 @@ func parsePartUpdate(props json.RawMessage) (StepUsage, bool, error) {
 	return StepUsage{SessionID: p.SessionID, Tokens: *p.Part.Tokens}, true, nil
 }
 
-// SessionUsage is the decoded session-level CUMULATIVE usage and model
-// attribution from session.updated events — the metering/billing signal.
-// Unlike StepUsage (per-step occupancy), these counters only grow;
-// delta computation is the caller's policy, not the decoder's.
-type SessionUsage struct {
-	SessionID    string
-	ModelID      string
-	ProviderID   string
-	InputTokens  int64
-	OutputTokens int64
-	CostUSD      float64
-	// CostMalformed reports a cost field that is neither a number nor
-	// an object with a numeric "cost" — decoded as CostUSD=0 so billing
-	// proceeds, but callers should warn: it is a wire-drift signal.
-	CostMalformed bool
-}
-
 // IsSessionUpdated reports whether eventType is a session.updated event,
 // tolerating the store surface's version suffix ("session.updated.1").
 func IsSessionUpdated(eventType string) bool {
@@ -388,88 +369,9 @@ func IsSessionRenamed(eventType string) bool {
 	return eventType == "session.renamed"
 }
 
-// ParseSessionUpdated decodes a session.updated event's cumulative usage
-// and model attribution. ok=false (no error) when the event carries no
-// info block — session.updated legitimately fires without one (early
-// lifecycle). err is non-nil only for usage-bearing payloads that fail
-// to decode (wire drift). Envelope-based, like ParseStepUsage.
-func ParseSessionUpdated(eventType string, raw string) (SessionUsage, bool, error) {
-	if !IsSessionUpdated(eventType) {
-		return SessionUsage{}, false, nil
-	}
-	var env Envelope
-	if err := json.Unmarshal([]byte(raw), &env); err != nil {
-		return SessionUsage{}, false, fmt.Errorf("session.updated envelope undecodable: %w", err)
-	}
-	return ParseSessionUpdatedProps(env.Properties)
-}
-
-// ParseSessionUpdatedProps is ParseSessionUpdated for callers holding
-// already-stripped properties (the SSE tracker's dispatch path).
-func ParseSessionUpdatedProps(props json.RawMessage) (SessionUsage, bool, error) {
-	var p struct {
-		Info *struct {
-			ID    string `json:"id"`
-			Model struct {
-				ID         string `json:"id"`
-				ProviderID string `json:"providerID"`
-				Provider   string `json:"provider"`
-			} `json:"model"`
-			Tokens struct {
-				Input  int64 `json:"input"`
-				Output int64 `json:"output"`
-			} `json:"tokens"`
-			Cost json.RawMessage `json:"cost"`
-		} `json:"info"`
-	}
-	if len(props) == 0 {
-		return SessionUsage{}, false, nil
-	}
-	if err := json.Unmarshal(props, &p); err != nil {
-		return SessionUsage{}, false, fmt.Errorf("session.updated properties undecodable: %w", err)
-	}
-	if p.Info == nil {
-		return SessionUsage{}, false, nil
-	}
-	// Session identity is info.id — the field the metering path has
-	// always keyed on. properties.sessionID is redundant on the wire
-	// (same value); an empty info.id must stay empty so callers can
-	// warn-and-skip malformed billing events (pinned behavior).
-	u := SessionUsage{
-		SessionID:    p.Info.ID,
-		ModelID:      p.Info.Model.ID,
-		ProviderID:   p.Info.Model.ProviderID,
-		InputTokens:  p.Info.Tokens.Input,
-		OutputTokens: p.Info.Tokens.Output,
-	}
-	if u.ProviderID == "" {
-		u.ProviderID = p.Info.Model.Provider
-	}
-	if len(p.Info.Cost) > 0 {
-		trimmed := bytes.TrimSpace(p.Info.Cost)
-		var costFloat float64
-		if json.Unmarshal(trimmed, &costFloat) == nil {
-			u.CostUSD = costFloat
-		} else {
-			// 1.18.x object shape: "cost" is the dollar amount;
-			// "total" there is a token count — never use it as cost.
-			var costObj struct {
-				Cost float64 `json:"cost"`
-			}
-			if json.Unmarshal(trimmed, &costObj) == nil {
-				u.CostUSD = costObj.Cost
-			} else {
-				u.CostMalformed = true
-			}
-		}
-	}
-	return u, true, nil
-}
-
-// knownEventTypes is the pinned event taxonomy: every type observed in
-// the golden fixtures (live /event capture + persisted store; see
-// ../testdata/REFRESH.md) plus legacy event-system names retained for
-// mixed-fleet rollout tolerance.
+// knownEventTypes is the 1.x-era event taxonomy (the 1.x live /event
+// and persisted-store captures, plus the legacy session.next.* event
+// system); the 2.x set is knownEventTypesV2 (wire_v2.go).
 // The fixture-coverage test forces every fixture type to be listed here,
 // so a fixture refresh that introduces a type extends this set in the
 // same change.
@@ -529,10 +431,9 @@ var knownEventTypes = map[string]bool{
 // not errors — they are the drift signal consumers count and warn on
 // (#739 Gap 2: a taxonomy rename must be observable, not silent).
 //
-// Dual-stack (the 2.4.5 port): both the V1 set above and the 2.x set in
-// wire_v2.go are checked, so a mixed 1.18.35/2.x fleet classifies the
-// same. The suffix rule stays V1-only — 2.x type names are unsuffixed on
-// the wire (store versioning rides durable.version).
+// Both the 1.x-era set above and the 2.x set in wire_v2.go are checked.
+// The suffix rule applies to the 1.x-era set only — 2.x type names are
+// unsuffixed on the wire (store versioning rides durable.version).
 func IsKnownEventType(eventType string) bool {
 	if eventType == "" {
 		return false

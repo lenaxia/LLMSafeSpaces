@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -91,15 +92,18 @@ func mockPasswordGetter(password string) func(context.Context, string) (string, 
 }
 
 // authEnforcingHandler returns an HTTP handler that rejects requests without valid Basic auth.
-// This simulates real opencode behavior (Epic 27a A6).
+// This simulates real opencode 2.x behavior (Epic 27a A6): the authenticated
+// generation probe (GET /api/info) answers as 2.x (v2ModelsPod); every other
+// authenticated request reaches handler.
 func authEnforcingHandler(expectedPassword string, handler http.HandlerFunc) http.HandlerFunc {
+	pod := v2ModelsPod(handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
 		if !ok || user != "opencode" || pass != expectedPassword {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		handler(w, r)
+		pod(w, r)
 	}
 }
 
@@ -109,7 +113,7 @@ func TestListModels_HappyPath(t *testing.T) {
 	clearModelCache()
 	gin.SetMode(gin.TestMode)
 
-	// Mock opencode /provider endpoint on port 4096 — enforces Basic auth.
+	// Mock opencode 2.x catalog endpoint (GET /api/model) on port 4096 — enforces Basic auth.
 	const testPassword = "test-pw-456"
 	listener, err := net.Listen("tcp", "127.0.0.1:4096")
 	if err != nil {
@@ -117,22 +121,17 @@ func TestListModels_HappyPath(t *testing.T) {
 	}
 	providerResp := `{"connected":["anthropic"],"all":[{"id":"anthropic","models":{"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","cost":{"input":3,"output":15}}}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
-		// The models flow resolves through the generation probe since
-		// the #2255 lane (resolveWorkspaceClient: the ONE bounded
-		// /api/info body-read before any verb). A 1.18.x pod answers
-		// the web-app HTML catch-all there — the probe reads the BODY,
-		// never the status — so the fake speaks the 1.x answer and then
-		// the catalog on /provider. (The pre-port fake asserted
-		// "/provider" on EVERY request; the probe's GET /api/info
-		// tripped it — the #2267 merge's red Test (-short) leg, fixed
-		// with the #2269 port's models-flow follow-through.)
+		// The models flow resolves through the generation probe
+		// (resolveWorkspaceClient: the ONE bounded /api/info body-read
+		// before any verb — a 2.x pod answers 200 JSON {"version"}; 1.x
+		// is refused), then reads the 2.x catalog on GET /api/model.
 		switch r.URL.Path {
 		case "/api/info":
-			w.Header().Set("Content-Type", "text/html")
-			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
-		case "/provider":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(providerResp))
+			w.Write([]byte(`{"version":"2.4.5"}`))
+		case "/api/model":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(v2ModelCatalog(t, providerResp)))
 		default:
 			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -195,11 +194,11 @@ func TestListModels_FiltersNonInvokableBedrockEntries(t *testing.T) {
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
-			w.Header().Set("Content-Type", "text/html")
-			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
-		case "/provider":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(providerResp))
+			w.Write([]byte(`{"version":"2.4.5"}`))
+		case "/api/model":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(v2ModelCatalog(t, providerResp)))
 		default:
 			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -255,11 +254,11 @@ func TestListModels_NoBedrockSourceWired_ServesCatalogUnfiltered(t *testing.T) {
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
-			w.Header().Set("Content-Type", "text/html")
-			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
-		case "/provider":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(providerResp))
+			w.Write([]byte(`{"version":"2.4.5"}`))
+		case "/api/model":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(v2ModelCatalog(t, providerResp)))
 		default:
 			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -517,14 +516,14 @@ func TestSetModel_NoPod_AppliedFalse(t *testing.T) {
 }
 
 // TestSetModel_LivePush_SendsBasicAuth verifies that when a pod is running,
-// SetModel sends the workspace password as Basic auth to PATCH /global/config.
+// SetModel sends the workspace password as Basic auth to PATCH /api/experimental/config.
 // Without Basic auth opencode returns 401 and applied stays false.
 func TestSetModel_LivePush_SendsBasicAuth(t *testing.T) {
 	clearModelCache()
 	gin.SetMode(gin.TestMode)
 	const testPassword = "ws-live-push-pw"
 
-	// Mock opencode: only accepts authenticated PATCH /global/config (paid model).
+	// Mock opencode: only accepts authenticated PATCH /api/experimental/config (paid model).
 	// For the model list (GET /api/model) return a paid model so relay baseURL is
 	// not pushed (keeps the test focused on patchAgentModel auth).
 	listener, err := net.Listen("tcp", "127.0.0.1:4096")
@@ -533,12 +532,12 @@ func TestSetModel_LivePush_SendsBasicAuth(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			// Return a paid anthropic model so relay remap is not triggered
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["anthropic"],"all":[{"id":"anthropic","models":{"claude-paid":{"id":"claude-paid","name":"Claude Paid","cost":{"input":3,"output":15}}}}]}`))
+			w.Write([]byte(v2ModelCatalog(t, `{"connected":["anthropic"],"all":[{"id":"anthropic","models":{"claude-paid":{"id":"claude-paid","name":"Claude Paid","cost":{"input":3,"output":15}}}}]}`)))
 		default:
 			http.NotFound(w, r)
 		}
@@ -565,7 +564,7 @@ func TestSetModel_LivePush_SendsBasicAuth(t *testing.T) {
 	var resp map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, "claude-paid", resp["model"])
-	require.Equal(t, true, resp["applied"], "applied must be true when PATCH /global/config succeeds with Basic auth")
+	require.Equal(t, true, resp["applied"], "applied must be true when PATCH /api/experimental/config succeeds with Basic auth")
 }
 
 func TestSetModel_Unauthenticated(t *testing.T) {
@@ -704,7 +703,7 @@ func TestAnnotateModels_RelayActive_OnlyRemapsOpencode(t *testing.T) {
 		]
 	}`
 
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, true, true)
 	require.Len(t, result, 2)
@@ -735,7 +734,7 @@ func TestAnnotateModels_FullResponse(t *testing.T) {
 		]
 	}`
 
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, false, false)
 	require.Len(t, result, 3)
@@ -798,11 +797,73 @@ func TestAnnotateModels_NilCatalog(t *testing.T) {
 	require.Nil(t, result)
 }
 
-// parseAndAnnotate is a test helper that parses raw JSON via the opencode
-// parser then annotates. Replaces the old annotateModels([]byte, …) signature.
+// parseCatalogFixture decodes the tests' compact catalog fixture
+// ({"connected":[...],"all":[{"id","models":{...}}]}) into the typed
+// agent.ModelCatalog annotateModels consumes. Vision is tri-state: any
+// present signal (top-level attachment, capabilities.attachment,
+// capabilities.input.image) true ⇒ true, all present false ⇒ false,
+// none present ⇒ nil (unknown). An empty body is an empty catalog.
+func parseCatalogFixture(raw []byte) (*agent.ModelCatalog, error) {
+	if len(raw) == 0 {
+		return &agent.ModelCatalog{}, nil
+	}
+	var doc struct {
+		Connected []string `json:"connected"`
+		All       []struct {
+			ID     string `json:"id"`
+			Models map[string]struct {
+				ID           string          `json:"id"`
+				Name         string          `json:"name"`
+				Cost         agent.ModelCost `json:"cost"`
+				Attachment   *bool           `json:"attachment"`
+				Capabilities *struct {
+					Attachment *bool `json:"attachment"`
+					Input      *struct {
+						Image *bool `json:"image"`
+					} `json:"input"`
+				} `json:"capabilities"`
+			} `json:"models"`
+		} `json:"all"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %v", agent.ErrModelCatalogUnparseable, err)
+	}
+	cat := &agent.ModelCatalog{Connected: doc.Connected}
+	for _, p := range doc.All {
+		entry := agent.ModelProviderEntry{ID: p.ID, Models: make(map[string]agent.ModelEntry, len(p.Models))}
+		for k, m := range p.Models {
+			var present []bool
+			if m.Attachment != nil {
+				present = append(present, *m.Attachment)
+			}
+			if c := m.Capabilities; c != nil {
+				if c.Attachment != nil {
+					present = append(present, *c.Attachment)
+				}
+				if c.Input != nil && c.Input.Image != nil {
+					present = append(present, *c.Input.Image)
+				}
+			}
+			var vision *bool
+			if len(present) > 0 {
+				v := false
+				for _, b := range present {
+					v = v || b
+				}
+				vision = &v
+			}
+			entry.Models[k] = agent.ModelEntry{ID: m.ID, Name: m.Name, Cost: m.Cost, SupportsVision: vision}
+		}
+		cat.Providers = append(cat.Providers, entry)
+	}
+	return cat, nil
+}
+
+// parseAndAnnotate is a test helper that parses a catalog fixture then
+// annotates. Replaces the old annotateModels([]byte, …) signature.
 func parseAndAnnotate(t *testing.T, raw string, relayActive, relayInjected bool) []annotatedModel {
 	t.Helper()
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	return annotateModels(cat, relayActive, relayInjected)
 }
@@ -834,7 +895,7 @@ func TestListModels_ResponseAnnotated(t *testing.T) {
 	models := `{"connected":["opencode"],"all":[{"id":"opencode","models":{"test":{"id":"test","name":"Test","cost":{"input":0,"output":0}}}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(models))
+		w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -868,15 +929,13 @@ func TestListModels_ResponseAnnotated(t *testing.T) {
 	require.Equal(t, "", resp.CurrentModel) // no updater set = empty
 }
 
-// fakeCatalogClient is a ModelClient answering the canned /provider
-// body THROUGH the arm's parser (#2222 gap 2 — the seam carries the
-// typed catalog; the fake runs exactly the conversion production's
-// opencode arm runs) — lets the ListModels e2e run without binding
-// the opencode port.
+// fakeCatalogClient is a ModelClient answering the canned catalog
+// fixture as the typed agent.ModelCatalog the seam carries (#2222 gap 2)
+// — lets the ListModels e2e run without binding the opencode port.
 type fakeCatalogClient struct{ body string }
 
 func (f fakeCatalogClient) ListModels(_ context.Context, _, _ string) (*agent.ModelCatalog, error) {
-	return opencode.ParseProviderCatalog([]byte(f.body))
+	return parseCatalogFixture([]byte(f.body))
 }
 func (f fakeCatalogClient) PatchConfig(_ context.Context, _, _ string, _ map[string]any) error {
 	return nil
@@ -1061,7 +1120,7 @@ func TestListModels_IncludesCurrentModel(t *testing.T) {
 	models := `{"connected":["anthropic"],"all":[{"id":"anthropic","models":{"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","name":"Claude","cost":{"input":3,"output":15}}}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(models))
+		w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1121,7 +1180,7 @@ func TestListModels_FiltersPaidOpencodeModels(t *testing.T) {
 	}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(models))
+		w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1168,7 +1227,7 @@ func TestListModels_FiltersPaidOpencodeModels(t *testing.T) {
 // resolution method returns providerID/modelID format.
 // Regression test for the opencode 1.15.x ProviderModelNotFoundError bug.
 func TestCatalog_ResolveModel_PrefixesProvider(t *testing.T) {
-	cat, err := opencode.ParseProviderCatalog([]byte(`{
+	cat, err := parseCatalogFixture([]byte(`{
 		"connected": ["openai","anthropic"],
 		"all": [
 			{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}},
@@ -1207,13 +1266,11 @@ func TestSetModel_LivePush_ResolvesProviderPrefix(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["openai"],"all":[{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			receivedModel = body["model"]
+			w.Write([]byte(v2ModelCatalog(t, `{"connected":["openai"],"all":[{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
+			receivedModel = v2PatchedModel(r)
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -1262,7 +1319,7 @@ func TestListModels_CurrentModelProviderID(t *testing.T) {
 	}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1310,7 +1367,7 @@ func TestListModels_CurrentModelProviderID_Collision(t *testing.T) {
 	]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1366,10 +1423,10 @@ func TestListModels_CurrentModelProviderID_RelayActive(t *testing.T) {
 		"glm-5.1-free":{"id":"glm-5.1-free","name":"GLM 5.1 Free","cost":{"input":0,"output":0}}
 	}}]}`
 
-	// opencode server (port 4096) — serves /provider
+	// opencode server (port 4096) — serves GET /api/model
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1459,7 +1516,7 @@ func TestListModels_RelayActive_PersonalKey_NoRemap(t *testing.T) {
 
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1573,7 +1630,7 @@ func TestListModels_CacheInvalidatedOnRelayInjectedTransition(t *testing.T) {
 
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1694,7 +1751,7 @@ func TestListModels_CacheSteadyState_NoRefetchWhenInjectedMatches(t *testing.T) 
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		listModelsCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1807,7 +1864,7 @@ func TestListModels_CacheInvalidatedOnReverseTransition(t *testing.T) {
 	}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -1917,7 +1974,7 @@ func (m *mockPolicyChecker) GetEffectivePolicy(_ context.Context, _ string) (*ty
 }
 
 // newSetModelCatalogServer stands up the opencode mock (port 4096) serving a
-// single-provider catalog and capturing PATCH /global/config bodies.
+// single-provider catalog and capturing PATCH /api/experimental/config bodies.
 func newSetModelCatalogServer(t *testing.T, password string) (*httptest.Server, *string) {
 	t.Helper()
 	var receivedModel string
@@ -1927,13 +1984,11 @@ func newSetModelCatalogServer(t *testing.T, password string) (*httptest.Server, 
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(password, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["openai"],"all":[{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			receivedModel = body["model"]
+			w.Write([]byte(v2ModelCatalog(t, `{"connected":["openai"],"all":[{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
+			receivedModel = v2PatchedModel(r)
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -2093,7 +2148,7 @@ func TestListModels_CurrentModelQualifiedInDB(t *testing.T) {
 	}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()
@@ -2264,15 +2319,13 @@ func TestSetModel_SlashedCatalogModelID_Selectable(t *testing.T) {
 	var receivedModel string
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["openrouter"],"all":[{"id":"openrouter","models":{
+			w.Write([]byte(v2ModelCatalog(t, `{"connected":["openrouter"],"all":[{"id":"openrouter","models":{
 				"anthropic/claude-sonnet-4.5":{"id":"anthropic/claude-sonnet-4.5","name":"Claude Sonnet 4.5","cost":{"input":3,"output":15}}
-			}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			receivedModel = body["model"]
+			}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
+			receivedModel = v2PatchedModel(r)
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -2308,11 +2361,11 @@ func TestSetModel_SlashedCatalogModelID_OrgPolicy(t *testing.T) {
 		t.Skip("port 4096 not available")
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/provider" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/model" {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"connected":["openrouter"],"all":[{"id":"openrouter","models":{
+			w.Write([]byte(v2ModelCatalog(t, `{"connected":["openrouter"],"all":[{"id":"openrouter","models":{
 				"anthropic/claude-sonnet-4.5":{"id":"anthropic/claude-sonnet-4.5","name":"x","cost":{"input":1,"output":1}}
-			}}]}`))
+			}}]}`)))
 			return
 		}
 		http.NotFound(w, r)
@@ -2353,7 +2406,7 @@ func TestListModels_TailAllowlist_ShowsSlashedCatalogModel(t *testing.T) {
 	}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(models))
+		_, _ = w.Write([]byte(v2ModelCatalog(t, models)))
 	}))
 	srv.Listener = listener
 	srv.Start()

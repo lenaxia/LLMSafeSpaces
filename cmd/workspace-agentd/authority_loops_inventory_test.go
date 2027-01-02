@@ -27,14 +27,14 @@ type startupInventoryRow struct {
 
 var startupInventory = map[string]startupInventoryRow{
 	// Shared by both entry points.
-	"startAuthorityLoops":        {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep, relay liveness (authority_loops.go; relay liveness was a sidecar GAP until tsk-savvy-javelin-recants)"},
-	"resolveServerGeneration":    {true, true, "#2238 boot generation pin"},
-	"startBootCredentialSweep":   {true, true, "#2534 stale empty-key sweep (pi starts nothing)"},
-	"waitForCredentialsVerified": {true, true, "boot gate, not a loop"},
-	"wireSidecarNotifierBus":     {true, true, "notifier + eventbus consumers + notifier loops"},
-	"startBackgroundLoops":       {true, true, "SSE/fillGaps/pressure monitor/ops metrics/health; pi: piSidecarLoops (readiness + pi presence publisher)"},
-	"maybeStartRelayInjector":    {true, true, "relay injector"},
-	"wireHTTPServers":            {true, true, "admin + user muxes"},
+	"startAuthorityLoops":               {true, true, "the shared table: reseed, watchdog, presence publisher, zombie sweep, relay liveness (authority_loops.go; relay liveness was a sidecar GAP until tsk-savvy-javelin-recants)"},
+	"refuseUnsupportedServerGeneration": {true, true, "boot opencode 1.x refusal"},
+	"startBootCredentialSweep":          {true, true, "#2534 stale empty-key sweep (pi starts nothing)"},
+	"waitForCredentialsVerified":        {true, true, "boot gate, not a loop"},
+	"wireSidecarNotifierBus":            {true, true, "notifier + eventbus consumers + notifier loops"},
+	"startBackgroundLoops":              {true, true, "SSE/fillGaps/pressure monitor/ops metrics/health; pi: piSidecarLoops (readiness + pi presence publisher)"},
+	"maybeStartRelayInjector":           {true, true, "relay injector"},
+	"wireHTTPServers":                   {true, true, "admin + user muxes"},
 
 	// Single-container only: agentd is the harness's parent there; in
 	// sidecar mode the supervisor in the workspace container owns these.
@@ -67,7 +67,7 @@ var startupInventoryIgnore = map[string]bool{
 	"runRedactCommand": true, "runScrubLegacyKeysCommand": true,
 }
 
-var startupCallPattern = regexp.MustCompile(`(?:^|[^\w])\.?((?:start|maybeStart|install|wire|run)[A-Z]\w*|boardPressureLoop|resolveServerGeneration|watchAgentConfigForChanges|waitForCredentialsVerified)\(`)
+var startupCallPattern = regexp.MustCompile(`(?:^|[^\w])\.?((?:start|maybeStart|install|wire|run)[A-Z]\w*|boardPressureLoop|refuseUnsupportedServerGeneration|watchAgentConfigForChanges|waitForCredentialsVerified)\(`)
 
 func startupCalls(t *testing.T, sites ...[2]string) map[string]bool {
 	t.Helper()

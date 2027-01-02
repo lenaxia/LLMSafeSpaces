@@ -12,7 +12,6 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -240,13 +239,12 @@ func TestEnsureSession_CreateFailure_MapsSessionCreateFailed(t *testing.T) {
 }
 
 // TestEnsureSession_OpenCodeArm_WireIsTheSeams runs the REAL opencode
-// Adapter over a fake 1.x pod and pins the full create wire the
+// Adapter over a fake 2.x pod and pins the full create wire the
 // service path now rides: the generation probe (GET /api/info — the
-// 1.18.x HTML catch-all pins V1), the #1312 MCP-startup wait (GET
-// /mcp, moved from the service's raw poll), and the create (POST
-// /session), all under the pod's Basic auth. This is the legacy
-// service wire (MCP-wait + POST /session) plus the seam's one resolve
-// probe — the raw URL class the pin gate's structural arm retired.
+// 2.x JSON {"version"} answer; a 1.x pod is refused), the #1312
+// MCP-startup wait (GET /api/mcp, moved from the service's raw poll),
+// and the create (POST /api/session), all under the pod's Basic auth
+// — the raw URL class the pin gate's structural arm retired.
 func TestEnsureSession_OpenCodeArm_WireIsTheSeams(t *testing.T) {
 	var requests []string
 	fakePod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -255,19 +253,14 @@ func TestEnsureSession_OpenCodeArm_WireIsTheSeams(t *testing.T) {
 		assert.Equal(t, "opencode", user)
 		assert.Equal(t, "test-password", pass)
 		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/api/info":
-			// 1.18.x: the web-app HTML catch-all — generation V1.
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
-		case r.URL.Path == "/mcp":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]map[string]string{
-				"llmsafespaces": {"status": "connected"},
-			})
-		case r.URL.Path == "/session" && r.Method == http.MethodPost:
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "sess-abc-123"})
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+		case r.URL.Path == "/api/mcp":
+			_, _ = w.Write([]byte(`{"location":{},"data":[{"name":"llmsafespaces","status":{"status":"connected"}}]}`))
+		case r.URL.Path == "/api/session" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_abc123"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -289,11 +282,11 @@ func TestEnsureSession_OpenCodeArm_WireIsTheSeams(t *testing.T) {
 	resp, err := f.svc.EnsureSession(context.Background(), "user-1", "ws-1", "")
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, "sess-abc-123", resp.SessionID)
+	assert.Equal(t, "ses_abc123", resp.SessionID)
 	assert.Equal(t, []string{
 		"GET /api/info",
-		"GET /mcp",
-		"POST /session",
+		"GET /api/mcp",
+		"POST /api/session",
 	}, requests, "the service-level create wire is the seam's: probe + the moved MCP wait + the create")
 }
 

@@ -89,7 +89,7 @@ func (r *recordingSpawner) count() int {
 // TestIntegrationBoardPhraseBounceProductionWiring — the full production
 // chain over a real schema: fail verdict → bounce mint → engine-side
 // phrase resolution → raw-keyed turn evidence (PASSES on the resolved
-// raw id) → V1 re-dispatch POST landing on the original implementer's
+// raw id) → re-dispatch prompt POST landing on the original implementer's
 // LIVE raw session. No fresh spawn fires.
 func TestIntegrationBoardPhraseBounceProductionWiring(t *testing.T) {
 	pool := phraseBouncePool(t)
@@ -195,7 +195,7 @@ func TestIntegrationBoardPhraseBounceProductionWiring(t *testing.T) {
 
 	posted, _, texts, _ := stub.snapshot()
 	require.Len(t, posted, 1,
-		"exactly one V1 re-dispatch POST — the production chain delivered through the resolving seam")
+		"exactly one re-dispatch prompt POST — the production chain delivered through the resolving seam")
 	assert.Equal(t, integRawID, posted[0],
 		"the POST must land on the ORIGINAL implementer's RAW id — the engine resolved the phrase upstream of the evidence consult and the delivery")
 	require.Len(t, texts, 1)

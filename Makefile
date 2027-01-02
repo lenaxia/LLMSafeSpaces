@@ -761,7 +761,7 @@ harness-behavior-tier1:
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family + the phantom-busy heal matrix"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestReconcileSessionState'
@@ -781,7 +781,7 @@ harness-behavior-tier1:
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages|TestVerifyDelivery'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages|TestAdapterV2Arms_GetHistory_Paged'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestGetHistory|TestPaginateContractHistory'
 	@echo "-- B9 live streaming render (#2469): the emission id-join seam + the translator's part lifecycle + the reference fold's mid-stream render"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_ER_'

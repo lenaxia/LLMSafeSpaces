@@ -23,10 +23,8 @@ package opencode
 // (README Rule 12) — the route, the auth, and the status shapes are
 // opencode's business; the service knows none of it.
 //
-// Generation-correct by the same dispatch as the create itself: a 1.x
-// pod polls GET /mcp (the flat status map), a 2.x pod polls GET
-// /api/mcp (the {location, data:[{name, status}]} server list — the
-// spec's mcp.list). The predicates are preserved from the legacy
+// The wait polls GET /api/mcp (the {location, data:[{name, status}]}
+// server list — the spec's mcp.list). The predicates are preserved from the legacy
 // service wait: every listed server must report "connected", and an
 // empty list is NOT ready (the platform always stages its own server,
 // so an empty list means the status surface is still booting).
@@ -36,7 +34,7 @@ package opencode
 // later turns) beats a hung one. A 404 on the status route also
 // proceeds immediately: the route is absent from the booted binary,
 // and polling a route that cannot appear is pure latency burn. Real
-// binaries serve their generation's status route from boot, so the
+// binaries serve the status route from boot, so the
 // fast path never fires in production; it keeps test fakes that model
 // only the create route honest and fast.
 
@@ -66,11 +64,10 @@ var (
 // and a non-nil error when the budget or context ran out; the caller
 // proceeds to the create either way, logging the miss.
 func (a *Adapter) waitForMCPServers(ctx context.Context, c *Client) error {
-	v2 := c.isV2Server(ctx)
 	deadline := time.Now().Add(mcpWaitBudget)
 	for time.Now().Before(deadline) {
 		pollCtx, cancel := context.WithTimeout(ctx, mcpPollTimeout)
-		ready, err := a.pollMCPReady(pollCtx, c, v2)
+		ready, err := a.pollMCPReady(pollCtx, c)
 		cancel()
 		if err == nil {
 			if ready {
@@ -93,13 +90,10 @@ func (a *Adapter) waitForMCPServers(ctx context.Context, c *Client) error {
 	return fmt.Errorf("timeout after %s waiting for MCP servers", mcpWaitBudget)
 }
 
-// pollMCPReady polls the generation-correct MCP status route once and
-// reports whether every configured server is connected.
-func (a *Adapter) pollMCPReady(ctx context.Context, c *Client, v2 bool) (bool, error) {
-	path := "/mcp"
-	if v2 {
-		path = "/api/mcp"
-	}
+// pollMCPReady polls the MCP status route once and reports whether
+// every configured server is connected.
+func (a *Adapter) pollMCPReady(ctx context.Context, c *Client) (bool, error) {
+	const path = "/api/mcp"
 	resp, err := a.doGet(ctx, c, path)
 	if err != nil {
 		return false, err
@@ -112,10 +106,7 @@ func (a *Adapter) pollMCPReady(ctx context.Context, c *Client, v2 bool) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("GET %s: read body: %w", path, err)
 	}
-	if v2 {
-		return mcpReadyV2(raw)
-	}
-	return mcpReadyV1(raw)
+	return mcpReadyV2(raw)
 }
 
 // mcpStatusError is the status route's non-200 verdict, carrying the
@@ -131,32 +122,10 @@ func (e *mcpStatusError) Error() string {
 	return fmt.Sprintf("GET %s: status %d", e.path, e.status)
 }
 
-// mcpReadyV1 decodes the 1.x status map —
-// {"llmsafespaces": {"status": "connected"}, ...} — and reports
-// whether every server is connected. The legacy predicate, preserved:
-// an empty map is NOT ready.
-func mcpReadyV1(raw []byte) (bool, error) {
-	var status map[string]struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(raw, &status); err != nil {
-		return false, fmt.Errorf("decode /mcp status: %w", err)
-	}
-	if len(status) == 0 {
-		return false, nil
-	}
-	for _, srv := range status {
-		if srv.Status != "connected" {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // mcpReadyV2 decodes the 2.x server list —
 // {"location": {...}, "data": [{"name": "...", "status": {"status":
 // "connected"}}, ...]} — and reports whether every server is
-// connected. Same posture as the V1 predicate: an empty list is NOT
+// connected. The legacy predicate, preserved: an empty list is NOT
 // ready; a server that has not reached "connected" (pending, failed,
 // disabled, needs_auth) keeps the wait polling under its budget —
 // waiting cannot fix a failed server, but the create proceeds on

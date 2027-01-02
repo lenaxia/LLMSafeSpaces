@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -346,23 +345,10 @@ func TestRenderTemplateRefs_HyphenatedKeys(t *testing.T) {
 // carry nested-path values, proving renderTemplateRefs is wired (unit
 // tests alone can't).
 func TestWorkflowExecuteHandler_AgentNodeRendersNestedRefs(t *testing.T) {
-	promptMu := sync.Mutex{}
-	var gotPrompt string
+	turns := newV2TurnStub("ses_stub1", "ok")
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/message"):
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			promptMu.Lock()
-			if parts, ok := body["parts"].([]any); ok && len(parts) > 0 {
-				if p, ok := parts[0].(map[string]any); ok {
-					gotPrompt, _ = p["text"].(string)
-				}
-			}
-			promptMu.Unlock()
-			_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"m1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
-		default:
-			_, _ = w.Write([]byte(`{"id":"ses_stub1"}`))
+		if !turns.serve(w, r) {
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer stub.Close()
@@ -379,8 +365,9 @@ func TestWorkflowExecuteHandler_AgentNodeRendersNestedRefs(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("handler status %d: %s", w.Code, w.Body.String())
 	}
-	promptMu.Lock()
-	defer promptMu.Unlock()
+	prompts := turns.promptTexts()
+	require.Len(t, prompts, 1)
+	gotPrompt := prompts[0]
 	for _, want := range []string{"topic=ship-it", "at 2026-09-17", `"topic":"ship-it"`} {
 		if !strings.Contains(gotPrompt, want) {
 			t.Fatalf("rendered prompt missing %q: %q", want, gotPrompt)
@@ -391,23 +378,11 @@ func TestWorkflowExecuteHandler_AgentNodeRendersNestedRefs(t *testing.T) {
 // #1417 unhappy leg through the REAL handler: unresolvable refs stay
 // literal in the rendered prompt (inspectable, never silently empty).
 func TestWorkflowExecuteHandler_AgentNodeUnresolvedRefsStayLiteral(t *testing.T) {
-	promptMu := sync.Mutex{}
-	var gotPrompt string
+	turns := newV2TurnStub("ses_stub2", "ok")
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/message") {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			promptMu.Lock()
-			if parts, ok := body["parts"].([]any); ok && len(parts) > 0 {
-				if p, ok := parts[0].(map[string]any); ok {
-					gotPrompt, _ = p["text"].(string)
-				}
-			}
-			promptMu.Unlock()
-			_, _ = w.Write([]byte(`{"info":{"role":"assistant","id":"m1","time":{"created":1786400000000}},"parts":[{"type":"text","text":"ok"}]}`))
-			return
+		if !turns.serve(w, r) {
+			w.WriteHeader(http.StatusNotFound)
 		}
-		_, _ = w.Write([]byte(`{"id":"ses_stub2"}`))
 	}))
 	defer stub.Close()
 	orig := agentAddrAtomic.Load()
@@ -423,8 +398,9 @@ func TestWorkflowExecuteHandler_AgentNodeUnresolvedRefsStayLiteral(t *testing.T)
 	if w.Code != http.StatusOK {
 		t.Fatalf("handler status %d: %s", w.Code, w.Body.String())
 	}
-	promptMu.Lock()
-	defer promptMu.Unlock()
+	prompts := turns.promptTexts()
+	require.Len(t, prompts, 1)
+	gotPrompt := prompts[0]
 	for _, want := range []string{"{{.body.nope}}", "{{.not.a.map}}", "ok=x"} {
 		if !strings.Contains(gotPrompt, want) {
 			t.Fatalf("rendered prompt missing %q: %q", want, gotPrompt)
@@ -606,12 +582,13 @@ func TestCreateOpencodeSession_FailureModesCarryCode(t *testing.T) {
 		{"opencode 502", 502, `{"error":"blip"}`, "opencode returned 502"},
 		{"opencode 503", 503, `{"error":"blip"}`, "opencode returned 503"},
 		{"opencode 400 deterministic", 400, `{"error":"bad"}`, "opencode returned 400"},
-		{"unparseable 200 body", 200, `not-json`, "cannot parse created session:"},
+		{"unparseable 200 body", 200, `not-json`, "decode"},
 		// r1 Finding 1: a 200 whose body carries no usable ID must be a
 		// CREATE FAILURE, not a phantom success — the empty (code,
 		// detail) collapse read as ErrorCode=="" delivers the fire.
-		{"empty 200 object", 200, `{}`, "cannot parse created session:"},
-		{"empty id string", 200, `{"id":""}`, "cannot parse created session:"},
+		{"no data envelope", 200, `{}`, "no data envelope"},
+		{"empty 200 row", 200, `{"data":{}}`, "lacks id"},
+		{"empty id string", 200, `{"data":{"id":""}}`, "lacks id"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -638,7 +615,7 @@ func TestCreateOpencodeSession_FailureModesCarryCode(t *testing.T) {
 
 func TestCreateOpencodeSession_SuccessReturnsID(t *testing.T) {
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"ses_created_1"}`))
+		_, _ = w.Write([]byte(`{"data":{"id":"ses_created_1","title":"","time":{"created":1}}}`))
 	}))
 	defer stub.Close()
 	withStubAgentAddr(t, stub.URL)
@@ -659,8 +636,8 @@ func TestCreateOpencodeSession_SuccessReturnsID(t *testing.T) {
 // (verified: handler emits {"errorCode":"","detail":""}).
 func TestWorkflowExecuteHandler_AgentNodeSessionCreateEmptyIDIsFailure(t *testing.T) {
 	for name, body := range map[string]string{
-		"empty object": `{}`,
-		"empty id":     `{"id":""}`,
+		"empty row": `{"data":{}}`,
+		"empty id":  `{"data":{"id":""}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -688,7 +665,7 @@ func TestWorkflowExecuteHandler_AgentNodeSessionCreateEmptyIDIsFailure(t *testin
 			if resp.ErrorCode != "session_create_failed" {
 				t.Fatalf("empty-ID 200 create must surface session_create_failed, got %q (%q)", resp.ErrorCode, resp.Detail)
 			}
-			if !strings.Contains(resp.Detail, "cannot parse created session:") {
+			if !strings.Contains(resp.Detail, "lacks id") {
 				t.Fatalf("detail must name the parse failure, got %q", resp.Detail)
 			}
 		})
@@ -701,12 +678,12 @@ func TestWorkflowExecuteHandler_AgentNodeSessionCreateEmptyIDIsFailure(t *testin
 // Guards the #1457 split from collapsing in the OTHER direction.
 func TestWorkflowExecuteHandler_AgentNodeMessageLeg404StaysSessionNotFound(t *testing.T) {
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/message") {
+		if strings.HasSuffix(r.URL.Path, "/prompt") {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no session"}`))
+			_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"no session"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"ses_gone"}`))
+		_, _ = w.Write([]byte(`{"data":{"id":"ses_gone","title":"","time":{"created":1}}}`))
 	}))
 	defer stub.Close()
 	withStubAgentAddr(t, stub.URL)

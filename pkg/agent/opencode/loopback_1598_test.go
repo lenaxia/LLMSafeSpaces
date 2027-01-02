@@ -6,7 +6,6 @@ package opencode
 import (
 	"context"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -16,19 +15,39 @@ import (
 
 // --- #1598 ask 4: no-text responses carry their part detail -----------------
 
+// seamTurnServer is a 2.x fake for one SessionSend: the session model
+// route, the inbox prompt (admitting msg_user), and the message store
+// whose terminal assistant message carries the given content parts.
+func seamTurnServer(t *testing.T, content string) *Client {
+	t.Helper()
+	return newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/model"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_user","sessionID":"ses_1"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"id":"msg_9","type":"assistant","time":{"created":2,"completed":3},"model":{"id":"cls","providerID":"p"},"content":[` + content + `],"finish":"stop"},` +
+				`{"id":"msg_user","type":"user","time":{"created":1},"text":"t"}` +
+				`],"cursor":{"next":null}}`))
+		default:
+			t.Errorf("unexpected seam request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
 // TestSeam_SessionSend_NoTextParts_CapturesPartTypes pins that a
 // response with no text parts still exposes every part's type in wire
 // order plus the bounded excerpt of the first non-text part that
 // carried text (the reasoning-only completion class — the classifier
 // failure in the issue was undiagnosable without it).
 func TestSeam_SessionSend_NoTextParts_CapturesPartTypes(t *testing.T) {
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"info":{"id":"msg_9","modelID":"cls"},"parts":[
+	c := seamTurnServer(t, `
 			{"type":"step-start"},
 			{"type":"reasoning","text":"the input is a positive sentiment"},
-			{"type":"tool","name":"x"}
-		]}`))
-	})
+			{"type":"tool","name":"x"}`)
 	res, err := c.SessionSend(context.Background(), "ses_1", "classify", "p/cls", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "", res.Text)
@@ -42,9 +61,7 @@ func TestSeam_SessionSend_NoTextParts_CapturesPartTypes(t *testing.T) {
 // into an error string.
 func TestSeam_SessionSend_ExcerptClippedToBound(t *testing.T) {
 	long := strings.Repeat("r", nonTextExcerptMaxRunes+50)
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"info":{"id":"m","modelID":"m"},"parts":[{"type":"reasoning","text":"` + long + `"}]}`))
-	})
+	c := seamTurnServer(t, `{"type":"reasoning","text":"`+long+`"}`)
 	res, err := c.SessionSend(context.Background(), "ses_1", "t", "p/m", nil)
 	require.NoError(t, err)
 	require.Len(t, []rune(res.NonTextExcerpt), nonTextExcerptMaxRunes+1) // +1 ellipsis
@@ -56,9 +73,7 @@ func TestSeam_SessionSend_ExcerptClippedToBound(t *testing.T) {
 // different failure than wrong-shaped parts — the tool layer renders
 // its own message for this shape).
 func TestSeam_SessionSend_EmptyResponse_Distinct(t *testing.T) {
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"info":{"id":"m","modelID":"m"},"parts":[]}`))
-	})
+	c := seamTurnServer(t, ``)
 	res, err := c.SessionSend(context.Background(), "ses_1", "t", "p/m", nil)
 	require.NoError(t, err)
 	assert.Empty(t, res.PartTypes)
@@ -69,12 +84,9 @@ func TestSeam_SessionSend_EmptyResponse_Distinct(t *testing.T) {
 // rides text-bearing responses too (callers ignore it; nothing about
 // the success path changes).
 func TestSeam_SessionSend_TextResponse_DetailHarmless(t *testing.T) {
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"info":{"id":"m","modelID":"m"},"parts":[
+	c := seamTurnServer(t, `
 			{"type":"step-start"},
-			{"type":"text","text":"the answer"}
-		]}`))
-	})
+			{"type":"text","text":"the answer"}`)
 	res, err := c.SessionSend(context.Background(), "ses_1", "t", "p/m", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "the answer", res.Text)
@@ -101,14 +113,15 @@ func TestSeam_SplitModelRef_ErrorCarriesNoConcreteProvider(t *testing.T) {
 
 // TestSeam_ModelCapabilities_Index pins the one-call capability index
 // (tri-state preserved: known-true, known-false, unknown-absent) that
-// list_models joins for vision discovery.
+// list_models joins for vision discovery — over the 2.x catalog
+// (GET /api/model, capabilities.input modalities).
 func TestSeam_ModelCapabilities_Index(t *testing.T) {
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"providers":[{"id":"p","models":{` +
-			`"vision":{"id":"vision","limit":{"context":1000},"capabilities":{"input":{"image":true}}},` +
-			`"text":{"id":"text","limit":{"context":2000},"capabilities":{"input":{"image":false}}},` +
-			`"declared":{"id":"declared","limit":{"context":3000},"capabilities":{"attachment":true,"input":{"image":false}}},` +
-			`"nocaps":{"id":"nocaps","limit":{"context":4000}}}}]}`))
+		require.Equal(t, "/api/model", r.URL.Path)
+		_, _ = w.Write([]byte(`{"location":{"directory":"/d"},"data":[` +
+			`{"id":"p/vision","modelID":"vision","providerID":"p","limit":{"context":1000},"capabilities":{"input":["text","image"]}},` +
+			`{"id":"p/text","modelID":"text","providerID":"p","limit":{"context":2000},"capabilities":{"input":["text"]}},` +
+			`{"id":"p/nocaps","modelID":"nocaps","providerID":"p","limit":{"context":4000}}]}`))
 	})
 	idx, err := c.ModelCapabilities(context.Background())
 	require.NoError(t, err)
@@ -117,39 +130,15 @@ func TestSeam_ModelCapabilities_Index(t *testing.T) {
 	vis := idx["p"]["vision"]
 	assert.True(t, vis.ImageInputKnown)
 	assert.True(t, vis.ImageInput)
+	assert.Equal(t, int64(1000), vis.ContextLimit)
 
 	txt := idx["p"]["text"]
 	assert.True(t, txt.ImageInputKnown)
 	assert.False(t, txt.ImageInput)
 
-	dec := idx["p"]["declared"]
-	assert.True(t, dec.ImageInputKnown, "attachment signal alone makes it known")
-	assert.True(t, dec.ImageInput, "attachment:true OR-merges over synthesized input.image:false")
-
 	noc := idx["p"]["nocaps"]
 	assert.False(t, noc.ImageInputKnown, "no capabilities block = unknown, never flattened to false")
 	assert.False(t, noc.ImageInput)
-}
-
-// TestSeam_ModelCapabilities_RecordedFixture runs the index against
-// the live-recorded 1.18.15 /config/providers shape (probe provider
-// with attachment-declared and undeclared models, captured 2026-10-05).
-func TestSeam_ModelCapabilities_RecordedFixture(t *testing.T) {
-	raw, err := os.ReadFile("testdata/opencode-config-providers-recorded.json")
-	require.NoError(t, err)
-	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(raw)
-	})
-	idx, err := c.ModelCapabilities(context.Background())
-	require.NoError(t, err)
-
-	declared := idx["probeprov"]["vision-declared"]
-	assert.True(t, declared.ImageInputKnown)
-	assert.True(t, declared.ImageInput, "recorded shape: attachment:true + synthesized image:false → vision-capable")
-
-	undeclared := idx["probeprov"]["undeclared"]
-	assert.True(t, undeclared.ImageInputKnown)
-	assert.False(t, undeclared.ImageInput)
 }
 
 // TestSeam_ModelCapabilities_Non2xx: wire failure is an error, never
@@ -163,12 +152,12 @@ func TestSeam_ModelCapabilities_Non2xx(t *testing.T) {
 }
 
 // TestSeam_ModelCapabilities_SingleWireCall: the whole index is ONE
-// GET /config/providers — N models must not mean N round-trips.
+// GET /api/model — N models must not mean N round-trips.
 func TestSeam_ModelCapabilities_SingleWireCall(t *testing.T) {
 	calls := 0
 	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		_, _ = w.Write([]byte(`{"providers":[{"id":"p","models":{"a":{"id":"a"},"b":{"id":"b"},"c":{"id":"c"}}}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"p/a","modelID":"a","providerID":"p"},{"id":"p/b","modelID":"b","providerID":"p"},{"id":"p/c","modelID":"c","providerID":"p"}]}`))
 	})
 	_, err := c.ModelCapabilities(context.Background())
 	require.NoError(t, err)

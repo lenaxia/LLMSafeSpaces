@@ -6,8 +6,8 @@ package pi
 // sessionfile.go — the persisted-JSONL layer. pi's session store IS
 // the .jsonl file ("Sessions can be removed by deleting their .jsonl
 // files", session-format.md; the format is documented with a parsing
-// example), so VerifyDelivery (#987/#1119) and CountMessages (#1481)
-// answer by scanning the file — which works while pi is down, the
+// example), so CountMessages (#1481) and ListSessions answer by
+// scanning the file — which works while pi is down, the
 // property the acceptance criteria pin.
 //
 // Every scan is streaming (json.Decoder over the reader — no full-file
@@ -33,11 +33,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// verifyClockSkew widens the since-floor on the delivery scan: the
-// platform's clock and the pod's clock are not the same clock (the
-// opencode seam's 2m constant).
-const verifyClockSkew = 2 * time.Minute
-
 // sessionFileSummary is what one full-file pass learns. The scan is
 // single-pass: title, counts, and delivery matching all ride it.
 type sessionFileSummary struct {
@@ -57,7 +52,7 @@ type sessionFileSummary struct {
 }
 
 // scanSessionFile streams one .jsonl into a summary. r is consumed to
-// EOF (the VerifyDelivery absence proof needs the whole file).
+// EOF (counts and the active branch need the whole file).
 func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 	sum := &sessionFileSummary{}
 	br := bufio.NewReaderSize(r, 64*1024)
@@ -235,50 +230,6 @@ func sessionIDFromName(name string) string {
 		return ""
 	}
 	return name[i+1:]
-}
-
-// verifyScan answers the VerifyDelivery oracle over one session file:
-// delivered=true iff a user message whose text equals `text` persists
-// at or after the skewed floor. EOF without a match is DEFINITIVE
-// absence — the file is the durable store, and pi persists the user
-// message entry when the run starts (assistant "pending" messages are
-// the only non-persisted kind, message-types.md).
-func verifyScan(r io.Reader, text string, floor time.Time) (delivered, definitive bool, err error) {
-	br := bufio.NewReaderSize(r, 64*1024)
-	for {
-		line, rerr := readJSONLLine(br)
-		if len(line) > 0 {
-			var e piEntry
-			if jerr := json.Unmarshal(line, &e); jerr == nil && e.Message != nil && e.Message.Role == "user" {
-				at := e.Message.createdAt(&e)
-				// #2273: the persisted user entry IS the bare delivery
-				// text (the delivery key rides the delivery's metadata,
-				// never the prompt), so the equality is direct — no
-				// marker to strip, and none may be invented (a user who
-				// types a marker-lookalike line keeps it; stripping user
-				// text here would misread their delivery as absence,
-				// re-arm the outbox, and re-send).
-				if !at.Before(floor) && e.Message.textContent() == text {
-					return true, true, nil
-				}
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return false, true, nil
-			}
-			// A read that died mid-file has NOT proven absence.
-			return false, false, rerr
-		}
-	}
-}
-
-// entryTimestampFloor converts the since instant to the entry-clock
-// floor (message timestamps are unix millis; entries carry ISO — the
-// comparison uses whichever the entry carries, so the floor is checked
-// in both scales by createdAt).
-func entryTimestampFloor(since time.Time) time.Time {
-	return since.Add(-verifyClockSkew)
 }
 
 // errSessionFileNotFound wraps the typed gone sentinel for

@@ -378,10 +378,10 @@ func (s *piLegSession) promptTexts() []string {
 }
 
 // startOcLeg builds the opencode leg's world: the adapter package's
-// exported scripted harness (the V1 wire over an httptest server)
+// exported scripted harness (the 2.x wire over an httptest server)
 // wired into the production opencode.Adapter — the generation probe
-// pins the V1 dialect and Send rides the synchronous message route
-// (the declared witness.settle binding).
+// gates the 2.x generation and Send rides the inbox prompt + the
+// message-store await (the declared witness.settle binding).
 func startOcLeg(t *testing.T, policy *agent.Provider429Policy, notices *[]session.Part) scriptedSession {
 	t.Helper()
 	h := opencode.NewScriptedHarness(suiteSessionID)
@@ -428,20 +428,18 @@ func (s *ocLegSession) promptTexts() []string {
 	return out
 }
 
-// promptTextOfBody extracts the text part of one recorded prompt body
-// (the body IS the request the adapter re-issued; a parse failure
-// returns the raw body so the same-request assertion fails loudly on
-// it).
+// promptTextOfBody extracts the prompt text of one recorded 2.x prompt
+// body (the flat {"text", "delivery"} inbox body — the body IS the
+// request the adapter re-issued; a parse failure returns the raw body
+// so the same-request assertion fails loudly on it).
 func promptTextOfBody(body string) string {
 	var payload struct {
-		Parts []struct {
-			Text string `json:"text"`
-		} `json:"parts"`
+		Text *string `json:"text"`
 	}
-	if err := json.Unmarshal([]byte(body), &payload); err != nil || len(payload.Parts) == 0 {
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Text == nil {
 		return body // not the golden prompt — the assertion names it
 	}
-	return payload.Parts[0].Text
+	return *payload.Text
 }
 
 // --- The retry policies ---------------------------------------------------

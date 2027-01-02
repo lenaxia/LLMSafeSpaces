@@ -34,51 +34,21 @@
 # by the pinned binary itself.
 
 # Override to use a different release: --build-arg OPENCODE_VERSION=<version>
-# Pinned to 2.4.5 (Dec 2026) — RE-ADVANCED from the 1.18.35 rollback
-# (2026-12-09, the #2255 forward port complete). 0.44.34 pinned 2.4.5
-# with the API-side consumer port incomplete and rolled back within
-# hours (0.44.35): the raw session-create in
-# api/internal/services/workspace/workspace_service.go POSTed the V1
-# route (deleted in 2.x → 405 → `session_create_failed` on every new
-# chat), and the pkg/agent/opencode Adapter's V1 GETs answered the 2.x
-# web-app HTML catch-all (every old chat read as session-gone at the
-# by-ID resolve and died re-creating). The #2255 lane closed the class:
-# the generation pin in resolveWorkspaceClient (construction-time
-# dispatch-by-generation, fail-closed), the Adapter's five verbs onto
-# the dual-stack arms, and the raw create behind the seam
-# (EnsureSession delegates to the Adapter). The pin cannot outrun the
-# port — pkg/agent/opencode/pin_gate_test.go arms at any 2.x pin and
-# fails unless the API-side surface (create, by-ID resolve, list,
-# history, sync send) passes against a 2.x server plus the structural
-# no-raw-V1-wire scan; the gate is green at THIS pin (the bump
-# workflow's PRs run CI, so a pin that outruns the port cannot merge
-# again). The 1.18.35 rollback pin is retired, not deleted: the V1
-# arms stay byte-identical in-tree (the construction-time generation
-# pin dispatches V1 when the supervisor verifies a 1.x binary — the
-# mixed-fleet posture for deployments that have not rolled yet).
-# opencode 2 remains a ground-up rewrite of the HTTP surface (the V1
-# route group DELETED — /session, /event, /question, /permission,
-# /session/status, /session/:id/message, /session/:id/summarize,
-# /session/:id/abort, /provider, /config/providers, /global/config,
-# /auth/:id, /instance/dispose; the SSE envelope moved the event
-# payload from `properties` to `data`; the taxonomy went 35 → 102 map
-# entries). The 2.x port spike, spec pin, wire decoders, and the
-# agentd dual-stack seam are the live platform surface at this pin.
-# Lineage: 1.18.35 (Nov 2026) was a TERMINAL 1.x pin — the 1.x line
-# ended at v1.19.6 (2026-11-17, zero fixes after), and v1.19.5 had
-# already merged GET /provider + GET /config/providers into
-# /api/provider + /api/model (instant HTTP 499, empty body; the
-# 2026-11-20 production emergency revert, PR #2083). 1.18.16–.18
-# remain known-bad windows (the broken v1-format session-DB migration,
-# fixed in v1.18.19 by upstream #42444). 2.4.5 is validated by
-# local/opencode-binary-contract-v2.sh (the 2.x contract script,
-# live-validated PASS) + the CI origin-plugin freeze job's 2.x legs
-# (LEG 4/5 — armed at this 2.x pin; the plugin-carrying freeze legs run
-# against this same binary, retiring the 1.18.x session-create wedge
-# #2251). v1 session volumes: 2.x carries a first-class V1Migration
-# plus GET/POST /api/experimental/migration/v1 — validated against a
-# copy of a real 1.18.35 session volume in the port spike before any
-# pod rolls.
+# opencode 2.x only: 1.x support was removed (owner decision
+# 2026-12-31) — agentd refuses a 1.x binary at boot (GET /api/info must
+# answer a JSON version) and the API refuses a 1.x pod at resolve. The
+# 2.x line is a ground-up rewrite of the HTTP surface (the 1.x route
+# group — /session, /event, /question, /permission, /auth/:id, … — is
+# deleted; the SSE envelope moved the payload from `properties` to
+# `data`). Every bump is gated by local/opencode-binary-contract-v2.sh
+# and the CI origin-plugin-pin job's real-binary legs, and
+# pkg/agent/opencode/pin_gate_test.go fails unless the API-side surface
+# passes against a 2.x server.
+# Lineage: 1.18.35 (Nov 2026) was the terminal 1.x pin; 2.4.5 (Dec 2026,
+# the #2255 forward port) then 2.5.1 (#2350). Session volumes written by
+# 1.x: 2.x carries a first-class V1Migration (GET/POST
+# /api/experimental/migration/v1), validated against a copy of a real
+# 1.18.35 volume in the port spike.
 ARG OPENCODE_VERSION=2.5.1
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS fetch

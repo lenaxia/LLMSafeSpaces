@@ -510,6 +510,24 @@ func runGinSetMode(root string) int {
 		fmt.Fprintln(os.Stderr, dsRep.String())
 		os.Exit(exitFailures)
 	}
+	rdRep, rdErr := repolint.RetiredDeliveryFlagsCheck(root)
+	if rdErr != nil {
+		fmt.Fprintf(os.Stderr, "retired-delivery-flags check failed: %v\n", rdErr)
+		os.Exit(exitInternal)
+	}
+	if !rdRep.OK() {
+		fmt.Fprintln(os.Stderr, rdRep.String())
+		os.Exit(exitFailures)
+	}
+	ovRep, ovErr := repolint.OpencodeV1GenerationCheck(root)
+	if ovErr != nil {
+		fmt.Fprintf(os.Stderr, "opencode-v1-generation check failed: %v\n", ovErr)
+		os.Exit(exitInternal)
+	}
+	if !ovRep.OK() {
+		fmt.Fprintln(os.Stderr, ovRep.String())
+		os.Exit(exitFailures)
+	}
 	rep, err := repolint.GinSetModeCheck(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL  gin.SetMode parallel-race check: %v\n", err)

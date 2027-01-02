@@ -98,16 +98,12 @@ func compactNoticeFailureText(err error) string {
 //     POST /workspaces/:id/sessions/:sid/actions).
 //
 // The opencode mechanism is the seam's ONE compaction verb —
-// agent.SeamClient.SessionSummarize — driven with CONSTRUCTION-time
-// generation dispatch (the 2.4.5 port, #2238): on the 1.x generation
-// it is POST /session/{id}/summarize (providerID/modelID in the body,
-// byte-identical to the pre-port wire); on the 2.x generation the same
-// seam method drives POST /api/session/{id}/compact (empty body — the
-// session's model summarizes; a caller-passed model is set via the
-// session's model route first, by the seam's V2 arm). This consumer
-// holds no route knowledge and never probes the wire per call — the
-// mixed fleet's 1.x path stays byte-identical (LEG 3). The route the
-// pinned opencode actually serves is the seam's concern; what made
+// agent.SeamClient.SessionSummarize — on opencode 2.x (the only
+// supported generation) it drives POST /api/session/{id}/compact (empty
+// body — the session's model summarizes; a caller-passed model is set
+// via the session's model route first, by the seam's V2 arm). This
+// consumer holds no route knowledge and never probes the wire per call.
+// The route the pinned opencode actually serves is the seam's concern; what made
 // the action path diverge once (#2145: the old arm posted the dead V2
 // compact route on 1.18.15) cannot recur here. One mechanism, every
 // caller — never diverge them again.

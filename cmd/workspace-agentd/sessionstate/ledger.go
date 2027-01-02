@@ -746,7 +746,7 @@ func logger() *zap.Logger { return ledgerLogger }
 // (attempt 1) row entered the WAL (the driver passes it; the current
 // attempt row's stamp when the first is unavailable): dialects whose
 // harness carries no client-keyed upsert (pi) use it to window their
-// text-scan idempotence oracle (the VerifyDelivery discipline). The
+// text-scan idempotence check (piResolveAdmittedEntry). The
 // entry-scoped floor separates the two write classes exactly: this
 // entry's OWN writes land after its first Deliver (a crash-window
 // re-drive finds them — idempotent), while an OLDER delivery's

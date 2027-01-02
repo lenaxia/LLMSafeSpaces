@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,17 +23,15 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
 
 // epic-71 / s1-sessions (#1372): the sessions-cluster write routes go
-// through agentd Act in the authority regime (S1: the API makes zero
-// mutating harness calls); the adapter path survives only under flag-off.
-// REST routes and response shapes stay IDENTICAL — the parity rows pin
-// both regimes to the same bodies for the same harness fixture bytes.
+// through agentd Act (S1: the API makes zero mutating harness calls).
+// REST routes and response shapes stay IDENTICAL to the retired adapter
+// write path.
 
 // sessionsActStubPod records Act payloads and serves a configurable
 // response (success JSON or a connect error body).
@@ -91,7 +88,6 @@ type sessionsActEnv struct {
 }
 
 type sessionsActOpts struct {
-	terminus bool
 	// fail arms the stub pod with a connect error code ("" = success).
 	fail string
 	// failMessage overrides the connect error message.
@@ -119,9 +115,8 @@ func newSessionsActEnv(t *testing.T, opts sessionsActOpts) *sessionsActEnv {
 	k8sMock.On("Clientset").Return(fakeClientset)
 
 	// Lenient adapter defaults: the #1889 F2 send-error probe calls
-	// adapter.GetSession even in the terminus regime (the #1850
-	// probeSessionAliveByID precedent — both regimes probe the same
-	// seam); tests override with opts.adapter when they pin the
+	// adapter.GetSession (the #1850 probeSessionAliveByID precedent);
+	// tests override with opts.adapter when they pin the
 	// adapter path itself.
 	adapter := newLenientMockAdapter()
 	if opts.adapter != nil {
@@ -144,10 +139,6 @@ func newSessionsActEnv(t *testing.T, opts sessionsActOpts) *sessionsActEnv {
 	require.NoError(t, err)
 	t.Cleanup(mr.Close)
 	_ = redis.NewClient(&redis.Options{Addr: mr.Addr()})
-
-	if opts.terminus {
-		handler.SetAgentdTerminus(true)
-	}
 
 	router := gin.New()
 	g := router.Group("/api/v1/workspaces/:id")
@@ -183,46 +174,42 @@ func (e *sessionsActEnv) noAct(t *testing.T) {
 	t.Helper()
 	select {
 	case m := <-e.stub.got:
-		t.Fatalf("unexpected Act payload in flag-off regime: %v", m)
+		t.Fatalf("unexpected Act payload: %v", m)
 	default:
 	}
 }
 
-// sendFixture loads the captured 1.18.10 flat-tool assistant message and
-// translates it through the SAME exported seam both write paths use.
+// sendFixture is a representative assistant send result: a text part
+// plus a completed tool part (input + output bytes ride the ABI wire).
 func sendFixture(t *testing.T) session.Message {
 	t.Helper()
-	raw := fixtureBytes(t)
-	msg, _, err := opencode.ParseMessageWire(raw)
-	require.NoError(t, err)
-	return msg
-}
-
-func fixtureBytes(t *testing.T) []byte {
-	t.Helper()
-	arr := fixtureArray(t)
-	return []byte(arr[1])
-}
-
-func fixtureArray(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile("../../../pkg/agent/opencode/testdata/history_1_18_10_flat_tool.json")
-	require.NoError(t, err)
-	var arr []json.RawMessage
-	require.NoError(t, json.Unmarshal(raw, &arr))
-	require.GreaterOrEqual(t, len(arr), 2)
-	out := make([]string, len(arr))
-	for i, r := range arr {
-		out[i] = string(r)
+	started := time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
+	completed := started.Add(2 * time.Second)
+	return session.Message{
+		ID:        "msg_fixture_1",
+		SessionID: "ses_1",
+		Type:      session.MessageAssistant,
+		Parts: []session.Part{
+			{Type: session.PartText, ID: "prt_1", Text: "fixture reply"},
+			{Type: session.PartTool, ID: "prt_2", Tool: &session.ToolPart{
+				CallID: "call_1",
+				Name:   "bash",
+				Input:  json.RawMessage(`{"command":"ls"}`),
+				Output: json.RawMessage(`"file.go"`),
+				State: session.ToolState{
+					Status:      session.ToolStatusCompleted,
+					StartedAt:   &started,
+					CompletedAt: &completed,
+				},
+			}},
+		},
 	}
-	return out
 }
 
 // --- CreateSession ------------------------------------------------------
 
 func TestSessionsAct_CreateSession_HappyPath(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
 		result: map[string]any{
 			"sessionId": "",
 			"createSession": map[string]any{
@@ -253,24 +240,12 @@ func TestSessionsAct_CreateSession_HappyPath(t *testing.T) {
 }
 
 func TestSessionsAct_CreateSession_Transport502(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "unavailable"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "unavailable"})
 
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions", "")
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	assert.JSONEq(t, `{"error":"failed to create session"}`, w.Body.String(),
-		"the authority-regime failure keeps the route's pinned 502 body (wire shapes do not move)")
-}
-
-func TestSessionsAct_CreateSession_FlagOffUsesAdapter(t *testing.T) {
-	adapter := &mockAdapter{createSessionFn: func(context.Context, string, string, string) (*session.Session, error) {
-		return &session.Session{ID: "ses_adapter", WorkspaceID: "ws-s1"}, nil
-	}}
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: false, adapter: adapter})
-
-	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions", "")
-	require.Equal(t, http.StatusOK, w.Code)
-	env.noAct(t)
-	assert.Contains(t, w.Body.String(), "ses_adapter")
+		"the Act failure keeps the route's pinned 502 body (wire shapes do not move)")
 }
 
 // --- SendMessage --------------------------------------------------------
@@ -278,8 +253,7 @@ func TestSessionsAct_CreateSession_FlagOffUsesAdapter(t *testing.T) {
 func TestSessionsAct_SendMessage_ActPayloadAndResponse(t *testing.T) {
 	msg := sendFixture(t)
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   sendResultFor(t, msg),
+		result: sendResultFor(t, msg),
 	})
 
 	body := `{"parts":[{"type":"text","text":"hello"}],"model":{"modelID":"glm-5.3","providerID":"thekaocloud"}}`
@@ -304,62 +278,20 @@ func TestSessionsAct_SendMessage_ActPayloadAndResponse(t *testing.T) {
 	assert.Equal(t, msg.Parts[0].Text, got.Parts[0].Text)
 }
 
-// TestSessionsAct_SendMessage_RegimeParity: the SAME harness fixture bytes
-// produce deep-equal REST responses in both regimes — the response contract
-// does not move, only the write path.
-func TestSessionsAct_SendMessage_RegimeParity(t *testing.T) {
-	msg := sendFixture(t)
-
-	flagOff := newSessionsActEnv(t, sessionsActOpts{
-		terminus: false,
-		adapter: &mockAdapter{sendFn: func(_ context.Context, _, _, _ string, _ string, _ session.SendOpts) (*session.Message, error) {
-			return &msg, nil
-		}},
-	})
-	wFlagOff := flagOff.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/message",
-		`{"parts":[{"type":"text","text":"hello"}]}`)
-	require.Equal(t, http.StatusOK, wFlagOff.Code, wFlagOff.Body.String())
-
-	terminus := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   sendResultFor(t, msg),
-	})
-	wTerminus := terminus.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/message",
-		`{"parts":[{"type":"text","text":"hello"}]}`)
-	require.Equal(t, http.StatusOK, wTerminus.Code, wTerminus.Body.String())
-
-	assert.JSONEq(t, wFlagOff.Body.String(), wTerminus.Body.String(),
-		"both regimes emit the identical contract message JSON for the same fixture")
-}
-
 func TestSessionsAct_SendMessage_Transport502(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "unavailable"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "unavailable"})
 
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/message",
 		`{"parts":[{"type":"text","text":"hello"}]}`)
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	assert.JSONEq(t, `{"error":"failed to send message"}`, w.Body.String(),
-		"the #817/#944 error body is the pinned contract — unchanged in the authority regime")
-}
-
-func TestSessionsAct_SendMessage_FlagOffUsesAdapter(t *testing.T) {
-	adapter := &mockAdapter{sendFn: func(_ context.Context, _, _, _ string, _ string, _ session.SendOpts) (*session.Message, error) {
-		return &session.Message{ID: "msg_adapter", Type: session.MessageAssistant}, nil
-	}}
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: false, adapter: adapter})
-
-	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/message",
-		`{"parts":[{"type":"text","text":"hello"}]}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	env.noAct(t)
-	assert.Contains(t, w.Body.String(), "msg_adapter")
+		"the #817/#944 error body is the pinned contract — unchanged on the Act path")
 }
 
 // --- AbortSession -------------------------------------------------------
 
 func TestSessionsAct_AbortSession_ActPayloadAnd204(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
 		result: map[string]any{
 			"sessionId": "ses_1",
 			"interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_ABORTED"},
@@ -380,8 +312,7 @@ func TestSessionsAct_AbortSession_ActPayloadAnd204(t *testing.T) {
 // agentd as the interrupt precondition (protojson 64-bit ints as strings).
 func TestSessionsAct_AbortSession_ForwardsThePrecondition(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{}},
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{}},
 	})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7,"ifRevision":42}`)
 	require.Equal(t, http.StatusNoContent, w.Code)
@@ -394,8 +325,7 @@ func TestSessionsAct_AbortSession_ForwardsThePrecondition(t *testing.T) {
 // tell apart from an executed stop's 204.
 func TestSessionsAct_AbortSession_LatchedIs202(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"latched": true}},
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"latched": true}},
 	})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7}`)
 	require.Equal(t, http.StatusAccepted, w.Code)
@@ -405,47 +335,32 @@ func TestSessionsAct_AbortSession_LatchedIs202(t *testing.T) {
 // A stale view is refused by agentd (failed_precondition) and surfaces as
 // a typed 409 — never the 502 "failed to abort" that reads like an outage.
 func TestSessionsAct_AbortSession_StaleTurnIs409(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "failed_precondition", failMessage: "stale_turn: the turn this stop was aimed at is no longer in flight"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "failed_precondition", failMessage: "stale_turn: the turn this stop was aimed at is no longer in flight"})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":7}`)
 	require.Equal(t, http.StatusConflict, w.Code)
 	assert.Contains(t, w.Body.String(), `"code":"stale_turn"`)
 }
 
 func TestSessionsAct_AbortSession_MalformedBodyIs400(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true})
+	env := newSessionsActEnv(t, sessionsActOpts{})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":"seven"}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	env.noAct(t)
 }
 
 func TestSessionsAct_AbortSession_Transport502(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "unavailable"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "unavailable"})
 
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", "")
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	assert.JSONEq(t, `{"error":"failed to abort session"}`, w.Body.String())
 }
 
-func TestSessionsAct_AbortSession_FlagOffUsesAdapter(t *testing.T) {
-	var called bool
-	adapter := &mockAdapter{abortFn: func(context.Context, string, string, string) error {
-		called = true
-		return nil
-	}}
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: false, adapter: adapter})
-
-	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", "")
-	require.Equal(t, http.StatusNoContent, w.Code)
-	env.noAct(t)
-	assert.True(t, called)
-}
-
 // tsk-ember-pelican-supports: Force Stop rides the interrupt's force
 // flag, and a stop that killed the agent process says so.
 func TestSessionsAct_AbortSession_ForceForwardedAndKillReported(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
 	})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"force":true}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -460,8 +375,7 @@ func TestSessionsAct_AbortSession_ForceForwardedAndKillReported(t *testing.T) {
 // as the kill it escalated to (a conditional stop too).
 func TestSessionsAct_AbortSession_EscalatedKillReported(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
+		result: map[string]any{"sessionId": "ses_1", "interrupt": map[string]any{"outcome": "INTERRUPT_OUTCOME_KILLED"}},
 	})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/abort", `{"ifTurnSeq":3}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -472,7 +386,6 @@ func TestSessionsAct_AbortSession_EscalatedKillReported(t *testing.T) {
 
 func TestSessionsAct_DeleteSession_ActPayloadSideEffectsAnd204(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
 		result: map[string]any{
 			"sessionId":     "ses_1",
 			"deleteSession": map[string]any{},
@@ -499,7 +412,7 @@ func TestSessionsAct_DeleteSession_ActPayloadSideEffectsAnd204(t *testing.T) {
 }
 
 func TestSessionsAct_DeleteSession_Transport502(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "unavailable"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "unavailable"})
 
 	w := env.do(t, http.MethodDelete, "/api/v1/workspaces/ws-s1/sessions/ses_1", "")
 	require.Equal(t, http.StatusBadGateway, w.Code)
@@ -509,25 +422,10 @@ func TestSessionsAct_DeleteSession_Transport502(t *testing.T) {
 		"side effects must NOT run when the Act delete failed")
 }
 
-func TestSessionsAct_DeleteSession_FlagOffUsesAdapter(t *testing.T) {
-	var called bool
-	adapter := &mockAdapter{deleteSessionFn: func(context.Context, string, string, string) error {
-		called = true
-		return nil
-	}}
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: false, adapter: adapter})
-
-	w := env.do(t, http.MethodDelete, "/api/v1/workspaces/ws-s1/sessions/ses_1", "")
-	require.Equal(t, http.StatusNoContent, w.Code)
-	env.noAct(t)
-	assert.True(t, called)
-}
-
 // --- RenameSessionInAgent -----------------------------------------------
 
-func TestSessionsAct_RenameSession_ActPayloadAndFlagOff(t *testing.T) {
+func TestSessionsAct_RenameSession_ActPayload(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
 		result: map[string]any{
 			"sessionId":     "ses_1",
 			"renameSession": map[string]any{},
@@ -542,24 +440,10 @@ func TestSessionsAct_RenameSession_ActPayloadAndFlagOff(t *testing.T) {
 	rename, ok := payload["renameSession"].(map[string]any)
 	require.True(t, ok, "payload carries the renameSession arm: %v", payload)
 	assert.Equal(t, "New Title", rename["title"])
-
-	// Flag-off: the typed adapter method, no Act.
-	var adapterCalled bool
-	flagOff := newSessionsActEnv(t, sessionsActOpts{
-		terminus: false,
-		adapter: &mockAdapter{renameSessionFn: func(context.Context, string, string, string, string) error {
-			adapterCalled = true
-			return nil
-		}},
-	})
-	err = flagOff.handler.RenameSessionInAgent(context.Background(), "ws-s1", "ses_1", "T")
-	require.NoError(t, err)
-	flagOff.noAct(t)
-	assert.True(t, adapterCalled)
 }
 
 func TestSessionsAct_RenameSession_ActErrorReturns(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "unavailable"})
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "unavailable"})
 
 	err := env.handler.RenameSessionInAgent(context.Background(), "ws-s1", "ses_1", "T")
 	require.Error(t, err, "the caller (router's title route) logs the error — it must surface")
@@ -570,8 +454,7 @@ func TestSessionsAct_RenameSession_ActErrorReturns(t *testing.T) {
 func TestSessionsAct_SyncSendFallback_RoutesThroughAct(t *testing.T) {
 	msg := sendFixture(t)
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   sendResultFor(t, msg),
+		result: sendResultFor(t, msg),
 	})
 
 	// SendPromptAsync with no outbox (dev/test) falls back to syncSend —
@@ -594,6 +477,12 @@ func TestSessionsAct_SyncSendFallback_RoutesThroughAct(t *testing.T) {
 // agentd's actor emits.
 func sendResultFor(t *testing.T, msg session.Message) map[string]any {
 	t.Helper()
+	return sendResultMap(msg)
+}
+
+// sendResultMap is sendResultFor without the test handle (the Act
+// bridge's stub pod renders results off the test goroutine).
+func sendResultMap(msg session.Message) map[string]any {
 	parts := make([]any, 0, len(msg.Parts))
 	for _, p := range msg.Parts {
 		part := map[string]any{"id": p.ID}
@@ -686,8 +575,7 @@ func TestSessionsAct_SendMessage_LargeResult(t *testing.T) {
 	msg := sendFixture(t)
 	msg.Parts[0].Text = strings.Repeat("x", (1<<20)+4096) // > 1 MiB in one text part
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		result:   sendResultFor(t, msg),
+		result: sendResultFor(t, msg),
 	})
 
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-s1/sessions/ses_1/message",
@@ -714,7 +602,6 @@ func TestSessionActHTTPClient_NoHardTimeout(t *testing.T) {
 // sessionID wins over any stray key an action map carries.
 func TestSessionsAct_SessionIdIsAuthoritative(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
 		result: map[string]any{
 			"sessionId":     "ses_authoritative",
 			"deleteSession": map[string]any{},
@@ -731,14 +618,13 @@ func TestSessionsAct_SessionIdIsAuthoritative(t *testing.T) {
 }
 
 // TestSessionsAct_SendMessage_TextOnlyWedge422 (#1307 × #1372): the
-// authority regime keeps the actionable wedge error — agentd's actor
+// Act path keeps the actionable wedge error — agentd's actor
 // embeds the harness 400 body in the typed connect error, and the handler
 // classifies the marker to the same structured 422 the adapter path
 // serves. Red pre-fix: every Act failure mapped to the generic 502.
 func TestSessionsAct_SendMessage_TextOnlyWedge422(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		fail:     "invalid_argument",
+		fail: "invalid_argument",
 		failMessage: "POST /session/ses_1/message: status 400: " +
 			`{"name":"ProviderServerError","data":{"message":"Provider request failed with HTTP 400: litellm.BadRequestError: ZaiException - messages.content.type is invalid, allowed values: ['text']"}}`,
 	})
@@ -754,12 +640,10 @@ func TestSessionsAct_SendMessage_TextOnlyWedge422(t *testing.T) {
 // TestSessionsAct_SendMessage_WedgeRequiresInvalidArgumentCode (r2 f3):
 // main's gate classifies only harness-400 bodies; the Act-path probe must
 // match that strictness — a non-invalid_argument connect error whose
-// embedded body happens to carry the marker stays the generic 502 (parity
-// with flag-off for identical harness bytes).
+// embedded body happens to carry the marker stays the generic 502.
 func TestSessionsAct_SendMessage_WedgeRequiresInvalidArgumentCode(t *testing.T) {
 	env := newSessionsActEnv(t, sessionsActOpts{
-		terminus: true,
-		fail:     "internal",
+		fail: "internal",
 		failMessage: "POST /session/ses_1/message: status 500: " +
 			`{"data":{"message":"... messages.content.type is invalid ..."}}`,
 	})

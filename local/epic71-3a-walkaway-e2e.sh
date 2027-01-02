@@ -4,8 +4,8 @@
 # Precondition staging is honest about what it simulates: a pending inbox
 # record is seeded DIRECTLY into valkey (the state a dead live ask leaves
 # behind — the recording/death mechanisms are pinned by the unit suites
-# and the G1 fixtures; pkg/agent/opencode/testdata/
-# ask_terminal_states_1_18_15.json). This script exercises the CLUSTER
+# and the G1 fixtures — the 1.x ask-terminal-state capture was deleted
+# with 1.x support). This script exercises the CLUSTER
 # surfaces: SSE re-presentation latency (L7), the late-answer outbox
 # route (L8-accept), S2 idempotency, dismiss (S11), and suspension
 # survival (A3 at cluster scale).
@@ -299,8 +299,7 @@ log "W6: question reject through Act — resolve-by-absence clears (S6) within L
 # the harness (the W6 ask id will 404 against it either way — that IS
 # the resolve-by-absence signal — but staging against a real session
 # models the production shape). The harness contract: the ask's OWN kind
-# endpoint 404s a missing id (cross-kind posts are 400 Params — pinned
-# in ask_terminal_states_1_18_15.json); that 404 is the absence signal
+# endpoint 404s a missing id (cross-kind posts are 400 Params); that 404 is the absence signal
 # the resolve-by-absence fold consumes.
 # Route is POST /sessions/new (POST /sessions is NOT registered — the r9
 # silent exit-5 was this curl|jq failing under set -e). Loud on failure.

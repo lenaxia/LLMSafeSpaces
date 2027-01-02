@@ -66,83 +66,11 @@ func postStampedDispatch(t *testing.T, body string) *httptest.ResponseRecorder {
 }
 
 // TestPin_MS_SpawnedSessionModelMatchesRowStamp — the spawned child's
-// model stamp carries the tier-applied model, per harness leg.
+// model stamp carries the tier-applied model, per harness leg (the
+// opencode fresh-spawn/refusal arms ride
+// TestPin_MS_V2Generation_FreshSpawnStampVerification).
 func TestPin_MS_SpawnedSessionModelMatchesRowStamp(t *testing.T) {
 	const tierRef = "thekaocloud/glm-5.3" // the non-flash stamp the live leg validates
-
-	t.Run("opencode: the stamp lands and the stamp surface reflects it", func(t *testing.T) {
-		h := newModelApplyHarness(t)
-		pointAgentAddrAt(t, h.srv.URL)
-
-		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
-		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
-		errCode, detail, sessionID, _, output := decodeAgentNodeEnvelope(t, w)
-		require.Empty(t, errCode, "an honoring harness completes the spawn: %s (%s)", w.Body.String(), detail)
-		require.Equal(t, "ses_1", sessionID, "the spawn's identity")
-		require.Equal(t, true, output["dispatched"], "the board-worker early-return arm")
-
-		// The child's stamp surface carries the TIER-APPLIED model —
-		// both halves, exactly (never the harness default).
-		require.Equal(t, map[string]string{"id": "glm-5.3", "providerID": "thekaocloud"},
-			h.stampOf("ses_1"), "the transcript/model-stamp surface reflects the tier-applied ref")
-
-		// The verification's read-back PRECEDES the charter: the stamp
-		// is verified before a single token of the charter can land.
-		waitForCharter(t, h)
-		require.Len(t, h.msgs(), 1, "the charter delivered once")
-		readSeqs := h.stampReadSeqs()
-		require.NotEmpty(t, readSeqs, "the stamp read-back ran")
-		require.Less(t, readSeqs[0], h.msgs()[0].seq,
-			"the stamp verification PRECEDES the charter (the model must precede the charter, verified)")
-	})
-
-	t.Run("opencode born-red: the attach silently no-ops (the pre-#2347 shape) — the spawn refuses, never a born-doomed session", func(t *testing.T) {
-		h := newModelApplyHarness(t)
-		h.silentNoopModel = true // the apply POST is ACCEPTED but never lands
-		pointAgentAddrAt(t, h.srv.URL)
-
-		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
-		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
-		errCode, detail, sessionID, _, output := decodeAgentNodeEnvelope(t, w)
-		require.Equal(t, "model_apply_failed", errCode,
-			"the silent no-op is the A8-twin typed refusal: %s", w.Body.String())
-		require.Contains(t, detail, `booted on "stub-provider/stub-default-model"`,
-			"the refusal names what the child ACTUALLY booted (the harness default): %s", detail)
-		require.Contains(t, detail, `not the dispatched "thekaocloud/glm-5.3"`,
-			"the refusal names the tier-applied stamp it disagreed with: %s", detail)
-		require.Equal(t, "ses_1", sessionID,
-			"the preserved session rides the envelope (#1470) — the spawner keys on the errorCode")
-		require.Empty(t, output, "a refusal carries no turn output")
-		require.Empty(t, h.msgs(),
-			"the charter is NEVER delivered past a stamp mismatch — a born-doomed session is never chartered")
-	})
-
-	t.Run("opencode: a missing stamp refuses (the born-model-blind shape)", func(t *testing.T) {
-		h := newModelApplyHarness(t)
-		h.nilStamp = true // the harness reports NO model on the stamp surface
-		pointAgentAddrAt(t, h.srv.URL)
-
-		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
-		errCode, detail, sessionID, _, _ := decodeAgentNodeEnvelope(t, w)
-		require.Equal(t, "model_apply_failed", errCode, "%s", w.Body.String())
-		require.Contains(t, detail, "reports NO model")
-		require.Contains(t, detail, tierRef, "the refusal names the dispatched ref")
-		require.Equal(t, "ses_1", sessionID, "the preserved session rides the envelope (#1470)")
-		require.Empty(t, h.msgs(), "no charter past an unverifiable stamp")
-	})
-
-	t.Run("opencode: an unvalidatable stamp read refuses (fail-loud)", func(t *testing.T) {
-		h := newModelApplyHarness(t)
-		h.stampStatus = http.StatusInternalServerError // the read-back itself fails
-		pointAgentAddrAt(t, h.srv.URL)
-
-		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
-		errCode, detail, _, _, _ := decodeAgentNodeEnvelope(t, w)
-		require.Equal(t, "model_apply_failed", errCode,
-			"an unvalidatable dispatch is not a validatable-in-practice one (the A8 posture): %s", w.Body.String())
-		require.Contains(t, detail, "could not be verified")
-		require.Empty(t, h.msgs(), "no charter past an unvalidatable read")
-	})
 
 	t.Run("opencode: the user-DAG arm tears down an unstampable ephemeral", func(t *testing.T) {
 		h := newModelApplyHarness(t)
@@ -326,11 +254,12 @@ func TestPin_MS_SpawnedSessionModelStamp_NoModelKeyNeverCharters(t *testing.T) {
 	require.NotEmpty(t, sessionID)
 
 	// The boot truth is the HARNESS DEFAULT — the born-model-blind
-	// shape's stamp, the exact reality the tier-applied chain exists to
-	// prevent and this lane's verification makes loud when a stamp was
-	// owed but never rode the dispatch.
-	require.Equal(t, map[string]string{"id": "stub-default-model", "providerID": "stub-provider"},
-		h.stampOf(sessionID), "the unmodeled child boots the harness default — visible on the stamp surface, never silent")
+	// shape, the exact reality the tier-applied chain exists to prevent
+	// and this lane's verification makes loud when a stamp was owed but
+	// never rode the dispatch: no apply ever landed, so the row names no
+	// model.
+	require.Nil(t, h.stampOf(sessionID), "the unmodeled child carries no applied model on its row — never a fabricated stamp")
+	require.Empty(t, h.posts(), "no contract, no apply")
 	waitForCharter(t, h) // the detached delivery settles on THIS harness before the next test re-points the agent addr
 }
 
@@ -356,7 +285,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 	const tierRef = "thekaocloud/glm-5.3" // the non-flash stamp the live leg validates
 
 	t.Run("opencode 2.x: a fresh modeled spawn completes — the row surface answers pre-charter", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		pointAgentAddrAt(t, h.srv.URL)
 		charterKey := workflowAgentMessageKey("board:p-1", "board-worker", "t-1-w-tok")
 
@@ -437,7 +366,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 	})
 
 	t.Run("opencode 2.x born-red: the apply silently no-ops — the row stays model-less — the spawn refuses", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		h.silentNoopModel = true // the apply POST is ACCEPTED but never lands — the row's only writer never wrote
 		pointAgentAddrAt(t, h.srv.URL)
 		launches := armCharterLaunchProbe(t)
@@ -459,7 +388,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 	})
 
 	t.Run("opencode 2.x: the row materialized the harness default (the disagreement shape) — the refusal names the boot", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		h.silentNoopModel = true                                                                                // the apply never lands...
 		h.sessionModels["ses_1"] = map[string]string{"id": "stub-default-model", "providerID": "stub-provider"} // ...so the row keeps the fresh-boot default it materialized
 		pointAgentAddrAt(t, h.srv.URL)
@@ -478,7 +407,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 	})
 
 	t.Run("opencode 2.x: an unreadable row falls to the transcript floor — never a masked answer", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		h.stampStatus = http.StatusInternalServerError // the row GET fails
 		// The transcript floor: an assistant attribution (the
 		// post-turn re-verification shape) answers when the row
@@ -496,7 +425,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 	})
 
 	t.Run("opencode 2.x: an unreadable row with a silent transcript refuses — both surfaces silent is a verdict", func(t *testing.T) {
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		h.stampStatus = http.StatusInternalServerError // the row GET fails
 		pointAgentAddrAt(t, h.srv.URL)                 // the store stays empty — nothing verifiable exists
 		launches := armCharterLaunchProbe(t)
@@ -514,7 +443,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 		// Phase A: the row stays silent (the anti-fabrication fixture's
 		// older-row shape) but the transcript carries the attribution —
 		// the floor answers and the spawn completes.
-		h := newModelApplyHarnessV2(t)
+		h := newModelApplyHarness(t)
 		h.v2RowSilent = true
 		h.v2Transcript["ses_1"] = []string{
 			`{"id":"m1","type":"assistant","time":{"created":2,"completed":3},"agent":"build","model":{"id":"glm-5.3","providerID":"thekaocloud"},"content":[{"type":"text","text":"on it"}],"finish":"stop"}`,
@@ -532,7 +461,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 		// Nothing verifiable exists: the refusal is the honest verdict
 		// (the supported fleet's rows carry the field — this is the
 		// fail-loud default for the shapes that cannot answer).
-		h2 := newModelApplyHarnessV2(t)
+		h2 := newModelApplyHarness(t)
 		h2.v2RowSilent = true
 		pointAgentAddrAt(t, h2.srv.URL)
 		launches2 := armCharterLaunchProbe(t)
@@ -563,7 +492,7 @@ func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
 // returns (the positive pin holds the same gate and sees no charter).
 func TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative(t *testing.T) {
 	const tierRef = "thekaocloud/glm-5.3"
-	h := newModelApplyHarnessV2(t)
+	h := newModelApplyHarness(t)
 	pointAgentAddrAt(t, h.srv.URL)
 	rowArrived, releaseRow := h.armRowGate(t)
 	launches := armCharterLaunchProbe(t)
@@ -612,21 +541,21 @@ func TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative(t *testing
 
 // TestPin_MS_DetachedCharter_RidesTheVerifiedHarness pins the root
 // cause of the 2027-01-02 self-hosted red (tsk-rugged-railroad-wounds):
-// the detached charter used to resolve the agent addr and the 2.x
-// generation latch when its goroutine STARTED, so a late-scheduled
+// the detached charter used to resolve the agent addr when its
+// goroutine STARTED, so a late-scheduled
 // delivery from one spawn landed on whatever harness the process
 // pointed at by then (in CI: the next test's fake, as ses_1's charter
 // ahead of that spawn's own verification). The charter is now bound to
 // the seam client the spawn verified on. Deterministic: the process
-// state is flipped to a second harness and generation BEFORE the launch
+// state is flipped to a second harness BEFORE the launch
 // — no scheduling is involved — and the charter must still land on the
 // verified one.
 func TestPin_MS_DetachedCharter_RidesTheVerifiedHarness(t *testing.T) {
-	verified := newModelApplyHarness(t) // 1.x: the harness the spawn verified on
+	verified := newModelApplyHarness(t) // the harness the spawn verified on
 	pointAgentAddrAt(t, verified.srv.URL)
 	seam := seamClientWithPassword(testAuthPassword) // bound at spawn, as execAgentNode does
 
-	other := newModelApplyHarnessV2(t) // the process now points at a 2.x harness
+	other := newModelApplyHarness(t) // the process now points at a second harness
 	pointAgentAddrAt(t, other.srv.URL)
 
 	startBoardWorkerCharter(seam, "ses_1", "", "work the charter", "board:p-1", "board-worker", "t-1-w-bound")

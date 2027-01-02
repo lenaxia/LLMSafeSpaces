@@ -25,7 +25,7 @@ import (
 // and forwards raw StreamFrames — the browser runs the stamped-snapshot
 // client rule itself (snapshot@S replaces state, seq ≤ S discarded).
 // Snapshot-first is the pod's protocol; a reseed upstream reconnects and
-// re-snapshots the SAME subscribers. Behind AGENTD_STATE_AUTHORITY (D4).
+// re-snapshots the SAME subscribers.
 
 const contractStreamHeartbeat = 25 * time.Second
 
@@ -97,15 +97,6 @@ func (h *ProxyHandler) SetContractStreamManagerForTest(m *contractstream.Manager
 // fresh stamped snapshot (the client rule's resync).
 func (h *ProxyHandler) ContractEvents(c *gin.Context) {
 	workspaceID := c.Param("id")
-
-	if !h.agentdTerminus.Load() {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": gin.H{
-			"code":       "not_supported",
-			"capability": "abi.contract_stream",
-			"detail":     "the contract stream requires AGENTD_STATE_AUTHORITY (design 0055 M4/D4)",
-		}})
-		return
-	}
 
 	frames, unsub, err := h.contractStreamManager().Subscribe(c.Request.Context(), workspaceID)
 	if err != nil {

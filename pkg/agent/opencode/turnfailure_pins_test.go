@@ -8,92 +8,16 @@ package opencode
 // a zero-part assistant message (the empty-completion shape an
 // exhausted gateway answers with) translated into a completed-empty
 // transcript row. The class-level pin is parametrized over the
-// incident's provider failure kinds × both wire generations — no
-// failure kind may render as a silent empty turn.
+// incident's provider failure kinds — no failure kind may render as a
+// silent empty turn.
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
-
-// v1ZeroPartWire is one ocMessage wire shape with an EMPTY parts array
-// (the incident's zero-part assistant record).
-func v1ZeroPartWire(errObj string) []byte {
-	wire := `{"info":{"role":"assistant","id":"msg_1","sessionID":"s1"},"parts":[],"model":{"modelID":"glm-5.3-flash","providerID":"gateway"}}`
-	if errObj != "" {
-		wire = `{"info":{"role":"assistant","id":"msg_1","sessionID":"s1"},"parts":[],"error":` + errObj + `}`
-	}
-	return []byte(wire)
-}
-
-func TestTranslateMessage_ZeroPartAssistant_FailsWithReason(t *testing.T) {
-	msg, _, err := ParseMessageWire(v1ZeroPartWire(""))
-	if err != nil {
-		t.Fatalf("wire parse: %v", err)
-	}
-	if msg.Error == nil {
-		t.Fatalf("zero-part assistant translated WITHOUT a failure: %+v", msg)
-	}
-	if msg.Error.Code != session.ErrCodeEmptyCompletion { // design 0081 §3B
-		t.Fatalf("error code: %q", msg.Error.Code)
-	}
-	if msg.Error.Message != session.ZeroPartTurnReason {
-		t.Fatalf("reason: %q", msg.Error.Message)
-	}
-}
-
-// TestTranslateMessage_TurnFailureKinds is the class-level pin (AC5,
-// opencode leg, V1 wire): every failure kind surfaces failed-with-reason;
-// the recorded message error rides verbatim.
-func TestTranslateMessage_TurnFailureKinds(t *testing.T) {
-	const capacity429 = `429 "No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash"`
-	const freeLimit429 = `429 FreeUsageLimitError: free-tier quota exhausted`
-	cases := []struct {
-		kind    string
-		errObj  string // top-level message error object on the wire
-		wantMsg string
-	}{
-		{"429_capacity_recorded", `{"code":"provider_error","message":` + jsonStr(capacity429) + `}`, capacity429},
-		{"429_freelimit_recorded", `{"code":"provider_error","message":` + jsonStr(freeLimit429) + `}`, freeLimit429},
-		{"5xx_recorded", `{"code":"provider_error","message":"provider 500"}`, "provider 500"},
-		{"silent_empty", "", session.ZeroPartTurnReason},
-	}
-	for _, tc := range cases {
-		t.Run(tc.kind, func(t *testing.T) {
-			msg, _, err := ParseMessageWire(v1ZeroPartWire(tc.errObj))
-			if err != nil {
-				t.Fatalf("wire parse: %v", err)
-			}
-			if msg.Error == nil {
-				t.Fatalf("kind %s rendered as a silent empty turn", tc.kind)
-			}
-			if msg.Error.Message != tc.wantMsg {
-				t.Fatalf("kind %s: reason %q, want %q", tc.kind, msg.Error.Message, tc.wantMsg)
-			}
-		})
-	}
-}
-
-func jsonStr(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
-
-// TestTranslateMessage_UserZeroParts_NotFailed: only assistant rows
-// carry the turn-failure rule.
-func TestTranslateMessage_UserZeroParts_NotFailed(t *testing.T) {
-	msg, _, err := ParseMessageWire([]byte(`{"info":{"role":"user","id":"u1","sessionID":"s1"},"parts":[]}`))
-	if err != nil {
-		t.Fatalf("wire parse: %v", err)
-	}
-	if msg.Error != nil {
-		t.Fatalf("user row marked failed: %+v", msg.Error)
-	}
-}
 
 // TestTranslateV2Message_ZeroPartAssistant_FailsWithReason: the V2
 // generation's empty assistant item (content dropped, failed outcome)
@@ -257,25 +181,5 @@ func TestApplyV2IdleOutcome_SendSeam(t *testing.T) {
 	}
 	if got := applyV2IdleOutcome(clean, "interrupted", nil); got.Error != nil {
 		t.Fatalf("interrupted turn marked: %+v", got.Error)
-	}
-}
-
-// TestTranslateMessage_PartialStreamDeath_PartsPreserved is the V1
-// preservation pin: a partial assistant message WITH the recorded
-// message-level error keeps BOTH the parts and the marker (the
-// no-silent-failure contract covers partial turns, not only clean-
-// empty ones).
-func TestTranslateMessage_PartialStreamDeath_PartsPreserved(t *testing.T) {
-	const verbatim = `terminated: stream reset mid-generation`
-	wire := []byte(`{"info":{"role":"assistant","id":"msg_p","sessionID":"s1"},"parts":[{"type":"text","text":"the answer begins…"}],"error":{"code":"provider_error","message":` + jsonStr(verbatim) + `}}`)
-	msg, _, err := ParseMessageWire(wire)
-	if err != nil {
-		t.Fatalf("wire parse: %v", err)
-	}
-	if len(msg.Parts) != 1 || msg.Parts[0].Text != "the answer begins…" {
-		t.Fatalf("partial content lost: %+v", msg.Parts)
-	}
-	if msg.Error == nil || msg.Error.Message != verbatim {
-		t.Fatalf("marker lost on a partial turn: %+v", msg.Error)
 	}
 }

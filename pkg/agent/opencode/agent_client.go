@@ -146,15 +146,12 @@ func (w *WorkspaceClient) resolve(ctx context.Context, userID, workspaceID strin
 // configured for the workspace's pod + password, or an error wrapping
 // ErrNoRunningPod when the pod IP is empty.
 //
-// Generation dispatch (the 2.x port lane): after the pod + password
-// resolve, the ONE bounded /api/info body-read (generation.go) decides
-// the dialect the resolved client speaks. A 1.x pod keeps the V1
-// construction BYTE-IDENTICALLY to the pre-port shape (the probe never
-// mutates the client on the 1.x verdict — LEG 3, the rollback state
-// untouched); a 2.x pod gets the V2 route surface (the port's dual-stack
-// arms, pinned via withServerGeneration). An UNREADABLE generation
-// refuses the resolution loudly — the caller never receives a client
-// guessing at the pod's wire dialect (fail-closed; see generation.go).
+// Generation gate: after the pod + password resolve, the ONE bounded
+// /api/info body-read (generation.go) confirms the pod runs opencode
+// 2.x. A 1.x pod is REFUSED (ErrUnsupportedGeneration — 1.x support
+// was removed), and an UNREADABLE generation refuses the resolution
+// loudly — the caller never receives a client guessing at the pod's
+// wire dialect (fail-closed; see generation.go).
 func resolveWorkspaceClient(
 	ctx context.Context,
 	ipResolver PodIPResolver,
@@ -181,8 +178,8 @@ func resolveWorkspaceClient(
 	if err != nil {
 		return nil, fmt.Errorf("workspace %s: opencode generation unreadable, refusing to guess the wire dialect (GET /api/info): %w", workspaceID, err)
 	}
-	if v2 {
-		c.withServerGeneration(true)
+	if !v2 {
+		return nil, fmt.Errorf("workspace %s: %w", workspaceID, ErrUnsupportedGeneration)
 	}
 	return c, nil
 }
@@ -195,33 +192,21 @@ func resolveWorkspaceClient(
 // agent.ErrModelCatalogUnparseable (the handler's degraded-parse
 // branch: the fetch answered, the schema did not).
 //
-// Dual-stack (#2269): on a 2.x pod the V1 GET /provider answered the
-// HTML catch-all — the catalog parse failed; the 2.x arm reads GET
-// /api/model (Model.Info entries) through the 2.x catalog parser. The
-// V1 body below is the rollback state's wire, byte-identical.
+// Reads GET /api/model (Model.Info entries) through the 2.x catalog
+// parser.
 func (w *WorkspaceClient) ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	c, err := w.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	if c.isV2Server(ctx) {
-		raw, err := c.ListModelsV2(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) == 0 {
-			return nil, nil
-		}
-		return parseModelCatalogV2(raw)
-	}
-	raw, err := c.ListModels(ctx)
+	raw, err := c.ListModelsV2(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	return ParseProviderCatalog(raw)
+	return parseModelCatalogV2(raw)
 }
 
 func (w *WorkspaceClient) PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error {

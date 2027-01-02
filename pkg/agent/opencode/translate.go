@@ -29,63 +29,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
-
-// ocMessage is the wire shape opencode returns for one entry in
-// GET /session/:id/message (and the top-level shape for
-// POST /session/:id/message). Info carries role + IDs; Parts is the
-// ordered content list.
-type ocMessage struct {
-	Info  ocInfo      `json:"info"`
-	Parts []ocPart    `json:"parts"`
-	Model *ocModelRef `json:"model,omitempty"`
-	Cost  *ocCost     `json:"cost,omitempty"`
-	// ocTime is retained for session-level Time fields that use the
-	// {startedAt, completedAt} shape. Message timestamps are parsed
-	// from ocInfo.Time.Created (epoch millis).
-	Time  *ocTime        `json:"time,omitempty"`
-	Error *session.Error `json:"error,omitempty"`
-}
-
-type ocInfo struct {
-	Role      string `json:"role"`
-	ID        string `json:"id"`
-	SessionID string `json:"sessionID,omitempty"`
-	Title     string `json:"title,omitempty"`
-
-	// Shell-message fields (role=="shell"):
-	Command  string `json:"command,omitempty"`
-	ExitCode *int   `json:"exitCode,omitempty"`
-
-	// Type-discriminator for non-text/non-tool messages (agent_switch,
-	// model_switch, compaction, system). Empty for user/assistant/shell.
-	Type string `json:"type,omitempty"`
-
-	// agent_switch:
-	FromAgent string `json:"fromAgent,omitempty"`
-	ToAgent   string `json:"toAgent,omitempty"`
-
-	// model_switch:
-	FromModel *ocModelRef `json:"fromModel,omitempty"`
-	ToModel   *ocModelRef `json:"toModel,omitempty"`
-
-	// opencode sends the timestamp at info.time.created as epoch
-	// milliseconds. This is the authoritative creation timestamp used
-	// by the frontend for message ordering.
-	Time *ocInfoTime `json:"time,omitempty"`
-}
-
-// ocInfoTime is the time block nested inside info. opencode sends
-// epoch milliseconds under "created" and optionally "completed".
-type ocInfoTime struct {
-	Created   int64  `json:"created"`
-	Completed *int64 `json:"completed,omitempty"`
-}
 
 type ocModelRef struct {
 	ID       string `json:"id"`
@@ -341,25 +289,6 @@ type ocFlatToolTime struct {
 	End   int64 `json:"end,omitempty"`
 }
 
-// translateMessage converts one opencode wire message to a platform
-// session.Message. File paths from `patch` parts are collected and
-// returned so the caller can run filediff.Producer against them to
-// produce FileChange parts (the function itself does no I/O).
-//
-// opencode-specific parts dropped:
-//   - step-start, step-finish: turn-boundary markers, no content
-//   - patch: file paths only; translated to FileChange parts by the
-//     caller via filediff (the paths come back in changedFiles)
-//
-// opencode-specific parts kept:
-//   - text → PartText
-//   - reasoning → PartReasoning
-//   - tool → PartTool (with full state)
-//   - custom → PartCustom (pressure-relief valve, preserved verbatim)
-//
-// changedFiles is nil/empty when the message had no patch part or the
-// patch listed no files. Duplicate paths are de-duplicated to keep
-// filediff's input clean.
 // translatePart translates one wire part into a contract Part.
 // Returns (zero Part, changedFiles) for parts with no contract rendering
 // (step boundaries yield nothing; patch yields its file list for the
@@ -435,98 +364,6 @@ func translatePart(p ocPart) (session.Part, []string) {
 	}
 }
 
-func translateMessage(m ocMessage) (session.Message, []string) {
-	sm := session.Message{
-		ID:        m.Info.ID,
-		SessionID: m.Info.SessionID,
-	}
-
-	switch m.Info.Role {
-	case "user":
-		sm.Type = session.MessageUser
-	case "assistant":
-		sm.Type = session.MessageAssistant
-	case "shell":
-		sm.Type = session.MessageShell
-		sm.Command = m.Info.Command
-		sm.ExitCode = m.Info.ExitCode
-	default:
-		// info.type is the discriminator for non-standard messages.
-		switch m.Info.Type {
-		case "agent_switch":
-			sm.Type = session.MessageAgentSwitch
-			sm.FromAgent = m.Info.FromAgent
-			sm.ToAgent = m.Info.ToAgent
-		case "model_switch":
-			sm.Type = session.MessageModelSwitch
-			if m.Info.FromModel != nil {
-				sm.FromModel = &session.ModelRef{ID: m.Info.FromModel.ID, Provider: m.Info.FromModel.Provider}
-			}
-			if m.Info.ToModel != nil {
-				sm.ToModel = &session.ModelRef{ID: m.Info.ToModel.ID, Provider: m.Info.ToModel.Provider}
-			}
-		case "compaction":
-			sm.Type = session.MessageCompaction
-		case "system":
-			sm.Type = session.MessageSystem
-		default:
-			// Unknown role+type — preserve as system so the timeline
-			// is coherent. Adapter logs at translate-time so unknown
-			// shapes are visible without failing the request.
-			sm.Type = session.MessageSystem
-		}
-	}
-
-	if m.Model != nil {
-		sm.Model = &session.ModelRef{ID: m.Model.ID, Provider: m.Model.Provider}
-	}
-	if m.Cost != nil {
-		sm.Cost = translateCost(*m.Cost)
-	}
-	if m.Info.Time != nil && m.Info.Time.Created > 0 {
-		t := time.UnixMilli(m.Info.Time.Created).UTC()
-		sm.CreatedAt = &t
-	}
-	if m.Error != nil {
-		sm.Error = m.Error
-	}
-
-	// Translate parts. step-start/step-finish are skipped (turn
-	// boundary markers carry no renderable content). patch parts
-	// contribute their file list to changedFiles; the caller turns
-	// those into FileChange parts via filediff.
-	parts := make([]session.Part, 0, len(m.Parts))
-	seen := map[string]struct{}{}
-	var changedFiles []string
-	for _, p := range m.Parts {
-		sp, files := translatePart(p)
-		for _, f := range files {
-			if f == "" {
-				continue
-			}
-			if _, dup := seen[f]; dup {
-				continue
-			}
-			seen[f] = struct{}{}
-			changedFiles = append(changedFiles, f)
-		}
-		if sp.Type != "" {
-			parts = append(parts, sp)
-		}
-	}
-	sm.Parts = parts
-
-	// Turn-failure contract (2026-12-13 provider-exhaustion incident):
-	// a zero-part assistant message is a FAILED turn, never a clean
-	// completed-empty one — the message-level error rides verbatim when
-	// opencode recorded one, else the classifier's canonical reason.
-	if sm.Type == session.MessageAssistant {
-		sm = session.AttachTurnFailure(sm, errorText(sm.Error))
-	}
-
-	return sm, changedFiles
-}
-
 // translateTool converts one native tool part to a contract ToolPart
 // THROUGH the ACP vocabulary (design 0063 Stage A: the tool event class
 // is the vocabulary's live consumer on both the history and SSE paths —
@@ -551,21 +388,6 @@ func translateTool(t *ocTool) *session.ToolPart {
 // platform ToolStatus enum via the ACP state machine (Stage A seam).
 func translateToolStatus(s string) session.ToolStatus {
 	return AcpToolStatusFromNative(s).ToContractStatus()
-}
-
-// translateCost converts an opencode cost record to a session.Cost.
-// All fields are display-only (design 0049 §4.1 rule 5); billing is
-// cgroup-based and never reads from these.
-func translateCost(c ocCost) *session.Cost {
-	return &session.Cost{
-		InputTokens:      c.InputTokens,
-		OutputTokens:     c.OutputTokens,
-		ReasoningTokens:  c.ReasoningTokens,
-		CacheReadTokens:  c.CacheReadTokens,
-		CacheWriteTokens: c.CacheWriteTokens,
-		TotalTokens:      c.TotalTokens,
-		CostUSD:          c.CostUSD,
-	}
 }
 
 // ocSession is the wire shape opencode returns for GET /session and
@@ -720,81 +542,6 @@ func translateSessionStatus(raw json.RawMessage) session.Status {
 	return session.StatusUnknown
 }
 
-// ParseHistoryWire is the testable boundary: bytes in, contract out.
-// Used by Adapter.GetHistory after the HTTP round-trip. Returns the
-// translated messages AND a parallel slice of changed-file path lists
-// (one entry per message; nil for messages with no patch part). The
-// caller uses the changed-files to produce FileChange parts via
-// filediff.Producer.
-//
-// Exported for the package's own test consumers (translate_test.go,
-// adapter_test.go).
-//
-// Resilience (issues #730, #737): delegates to ParseHistoryStream which
-// uses a streaming json.Decoder — no body-size cap, no buffering of the
-// full array. Each message is decoded independently; a message that
-// fails to decode (e.g. a future opencode wire-shape change in one part)
-// is downgraded to a session.MessageSystem notice rather than failing
-// the entire history. If the body is truncated mid-stream, the messages
-// decoded so far are returned with no error (graceful partial result).
-//
-// The returned `downgraded` count is the number of messages that were
-// degraded to system notices. Callers (Adapter.GetHistory) log it so
-// operators have a signal when wire-shape drift is happening (Rule 3:
-// no swallowed errors).
-func ParseHistoryWire(body []byte, workspaceID string) (msgs []session.Message, changedFilesPerMsg [][]string, downgraded int, err error) {
-	return ParseHistoryStream(bytes.NewReader(body), workspaceID)
-}
-
-// ParseHistoryStream decodes + translates an opencode history array from
-// an io.Reader using a streaming json.Decoder. It does NOT buffer the
-// whole body — peak memory is O(largest single message), not O(total
-// history size). This removes the silent-truncation failure mode that
-// affected sessions larger than the previous fixed readBody cap (issue #737).
-//
-// Resilience is identical to ParseHistoryWire (issue #730): a message
-// that fails to decode is downgraded to a session.MessageSystem notice
-// and counted in `downgraded`; the rest translate normally.
-func ParseHistoryStream(r io.Reader, workspaceID string) (msgs []session.Message, changedFilesPerMsg [][]string, downgraded int, err error) {
-	dec := json.NewDecoder(r)
-
-	// Read opening bracket.
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("opencode history: read opening token: %w", err)
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '[' {
-		return nil, nil, 0, fmt.Errorf("opencode history: expected '[' got %v", tok)
-	}
-
-	// Stream-decode each message independently.
-	for dec.More() {
-		var m ocMessage
-		if dErr := dec.Decode(&m); dErr != nil {
-			downgraded++
-			msgs = append(msgs, session.SystemMessage(
-				fmt.Sprintf("decode-failed-msg-%d", len(msgs)),
-				"This message could not be decoded (the agent history shape may have changed). "+
-					"Other messages in this conversation are unaffected.",
-				nil,
-			))
-			changedFilesPerMsg = append(changedFilesPerMsg, nil)
-			continue
-		}
-		sm, files := translateMessage(m)
-		msgs = append(msgs, sm)
-		changedFilesPerMsg = append(changedFilesPerMsg, files)
-	}
-
-	// Read closing bracket. If the body was truncated mid-stream,
-	// dec.Token() returns an error (io.EOF or unexpected EOF). We
-	// return what was decoded so far regardless — the frontend gets
-	// partial history instead of a 502.
-	_, _ = dec.Token()
-	return msgs, changedFilesPerMsg, downgraded, nil
-}
-
 // ParseSessionListWire is the testable boundary for GET /session.
 //
 // opencode 1.18.10 returns a bare array; some earlier versions wrap
@@ -826,38 +573,6 @@ func ParseSessionListWire(body []byte, workspaceID string) ([]session.Session, e
 		out = append(out, translateSession(s, workspaceID))
 	}
 	return out, nil
-}
-
-// ParseSessionWire is the testable boundary for GET /session/:id.
-func ParseSessionWire(body []byte, workspaceID string) (*session.Session, error) {
-	// Try wrapped {data: {...}} first then bare object.
-	var wrapped struct {
-		Data ocSession `json:"data"`
-	}
-	if err := json.Unmarshal(body, &wrapped); err == nil && wrapped.Data.ID != "" {
-		s := translateSession(wrapped.Data, workspaceID)
-		return &s, nil
-	}
-	var bare ocSession
-	if err := json.Unmarshal(body, &bare); err != nil {
-		return nil, fmt.Errorf("opencode session: parse: %w", err)
-	}
-	s := translateSession(bare, workspaceID)
-	return &s, nil
-}
-
-// ParseMessageWire is the single-message boundary for the synchronous
-// send response (POST /session/:id/message): bytes in, contract message +
-// changed-file list out. Exported so the agentd actor seam (#1372) and the
-// adapter path share ONE translation — the REST response is identical
-// bytes in both regimes.
-func ParseMessageWire(body []byte) (session.Message, []string, error) {
-	var m ocMessage
-	if err := decodeStrict(bytes.NewReader(body), &m); err != nil {
-		return session.Message{}, nil, fmt.Errorf("opencode message: parse: %w", err)
-	}
-	msg, files := translateMessage(m)
-	return msg, files, nil
 }
 
 // translateV2Message converts one V2-store message (design 0052) into

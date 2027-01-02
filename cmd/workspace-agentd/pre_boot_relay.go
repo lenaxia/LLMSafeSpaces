@@ -14,7 +14,7 @@ package main
 //	1. opencode starts with provider config (no relay).
 //	2. agentd's startRelayInjector waits for opencode to be healthy
 //	   (up to 5 minutes, typically ~3-5s).
-//	3. Injector calls /provider on opencode → fetches free model list.
+//	3. Injector reads GET /api/provider + /api/model on opencode → fetches free model list.
 //	4. Injector merges relay-provider block into agent-config.json.
 //	5. Injector kills opencode → supervisor restarts it.
 //	6. opencode boots a SECOND time with the merged config.

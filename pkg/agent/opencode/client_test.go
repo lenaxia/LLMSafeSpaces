@@ -22,15 +22,15 @@ import (
 )
 
 func TestPushCredentials_Success(t *testing.T) {
-	var gotPayload authPayload
-	var gotProvider string
+	var gotPayload credentialCreateV2
+	var gotRoute string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pw, ok := r.BasicAuth()
 		if !ok || user != agentd.AuthUsername || pw != "test-pw" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		gotProvider = r.URL.Path[len("/auth/"):]
+		gotRoute = r.Method + " " + r.URL.Path
 		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -41,9 +41,10 @@ func TestPushCredentials_Success(t *testing.T) {
 		{Kind: "openai", Slug: "openai", APIKey: "sk-test"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "openai", gotProvider)
-	assert.Equal(t, "sk-test", gotPayload.Key)
-	assert.Equal(t, "api", gotPayload.Type)
+	assert.Equal(t, "POST /api/credential", gotRoute)
+	assert.Equal(t, "openai", gotPayload.IntegrationID)
+	assert.Equal(t, "sk-test", gotPayload.Value.Key)
+	assert.Equal(t, "key", gotPayload.Value.Type)
 }
 
 func TestPushCredentials_RetriesOn5xx(t *testing.T) {
@@ -79,7 +80,7 @@ func TestPushCredentials_NoRetryOn4xx(t *testing.T) {
 		{Kind: "openai", Slug: "openai", APIKey: "sk-test"},
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "HTTP 400")
+	assert.Contains(t, err.Error(), "returned 400")
 	assert.Equal(t, int32(1), atomic.LoadInt32(&attempts))
 }
 
@@ -112,14 +113,16 @@ func TestPushCredentials_MaxRetriesExceeded(t *testing.T) {
 		{Kind: "openai", Slug: "openai", APIKey: "sk-test"},
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "server error")
+	assert.Contains(t, err.Error(), "returned 500")
 	assert.Equal(t, int32(3), atomic.LoadInt32(&attempts))
 }
 
 func TestPushCredentials_PartialFailure(t *testing.T) {
 	var calledProvider string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calledProvider = r.URL.Path[len("/auth/"):]
+		var body credentialCreateV2
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calledProvider = body.IntegrationID
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer srv.Close()
@@ -139,12 +142,14 @@ func TestPushCredentials_ZenKindDeliveredToAuthStore(t *testing.T) {
 	var mu sync.Mutex
 	var puts []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/auth/") {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/credential" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		var body credentialCreateV2
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
-		puts = append(puts, r.URL.Path[len("/auth/"):])
+		puts = append(puts, body.IntegrationID)
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -206,7 +211,7 @@ func TestPushCredentials_IRSABackedNeverPostsCredential(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t))
 	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
 		{Kind: "amazon_bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2"},
 		{Kind: "openai", Slug: "openai", APIKey: "sk-test"}, // a normal provider in the SAME batch must still push
@@ -255,7 +260,7 @@ func TestPushCredentials_EmptyAPIKeyNeverPostsCredential(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t))
 	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
 		{Kind: "some-future-kind", Slug: "keyless-thing", IsIRSABacked: false, APIKey: ""},
 	})
@@ -306,7 +311,7 @@ func TestPushCredentials_CleanupDeleteFailureNotFatal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t), WithServerGeneration(true))
+	c := NewClient(srv.URL, "test-pw", zaptest.NewLogger(t))
 	err := c.PushCredentials(context.Background(), []secrets.LLMProviderData{
 		{Kind: "amazon_bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2"},
 		{Kind: "openai", Slug: "openai", APIKey: "sk-test"}, // must still push despite the cleanup delete failing above

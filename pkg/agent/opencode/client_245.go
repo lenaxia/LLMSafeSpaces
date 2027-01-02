@@ -25,11 +25,10 @@ import (
 // wire shapes are pinned by the live spike capture
 // (docs/migration/opencode-2.4.5-port-spike.md; bodies under
 // /tmp/opencode/port-245-spike/capture on the spike pod) and by the spec
-// fixture testdata/openapi-2.4.5.json. Callers must gate on
-// Capabilities.ServerGenerationV2 — against a 1.18.x server every route
-// here degrades into the web-app HTML catch-all (200 text/html) or a 405,
-// never a clean 404 (spike §1), so the routes are generation-checked, not
-// status-code-checked.
+// fixture testdata/openapi-2.4.5.json. A 1.x server is refused before
+// any of these are reached (resolveWorkspaceClient, agentd's startup
+// check): against it every route here degrades into the web-app HTML
+// catch-all (200 text/html) or a 405, never a clean 404 (spike §1).
 
 // SessionInfoV2 is the 2.x Session.Info record. Unlike V1 there is no
 // `status` field: turn state is `outcome` (set after a turn:
@@ -509,6 +508,9 @@ func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, providerCatalogReadLimit))
 }
 
+// credentialAttemptTimeout bounds one credential-stage attempt.
+const credentialAttemptTimeout = 5 * time.Second
+
 // setAuthV2 is setAuth's 2.x arm: the provider credential through the
 // 2.x credential CRUD (CreateCredentialV2 — POST /api/credential).
 // The translation preserves the V1 verb's contract: stage the
@@ -534,7 +536,12 @@ func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error
 		return fmt.Errorf("marshal credential payload for %s: %w", p.Slug, err)
 	}
 	return c.retryWithBackoff(ctx, 3, 1*time.Second, func(attempt int) error {
-		cerr := c.CreateCredentialV2(ctx, body)
+		// Per-attempt bound (the 1.x arm's 5s): a stalled credential
+		// route must not hold the stager for the client's full timeout
+		// on every attempt (TestApplyBatch_AnchorSurvivesStalledStageCredentials).
+		reqCtx, cancel := context.WithTimeout(ctx, credentialAttemptTimeout)
+		defer cancel()
+		cerr := c.CreateCredentialV2(reqCtx, body)
 		if cerr == nil {
 			return nil
 		}
@@ -543,10 +550,10 @@ func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error
 			// The replace path: remove the stale entry, recreate with
 			// the fresh key. Both calls carry the same 4xx-fail-fast
 			// classification as the create.
-			if derr := c.DeleteCredentialV2(ctx, p.Slug); derr != nil {
+			if derr := c.DeleteCredentialV2(reqCtx, p.Slug); derr != nil {
 				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, derr), p.Slug, attempt)
 			}
-			if rerr := c.CreateCredentialV2(ctx, body); rerr != nil {
+			if rerr := c.CreateCredentialV2(reqCtx, body); rerr != nil {
 				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, rerr), p.Slug, attempt)
 			}
 			return nil

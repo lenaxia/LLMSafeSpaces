@@ -6,6 +6,8 @@ package compaction
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -525,14 +527,25 @@ func TestHandle_DeclaredWitnessesMatchTheRegistry(t *testing.T) {
 }
 
 // TestRealDrivers_DeclareTheirHandleWitness pins the real drivers'
-// construction + declarations offline (the constructors never dial):
-// each handle builds a driver whose harness id and declared witness
-// match the handle.
+// construction + declarations offline: each handle builds a driver
+// whose harness id and declared witness match the handle. The opencode
+// constructor's capability probe is answered by a local 2.x fake
+// (/api/info → {"version":"2.4.5"}; opencode 1.x is refused at
+// construction).
 func TestRealDrivers_DeclareTheirHandleWitness(t *testing.T) {
+	seam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(seam.Close)
 	for _, h := range declaredHandles() {
 		require.NoError(t, h.validate())
-		d, err := h.NewDriver(context.Background(), realLegEnv{SeamURL: "http://127.0.0.1:1", SeamPassword: "x"})
-		require.NoError(t, err, "the driver constructor must not dial")
+		d, err := h.NewDriver(context.Background(), realLegEnv{SeamURL: seam.URL, SeamPassword: "x"})
+		require.NoError(t, err, "the driver constructor must build against a 2.x seam")
 		require.Equal(t, string(h.ID), d.Harness())
 		require.Equal(t, h.Scheduling, d.Scheduling())
 		require.NoError(t, validateSchedulingValue(d.Scheduling()))
