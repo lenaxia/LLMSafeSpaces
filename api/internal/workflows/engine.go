@@ -98,7 +98,21 @@ type ReconcilerStore interface {
 	// already implements both (pkg/workflows store.go).
 	RecordSessionOrigin(ctx context.Context, row *wf.SessionOriginRow) error
 	DeleteSessionOrigin(ctx context.Context, sessionID string) error
+	// HeartbeatWorkflowRun / FailStaleRunningRuns are the orphaned-run
+	// lease (audit L4): the executing replica refreshes a running run's
+	// heartbeat; every tick fails runs whose heartbeat went stale (their
+	// replica died) so they cannot wedge the workflow forever.
+	HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error)
+	FailStaleRunningRuns(ctx context.Context, staleAfter time.Duration, errMsg json.RawMessage) ([]*wf.WorkflowRunRow, error)
 }
+
+// Orphaned-run lease defaults (audit L4). The stale window is ten
+// heartbeats, so a replica must miss several consecutive refreshes (or be
+// gone) before its run is recovered.
+const (
+	defaultRunHeartbeatInterval = 30 * time.Second
+	defaultRunStaleAfter        = 5 * time.Minute
+)
 
 // --- SchedulerStore interface ---
 
@@ -474,6 +488,11 @@ type Reconciler struct {
 	// deletes platform-side (#1882) — same contract as the Scheduler's
 	// field. Nil ⇒ skipped.
 	SessionDelete SessionDeletePropagator
+	// RunHeartbeatInterval / RunStaleAfter tune the orphaned-run lease
+	// (audit L4). Zero → defaults (30s / 5m). RunStaleAfter must stay well
+	// above RunHeartbeatInterval.
+	RunHeartbeatInterval time.Duration
+	RunStaleAfter        time.Duration
 	// TargetAuthz is the fire-time ownership backstop (authz matrix
 	// finding, PR #2644): a run whose workspace its workflow's owner may
 	// not target fails before activation (target_workspace_forbidden) —
@@ -521,7 +540,17 @@ func (r *Reconciler) Start(ctx context.Context) error {
 }
 
 func (r *Reconciler) claimAndDispatch(ctx context.Context, logger Logger, sem chan struct{}) {
-	runs, err := r.Store.ClaimQueuedRuns(ctx, cap(sem))
+	r.recoverOrphanedRuns(ctx, logger)
+	// Claim only what can start now: a claimed run is `running` with no
+	// heartbeat until its goroutine starts, so a run parked behind a full
+	// semaphore would look orphaned to a sibling replica's sweep (and the
+	// claim itself would sit idle). Only this goroutine fills sem, so the
+	// free count can only grow before the sends below.
+	free := cap(sem) - len(sem)
+	if free <= 0 {
+		return
+	}
+	runs, err := r.Store.ClaimQueuedRuns(ctx, free)
 	if err != nil {
 		logger.Error(err, "failed to claim queued runs")
 		return
@@ -539,7 +568,78 @@ func (r *Reconciler) claimAndDispatch(ctx context.Context, logger Logger, sem ch
 	}
 }
 
+// recoverOrphanedRuns fails running runs whose heartbeat went stale — their
+// replica died mid-run (audit L4) — and mirrors the outcome onto each run's
+// fire so the audit row goes terminal too. A platform failure, not the
+// trigger's: no auto-disable accounting.
+func (r *Reconciler) recoverOrphanedRuns(ctx context.Context, logger Logger) {
+	stale := r.RunStaleAfter
+	if stale <= 0 {
+		stale = defaultRunStaleAfter
+	}
+	errMsg, _ := json.Marshal(map[string]string{
+		"error": fmt.Sprintf("the replica driving this run stopped (no heartbeat for %s); the run was not resumed", stale),
+		"code":  types.RunErrorCodeAPIRestart,
+	})
+	runs, err := r.Store.FailStaleRunningRuns(ctx, stale, errMsg)
+	if err != nil {
+		logger.Error(err, "workflow: orphaned-run sweep failed")
+		return
+	}
+	for _, run := range runs {
+		logger.Info("workflow run recovered as failed: its replica stopped mid-run", "runId", run.ID, "code", types.RunErrorCodeAPIRestart)
+		if run.TriggerFireID != nil && *run.TriggerFireID != "" {
+			if aerr := r.Store.UpdateTriggerFireAction(ctx, *run.TriggerFireID, errMsg); aerr != nil {
+				logger.Error(aerr, "workflow: failed to mirror orphaned-run failure onto fire row", "runId", run.ID, "fireId", *run.TriggerFireID)
+			}
+			_ = r.Store.UpdateTriggerFireResult(ctx, *run.TriggerFireID, nil, types.TriggerFireFailed)
+		}
+	}
+}
+
+// heartbeatRun holds the run's liveness lease while it executes (audit L4)
+// and stops when the returned func is called. A heartbeat that finds the run
+// no longer running (canceled via the API, or recovered by a sweep) cancels
+// it in-process, so the node loop stops before its next node.
+func (r *Reconciler) heartbeatRun(ctx context.Context, logger Logger, runID string) (stop func()) {
+	interval := r.RunHeartbeatInterval
+	if interval <= 0 {
+		interval = defaultRunHeartbeatInterval
+	}
+	hctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-hctx.Done():
+				return
+			case <-t.C:
+				alive, err := r.Store.HeartbeatWorkflowRun(hctx, runID)
+				if err != nil {
+					if hctx.Err() == nil {
+						logger.Error(err, "workflow: run heartbeat failed", "runId", runID)
+					}
+					continue
+				}
+				if !alive {
+					r.Cancel(runID)
+					return
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
 func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.WorkflowRunRow) {
+	stopHeartbeat := r.heartbeatRun(ctx, logger, run.ID)
+	defer func() {
+		stopHeartbeat()
+		r.clearCanceled(run.ID) // a heartbeat-observed cancel must not outlive the run
+	}()
 	// #1834: auto-disable must disarm BOTH target shapes. The receiver
 	// gate covers post-disable DELIVERIES; the drain belt covers pending
 	// ROUTINE fires; this leg covers the workflow shape's residue — a
@@ -1017,10 +1117,10 @@ type Scheduler struct {
 type SessionIndexWriter interface {
 	UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	RecordMessage(workspaceID, sessionID, title string, at time.Time)
-	// Register is design 0066's registration seam: every path that
-	// creates a session_index row mints the short id first (idempotent,
-	// LRU-guarded; "" when degraded).
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+	// Create is the session registry's one row birth (session
+	// anti-entropy ID1): existence-checked, tombstone-gated, idempotent;
+	// returns the short id.
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
 }
 
 func (s *Scheduler) Start(ctx context.Context) error {
@@ -1617,7 +1717,7 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 	}); err != nil {
 		logger.Error(err, "routine: failed to record session origin", "sessionId", sessionID, "triggerId", trigger.ID)
 	}
-	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, trigger.Name)
+	s.indexPreservedSession(ctx, logger, workspaceID, sessionID, fireID, trigger.Name)
 	if s.RetainPreserved != nil {
 		retain := s.RetainPreserved
 		// Detached: the prune must not be canceled with the fire's
@@ -1644,13 +1744,22 @@ func (s *Scheduler) recordRoutineSessionArtifacts(ctx context.Context, logger Lo
 // accepted, same class as the re-drive message_count double-count. The
 // has_unread flag reads true until the session is opened, identical to
 // any unopened interactive session (MarkSessionSeen clears it).
-func (s *Scheduler) indexPreservedSession(ctx context.Context, logger Logger, workspaceID, sessionID, title string) {
+func (s *Scheduler) indexPreservedSession(ctx context.Context, logger Logger, workspaceID, sessionID, fireID, title string) {
 	if s.SessionIndex == nil {
 		return
 	}
-	// Design 0066 §4.2: every row-creating path routes through the
-	// registration seam first (review r1 finding 1).
-	s.SessionIndex.Register(ctx, workspaceID, sessionID, "opencode")
+	// ID1: the registry's Create — the fire's own execute response
+	// (agentd created the session) is the existence evidence; the
+	// title and activity record below are update-only observations.
+	if _, err := s.SessionIndex.Create(ctx, workspaceID, sessionID, types.SessionBirth{
+		Evidence: types.SessionEvidenceCreated,
+		Harness:  "opencode",
+		Origin:   types.SessionOriginRoutine,
+		FireID:   fireID,
+	}); err != nil {
+		logger.Error(err, "routine: failed to register session", "sessionId", sessionID, "workspaceID", workspaceID)
+		return
+	}
 	if err := s.SessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil {
 		logger.Error(err, "routine: failed to index session title", "sessionId", sessionID, "workspaceID", workspaceID)
 	}
@@ -1870,6 +1979,13 @@ func (s *Scheduler) deleteRoutineSessionAuthorized(ctx context.Context, logger L
 // effects still run; a failed clean logs and the mark survives (the
 // same DB outage that failed the effects' writes fails the clean too).
 func DeleteSessionAuthorized(ctx context.Context, logger Logger, origins SessionOriginStore, pp apiinterfaces.WorkspacePasswordProvider, prop SessionDeletePropagator, port int, workspaceID, podIP, sessionID, purpose string) bool {
+	if isProtectedSession(ctx, workspaceID, sessionID) {
+		// tsk-junior-henna-wounds: every caller here is an automatic
+		// cleanup (retention caps, superseded attempts, node retries);
+		// none may delete the workspace orchestrator.
+		logger.Info("session delete: skipped — the session is the workspace orchestrator", "sessionId", sessionID, "workspaceID", workspaceID, "purpose", purpose)
+		return false
+	}
 	if pp == nil {
 		logger.Error(fmt.Errorf("no PasswordProvider configured"), "session delete: no password provider configured", "sessionId", sessionID, "purpose", purpose)
 		return false

@@ -19,82 +19,35 @@ import (
 // 5 attempts make a lost race astronomically unlikely to surface.
 const registerRetries = 5
 
-// execWithMintedPhrase is the #1850 persistence-by-construction seam
-// for every row-creating session_index upsert: the caller's INSERT
-// leg carries the phrase, so the row is born WITH its short_id in the
-// same statement that births it — never phrase-less, never settled
-// lazily by a later backfill mint that would re-issue identity (the
-// re-phrase defect's mechanism). The mint follows the registration
-// seam's ruling-3 discipline: base drawn once, retries carry the
-// deterministic counter suffix; a 23505 from the (workspace_id,
-// short_id) partial unique index re-mints, anything else propagates.
-// The ON CONFLICT DO UPDATE legs never bind short_id, so when the
-// row already exists the mint evaporates and the EXISTING phrase
-// wins — idempotent-to-the-original by construction.
+// EnsureSessionRegistered is the registry's ONE row-birth statement
+// (design 0066 §4.2; session anti-entropy ID1): the only DB write path
+// that can create a session_index row or a short id. Its only caller is
+// the registry's Create (sessionindex.Service.Create), which demands
+// existence evidence first; every other writer is update-only.
 //
-// #1889 F1: the base is the LEDGER phrase when one is durably bound —
-// a row re-born after row death (late title/message/context events on
-// a deleted session, the resurrection vector) CONVERGES on its
-// original phrase instead of a fresh mint. The base drawn once still
-// holds: the suffix ladder climbs from the ledger phrase.
+// Mint in Go (crypto/rand over the 36-symbol alphabet — never SQL
+// random, never a deterministic derivation), INSERT … ON CONFLICT
+// (workspace_id, session_id) DO NOTHING, and on the unique-violation
+// path re-mint and retry (ruling 3's check-and-retry). A pre-existing
+// row without a short id (rollout backfill) is filled atomically by
+// UPDATE … WHERE short_id IS NULL; a raced fill converges on re-read.
+// Idempotent: re-registering returns the surviving short id, never
+// re-mints.
 //
-// S4 (session anti-entropy): every leg's INSERT is tombstone-gated in
-// the same statement (sessionTombstoneGate). A gated leg affects no row;
-// a zero-row outcome on a tombstoned id answers ErrSessionTombstoned so
-// callers can tell "refused" from "written".
-func (s *Service) execWithMintedPhrase(ctx context.Context, workspaceID, sessionID string, fn func(phrase string) (sql.Result, error)) error {
-	base := s.phraseBaseFor(ctx, workspaceID, sessionID)
-	if base == "" {
-		// The ledger degraded AND the mint failed — surface the mint
-		// failure exactly as before (nothing new to report).
-		fresh, err := shortid.MintPhrase()
-		if err != nil {
-			return err
-		}
-		base = fresh
-	}
-	for attempt := 0; attempt < registerRetries; attempt++ {
-		minted := base
-		if attempt > 0 {
-			minted = shortid.WithCounterSuffix(base, attempt+1)
-		}
-		res, err := fn(minted)
-		if err != nil {
-			if isUniqueViolation(err) {
-				continue
-			}
-			return err
-		}
-		if n, rerr := res.RowsAffected(); rerr == nil && n == 0 && s.sessionTombstoned(ctx, workspaceID, sessionID) {
-			return types.ErrSessionTombstoned
-		}
-		if attempt > 0 {
-			// A suffixed birth won: the base phrase is owned by another
-			// live row (a re-mint after this session's row died), so the
-			// ledger must track the phrase the row actually holds.
-			s.recordPhraseLedger(ctx, workspaceID, sessionID, minted)
-		}
-		return nil
-	}
-	return fmt.Errorf("session upsert did not converge (phrase mint) after %d attempts", registerRetries)
-}
-
-// EnsureSessionRegistered is design 0066's single registration seam
-// (§4.2): the one DB write path that can create a short id. Mint in Go
-// (crypto/rand over the 36-symbol alphabet — never SQL random, never a
-// deterministic derivation), INSERT … ON CONFLICT (workspace_id,
-// session_id) DO NOTHING, and on the unique-violation path re-mint and
-// retry (ruling 3's check-and-retry). A pre-existing row without a
-// short id (rollout backfill) is filled atomically by UPDATE … WHERE
-// short_id IS NULL; a raced fill converges on re-read. Idempotent:
-// re-registering returns the surviving short id, never re-mints.
+// ID1 (S7's birth half): birth.Parent is written in the birth
+// statement, so a subagent row is excluded from the top-level count
+// from its first write. A pre-existing row with no parent link gets the
+// birth's parent (never overwrites a link it already has).
 //
 // #1889 F1: the base is the LEDGER phrase when one is durably bound —
 // a session re-registered after its row died (hard delete,
 // post-grace reap) CONVERGES on its original phrase instead of a
 // fresh mint. The ledger binding survives the row (migration 000047);
 // a fresh mint is claimed into the ledger BEFORE the row is born.
-func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+//
+// S4: the INSERT is tombstone-gated in the same statement; a tombstoned
+// id answers types.ErrSessionTombstoned.
+func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	// #1756: the mint is a 3-word phrase; a collision (the partial
 	// unique index raises 23505) re-mints with the DETERMINISTIC
 	// counter suffix — base-2, then base-3, … — never a re-roll. The
@@ -118,11 +71,11 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 			minted = shortid.WithCounterSuffix(base, attempt+1)
 		}
 		tag, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
-			 SELECT $1::text, $2::text, $3::text, 0, NOW()
+			`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)
+			 SELECT $1::text, $2::text, $3::text, NULLIF($4::text, ''), 0, NOW()
 			 WHERE `+sessionTombstoneGate+`
 			 ON CONFLICT (workspace_id, session_id) DO NOTHING`,
-			workspaceID, sessionID, minted)
+			workspaceID, sessionID, minted, birth.Parent)
 		if err != nil {
 			if isUniqueViolation(err) {
 				// The (workspace_id, short_id) partial unique index
@@ -144,7 +97,17 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 			}
 			return minted, nil
 		}
-		// Row already exists: read back the surviving short id.
+		// Row already exists: link a parent it lacks, then read back the
+		// surviving short id.
+		if birth.Parent != "" {
+			if _, err := s.DB.ExecContext(ctx,
+				`UPDATE session_index SET parent_session_id = $3, updated_at = NOW()
+				 WHERE workspace_id = $1 AND session_id = $2 AND parent_session_id IS NULL
+				   AND `+sessionTombstoneGate,
+				workspaceID, sessionID, birth.Parent); err != nil {
+				return "", err
+			}
+		}
 		var existing sql.NullString
 		err = s.DB.QueryRowContext(ctx,
 			`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`,
@@ -169,39 +132,133 @@ func (s *Service) EnsureSessionRegistered(ctx context.Context, workspaceID, sess
 			s.recordPhraseLedger(ctx, workspaceID, sessionID, existing.String)
 			return existing.String, nil
 		}
-		// Pre-rollout row (short_id NULL): backfill atomically. The
-		// WHERE short_id IS NULL guard makes two racing replicas
-		// converge — exactly one UPDATE lands, the loser re-reads.
-		var filled sql.NullString
-		err = s.DB.QueryRowContext(ctx,
-			`UPDATE session_index SET short_id = $3, updated_at = NOW()
-			 WHERE workspace_id = $1 AND session_id = $2 AND short_id IS NULL
-			 RETURNING short_id`,
-			workspaceID, sessionID, minted).Scan(&filled)
+		// Pre-rollout row (short_id NULL): backfill atomically.
+		filled, err := s.fillShortID(ctx, workspaceID, sessionID, minted)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				continue // raced: re-read via the loop
-			}
-			if isUniqueViolation(err) {
-				continue // mint collision on backfill — re-mint
-			}
 			return "", err
 		}
-		if filled.Valid && filled.String != "" {
+		if filled != "" {
 			if attempt > 0 {
-				s.recordPhraseLedger(ctx, workspaceID, sessionID, filled.String)
+				s.recordPhraseLedger(ctx, workspaceID, sessionID, filled)
 			}
-			return filled.String, nil
+			return filled, nil
 		}
 	}
 	return "", fmt.Errorf("session registration did not converge (workspace %s, session %s) after %d attempts", workspaceID, sessionID, registerRetries)
 }
 
-// sessionTombstoneGate is the S4 writer gate: every row-creating
-// session_index INSERT selects its values WHERE this holds, so a
-// tombstoned session's row is never (re)born — the consult and the write
-// are one statement. $1 is the workspace id, $2 the session id (both
-// text; the INSERT legs cast their select-list parameters to match).
+// fillShortID backfills a NULL short_id on an existing row. The WHERE
+// short_id IS NULL guard makes two racing replicas converge — exactly
+// one UPDATE lands, the loser re-reads. Answers "" (nil error) when the
+// caller should retry: the fill raced, or the mint collided.
+func (s *Service) fillShortID(ctx context.Context, workspaceID, sessionID, minted string) (string, error) {
+	var filled sql.NullString
+	err := s.DB.QueryRowContext(ctx,
+		`UPDATE session_index SET short_id = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND short_id IS NULL
+		 RETURNING short_id`,
+		workspaceID, sessionID, minted).Scan(&filled)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || isUniqueViolation(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if filled.Valid {
+		return filled.String, nil
+	}
+	return "", nil
+}
+
+// EnsureSessionPhrase is the registry's update-only phrase read (ID1):
+// the short id of an EXISTING, untombstoned row, filling a NULL one (the
+// rollout backfill) in place. It never inserts a row: an id with no row
+// answers types.ErrSessionUnknown, a tombstoned id
+// types.ErrSessionTombstoned.
+func (s *Service) EnsureSessionPhrase(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	var base string
+	for attempt := 0; attempt < registerRetries; attempt++ {
+		var existing sql.NullString
+		err := s.DB.QueryRowContext(ctx,
+			`SELECT short_id FROM session_index
+			 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate,
+			workspaceID, sessionID).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", s.observeMiss(ctx, workspaceID, sessionID)
+		}
+		if err != nil {
+			return "", err
+		}
+		if existing.Valid && existing.String != "" {
+			return existing.String, nil
+		}
+		if base == "" {
+			if base = s.phraseBaseFor(ctx, workspaceID, sessionID); base == "" {
+				fresh, err := shortid.MintPhrase()
+				if err != nil {
+					return "", err
+				}
+				base = fresh
+			}
+		}
+		minted := base
+		if attempt > 0 {
+			minted = shortid.WithCounterSuffix(base, attempt+1)
+		}
+		filled, err := s.fillShortID(ctx, workspaceID, sessionID, minted)
+		if err != nil {
+			return "", err
+		}
+		if filled != "" {
+			if attempt > 0 {
+				s.recordPhraseLedger(ctx, workspaceID, sessionID, filled)
+			}
+			return filled, nil
+		}
+	}
+	return "", fmt.Errorf("session phrase fill did not converge (workspace %s, session %s) after %d attempts", workspaceID, sessionID, registerRetries)
+}
+
+// observeMiss classifies an update-only write that touched no row (ID1):
+// a tombstoned id answers types.ErrSessionTombstoned, an existing row
+// (the write was a no-op, e.g. the count rebuild's DISTINCT guard) nil,
+// and anything else types.ErrSessionUnknown — the registry queues it
+// for the adopter, it never mints it.
+func (s *Service) observeMiss(ctx context.Context, workspaceID, sessionID string) error {
+	var tombstoned, exists bool
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE workspace_id = $1 AND session_id = $2),
+		        EXISTS (SELECT 1 FROM session_index WHERE workspace_id = $1 AND session_id = $2)`,
+		workspaceID, sessionID).Scan(&tombstoned, &exists)
+	switch {
+	case err != nil:
+		return err
+	case tombstoned:
+		return types.ErrSessionTombstoned
+	case exists:
+		return nil
+	default:
+		return types.ErrSessionUnknown
+	}
+}
+
+// execObserve runs one update-only, tombstone-gated session_index
+// UPDATE and classifies a zero-row outcome (observeMiss).
+func (s *Service) execObserve(ctx context.Context, workspaceID, sessionID string, res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return s.observeMiss(ctx, workspaceID, sessionID)
+	}
+	return nil
+}
+
+// sessionTombstoneGate is the S4 writer gate: the row-birth INSERT
+// selects its values WHERE this holds, and every update-only observation
+// carries it in its WHERE, so a tombstoned session's row is never
+// (re)born or written — the consult and the write are one statement. $1
+// is the workspace id, $2 the session id (both text).
 const sessionTombstoneGate = `NOT EXISTS (SELECT 1 FROM session_tombstones st WHERE st.workspace_id = $1::text AND st.session_id = $2::text)`
 
 // sessionTombstoned reports whether the session carries a durable

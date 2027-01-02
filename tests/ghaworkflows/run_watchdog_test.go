@@ -35,13 +35,20 @@ func runWatchdogBody(t *testing.T) string {
 // direction (missing grant = inert/red sweep; added write grant =
 // unnecessary surface) reddens this pin.
 func TestRunWatchdogPermissionsPinned(t *testing.T) {
+	// The grants live on the sweep job (the workflow's top-level block is
+	// read-only — self_hosted_runners_test.go pins that for every workflow).
 	body := runWatchdogBody(t)
-	start := strings.Index(body, "permissions:")
-	end := strings.Index(body, "jobs:")
-	if start < 0 || end < 0 || end < start {
-		t.Fatal("could not locate the permissions block in run-watchdog.yml")
+	jobs := strings.Index(body, "\njobs:")
+	start := strings.Index(body[jobs+1:], "    permissions:")
+	if jobs < 0 || start < 0 {
+		t.Fatal("could not locate the sweep job's permissions block in run-watchdog.yml")
 	}
-	block := body[start:end]
+	start += jobs + 1
+	end := strings.Index(body[start:], "    steps:")
+	if end < 0 {
+		t.Fatal("could not locate the end of the sweep job's permissions block in run-watchdog.yml")
+	}
+	block := body[start : start+end]
 	for _, grant := range []string{
 		"contents: read",
 		"pull-requests: write",
