@@ -99,6 +99,7 @@ var toolmapPlatformTools = map[string]bool{
 	"create_session": true, "send_message": true, "subscribe_session": true, "unsubscribe_session": true,
 	"session_list": true, "session_read": true, "session_metadata": true, "abort_session": true,
 	"session_archive": true, "session_archive_bulk": true, "delete_session": true, "session_delete_bulk": true,
+	"session_get_orchestrator": true, "session_set_orchestrator": true,
 	"rename_session": true, "compact": true, "call_with_model": true, "list_models": true, "get_datetime": true,
 	"trigger_create": true, "trigger_update": true, "trigger_delete": true, "trigger_list": true, "trigger_fires": true,
 	"workflow_create": true, "workflow_update": true, "workflow_delete": true, "workflow_list": true,
@@ -119,7 +120,7 @@ func TestOrchestratorRole_ToolNamesMatchToolmap(t *testing.T) {
 		"board_health", "board_update_story", "board_rearm_story", "board_depose_story",
 		"board_record_verdict", "board_move_stage", "board_set_config", "board_add_dependency",
 		"trigger_create", "board_wait", "list_subscriptions", "abort_session", "session_metadata",
-		"refresh_workspace", "compact",
+		"refresh_workspace", "compact", "session_get_orchestrator", "session_set_orchestrator",
 	} {
 		require.True(t, toolmapPlatformTools[tool], "test list drift: %s is not in the tool map", tool)
 		assert.Contains(t, p, "`"+tool, "charter instructs %s", tool)
