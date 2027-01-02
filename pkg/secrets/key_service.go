@@ -549,3 +549,10 @@ func zeroBytes(b []byte) {
 	}
 	runtime.KeepAlive(b)
 }
+
+// Ensure KeyService satisfies the auth integration interface at compile time.
+var _ interface {
+	InitializeUserKeysServerKEK(ctx context.Context, userID, dekSource string) error
+	UnlockDEK(ctx context.Context, userID string, password []byte, sessionID string, ttl time.Duration) error
+	HasKeys(ctx context.Context, userID string) (bool, error)
+} = (*KeyService)(nil)

@@ -63,12 +63,12 @@ func TestParseHistoryWire_ProviderKeyRoundTrip(t *testing.T) {
 }
 
 // TestCapabilities_NoDiffer_NoCapDiff verifies that CapDiff is NOT
-// advertised when the filediff producer is not wired (#745).
+// advertised: the adapter has no diff producer (#745).
 func TestCapabilities_NoDiffer_NoCapDiff(t *testing.T) {
 	a := &Adapter{}
 	caps := a.Capabilities()
 	for _, c := range caps {
-		assert.NotEqual(t, session.CapDiff, c, "CapDiff must not be advertised when differ is nil")
+		assert.NotEqual(t, session.CapDiff, c, "CapDiff must not be advertised")
 	}
 }
 

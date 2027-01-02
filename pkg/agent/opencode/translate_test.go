@@ -98,8 +98,8 @@ func TestTranslateMessage_StepStartFinish_Dropped(t *testing.T) {
 
 func TestTranslateMessage_PatchPart_CollectsChangedFiles(t *testing.T) {
 	// opencode's `patch` part carries only file paths — no diff hunks.
-	// The adapter must collect the paths so the caller (Adapter) can
-	// run filediff.Producer to produce FileChange parts.
+	// The translator must still collect the paths (returned as
+	// changedFiles) while dropping the part from the contract.
 	m := ocMessage{
 		Info: ocInfo{Role: "assistant", ID: "msg_1"},
 		Parts: []ocPart{
@@ -303,8 +303,7 @@ func TestTranslateTool_NoState(t *testing.T) {
 func TestParseHistoryWire_RealShape(t *testing.T) {
 	// Captured-shape fixture matching the proxy_filter_test.go
 	// opencodeHistoryBody. The adapter must produce the same shape
-	// the proxy currently passes through, minus the patch parts (which
-	// become FileChange via filediff in the adapter).
+	// the proxy currently passes through, minus the patch parts.
 	body := []byte(`[
 		{
 			"info": {"role":"user","id":"msg_0"},

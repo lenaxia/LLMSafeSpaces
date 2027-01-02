@@ -11,8 +11,9 @@ import (
 	"strings"
 )
 
-// DeletedSymbolsReport lists resurrected references to symbols deleted
-// by the US-70.5 secret-delivery demolition (issue #1209).
+// DeletedSymbolsReport lists resurrected references to deleted symbols:
+// the US-70.5 secret-delivery demolition (issue #1209) and later
+// dead-code sweeps.
 type DeletedSymbolsReport struct {
 	Violations []string
 }
@@ -50,6 +51,19 @@ var deletedSymbols = []string{
 	"loadReloadSecretsCache",
 	"reloadSecretsHandler",
 	"pushInitialSpawnEnv",
+	// Dead-code sweep (weekly code dive 2026-12-31): the pending-org
+	// cleanup cron, the V1 PostgresSecretProvider path, the US-50.2
+	// AdminKeyDeriver shim, and the never-wired opencode filediff
+	// producer.
+	"PendingOrgCleaner",
+	"PendingOrgCleanup",
+	"ListPendingOrgsOlderThan",
+	"HardDeleteOrg",
+	"PostgresSecretProvider",
+	"ContextWithMatchedSigningKey",
+	"AdminKeyDeriver",
+	"WithFileDiffProducer",
+	"opencode/filediff",
 }
 
 // deletedSymbolsExemptDirs are historical-record trees: worklog and

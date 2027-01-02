@@ -22,7 +22,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/filediff"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -71,8 +70,7 @@ type Adapter struct {
 	httpCli *http.Client
 	logger  *zap.Logger
 	port    int
-	differ  *filediff.Producer // nil on the API side; set by agentd-side construction
-	runtime *OpenCodeAgent     // delegates Type/ValidateCredentials/FormatProviderConfig
+	runtime *OpenCodeAgent // delegates Type/ValidateCredentials/FormatProviderConfig
 	// verifyOnce lazily builds the dedicated delivery-verify HTTP
 	// client (#1119 follow-up 2): fresh connections per request and
 	// hard per-request bounds, immune to shared-pool wedges.
@@ -139,17 +137,6 @@ func With429NoticeSink(sink agent.NoticeSink) AdapterOption {
 	return func(a *Adapter) {
 		a.notice429 = sink
 	}
-}
-
-// WithFileDiffProducer wires a filediff.Producer so FileChange parts
-// are produced from `git diff` on the workspace PVC. Required for
-// GetHistory and Stream to emit FileChange parts; without it, patch
-// parts are silently dropped (their file paths are still collected
-// but no Patch text is produced). Used by the agentd-side
-// construction; the API-side Adapter has no filesystem access to the
-// PVC and skips this.
-func WithFileDiffProducer(p *filediff.Producer) AdapterOption {
-	return func(a *Adapter) { a.differ = p }
 }
 
 // WithAdapterPort overrides the agent port the Adapter connects to.
@@ -478,12 +465,9 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 		if rerr != nil {
 			return nil, fmt.Errorf("POST /session/%s/message: read: %w", sessionID, rerr)
 		}
-		msg, files, perr := ParseMessageWire(raw)
+		msg, _, perr := ParseMessageWire(raw)
 		if perr != nil {
 			return nil, fmt.Errorf("POST /session/%s/message: decode: %w", sessionID, perr)
-		}
-		if len(files) > 0 && a.differ != nil {
-			msg.Parts = append(msg.Parts, a.fileChangeParts(ctx, files)...)
 		}
 		return &msg, nil
 	}
@@ -764,7 +748,7 @@ func (a *Adapter) historyFromV1Store(ctx context.Context, c *Client, workspaceID
 	// Stream-decode the history body instead of buffering it. This
 	// avoids the silent-truncation failure mode when the upstream body
 	// exceeds the readBody cap (issue #737: sessions >16 MiB).
-	msgs, changedFilesPerMsg, downgraded, err := ParseHistoryStream(resp.Body, workspaceID)
+	msgs, _, downgraded, err := ParseHistoryStream(resp.Body, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -775,19 +759,6 @@ func (a *Adapter) historyFromV1Store(ctx context.Context, c *Client, workspaceID
 			zap.String("workspaceID", workspaceID),
 			zap.String("sessionID", sessionID),
 		)
-	}
-	// Produce FileChange parts for any message whose patch part
-	// collected file paths. Skipped when no differ is wired.
-	if a.differ != nil {
-		for i := range msgs {
-			if i >= len(changedFilesPerMsg) {
-				break
-			}
-			files := changedFilesPerMsg[i]
-			if len(files) > 0 {
-				msgs[i].Parts = append(msgs[i].Parts, a.fileChangeParts(ctx, files)...)
-			}
-		}
 	}
 	repairOrphanedRunningTools(ctx, c, sessionID, msgs)
 	repairTextOnlyHistoryImages(ctx, c, sessionID, msgs)
@@ -957,40 +928,6 @@ func (a *Adapter) historyFromV2Store(ctx context.Context, c *Client, workspaceID
 	repairOrphanedRunningTools(ctx, c, sessionID, msgs)
 	repairTextOnlyHistoryImages(ctx, c, sessionID, msgs)
 	return msgs, nil
-}
-
-// fileChangeParts produces FileChange Part entries for the supplied
-// paths via the wired filediff.Producer. Errors are logged and the
-// parts are silently skipped — a git-diff failure must not fail the
-// history call (the rest of the transcript is still valuable).
-func (a *Adapter) fileChangeParts(ctx context.Context, files []string) []session.Part {
-	if a.differ == nil || len(files) == 0 {
-		return nil
-	}
-	diffs, err := a.differ.DiffFiles(ctx, files)
-	if err != nil {
-		a.logger.Warn("adapter: filediff failed; FileChange parts skipped",
-			zap.Error(err), zap.Strings("files", files))
-		return nil
-	}
-	parts := make([]session.Part, 0, len(diffs))
-	for _, d := range diffs {
-		status := session.ChangeModified
-		if strings.HasPrefix(d.Patch, "diff --git a/"+d.Path) && strings.Contains(d.Patch, "--- /dev/null") {
-			status = session.ChangeAdded
-		} else if strings.Contains(d.Patch, "+++ /dev/null") {
-			status = session.ChangeDeleted
-		}
-		parts = append(parts, session.Part{
-			Type: session.PartFileChange,
-			FileChange: &session.FileDiff{
-				Path:   d.Path,
-				Status: status,
-				Patch:  d.Patch,
-			},
-		})
-	}
-	return parts
 }
 
 // Stream subscribes to the workspace's /event SSE endpoint, translates
@@ -1591,15 +1528,12 @@ func (a *Adapter) ContextUsageFromEvent(eventType string, rawData string) (strin
 
 func (a *Adapter) Capabilities() []session.Capability {
 	// opencode as bundled in 1.18.10 supports: queue (V2), reasoning
-	// emission, and diff (via filediff when wired). Steer is supported
+	// emission. Steer is supported
 	// by the V2 API but not yet exposed by the platform; rewind/fork/
 	// stash are not implemented upstream.
 	caps := []session.Capability{
 		session.CapQueue,
 		session.CapReasoning,
-	}
-	if a.differ != nil {
-		caps = append(caps, session.CapDiff)
 	}
 	return caps
 }

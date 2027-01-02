@@ -19,7 +19,7 @@ import (
 // are bound to the same workspace.
 
 // mustStaticProvider wraps a raw 32-byte key as a RootKeyProvider for tests.
-// US-50.2: replaces the old AdminKeyDeriver callback with a per-purpose provider.
+// US-50.2: replaces the old admin key-deriver callback with a per-purpose provider.
 func mustStaticProvider(t *testing.T, key []byte) RootKeyProvider {
 	t.Helper()
 	p, err := NewStaticKeyProvider(key)

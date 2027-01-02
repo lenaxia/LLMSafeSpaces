@@ -141,9 +141,8 @@ func TestAcpDiffContentToFileChange(t *testing.T) {
 	if !ok || got.Type != session.PartTool || got.Tool == nil {
 		t.Fatalf("diff-carrying tool_call_update must map to a Tool part, got %+v ok=%v", got, ok)
 	}
-	// The diff rides the tool part (the contract's FileChange part is
-	// produced by the filediff producer from changed paths — the
-	// vocabulary exposes it for consumers that want it directly).
+	// The diff rides the tool part (the vocabulary exposes it for
+	// consumers that want it directly).
 	fd := u.ToolCall.FileChange()
 	if fd == nil || fd.Path != "note.txt" {
 		t.Fatalf("FileChange() = %+v, want path note.txt", fd)

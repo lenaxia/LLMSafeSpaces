@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +22,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/filediff"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -42,9 +39,6 @@ import (
 //
 // What's NOT covered (deliberate, US-65.4 scope):
 //   - Stream (SSE event translation — belongs with proxy rewrite)
-//   - FileChange production (needs a real git repo + filediff; covered
-//     in filediff_test.go and the Send test below exercises the
-//     hookable path with a stub differ)
 
 // --- Test fixtures ---
 
@@ -293,7 +287,7 @@ func TestAdapter_Send_ReturnsTranslatedMessage(t *testing.T) {
 	require.NotNil(t, msg)
 	assert.Equal(t, session.MessageAssistant, msg.Type)
 	assert.Equal(t, "msg_1", msg.ID)
-	require.Len(t, msg.Parts, 1, "patch part must NOT survive into contract (no differ wired)")
+	require.Len(t, msg.Parts, 1, "patch part must NOT survive into contract (no diff producer)")
 	assert.Equal(t, session.PartText, msg.Parts[0].Type)
 	assert.Equal(t, "Hello!", msg.Parts[0].Text)
 }
@@ -316,7 +310,7 @@ func TestAdapter_GetHistory_ReturnsContractShape(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 2)
 	assert.Equal(t, session.MessageUser, msgs[0].Type)
-	require.Len(t, msgs[0].Parts, 1, "patch part stripped — no differ wired")
+	require.Len(t, msgs[0].Parts, 1, "patch part stripped — no diff producer")
 	assert.Equal(t, session.MessageAssistant, msgs[1].Type)
 }
 
@@ -535,18 +529,7 @@ func TestAdapter_Capabilities_ReportsQueueReasoningDiff(t *testing.T) {
 	caps := a.Capabilities()
 	assert.Contains(t, caps, session.CapQueue)
 	assert.Contains(t, caps, session.CapReasoning)
-	assert.NotContains(t, caps, session.CapDiff, "CapDiff must not be advertised when differ is nil (#745)")
-}
-
-func TestAdapter_Capabilities_WithDiffer_ReportsCapDiff(t *testing.T) {
-	a := NewAdapter(
-		func(_ context.Context, _ string) (string, error) { return "", nil },
-		&staticPodIPResolver{ip: ""},
-		zap.NewNop(),
-		WithFileDiffProducer(&filediff.Producer{}),
-	)
-	caps := a.Capabilities()
-	assert.Contains(t, caps, session.CapDiff, "CapDiff must be advertised when differ is wired")
+	assert.NotContains(t, caps, session.CapDiff, "CapDiff is never advertised (no diff producer, #745)")
 }
 
 // --- Stream (not implemented in US-65.3) ---
@@ -893,74 +876,6 @@ func TestAdapter_ValidateCredentials_AllStates(t *testing.T) {
 			assert.Equal(t, c.wantState, res.State)
 			assert.Equal(t, agent.AgentTypeOpenCode, res.Agent)
 		})
-	}
-}
-
-// --- FileChange production via WithFileDiffProducer (PR #714 review follow-up) ---
-
-func TestAdapter_Send_WithFileDiffProducer_ProducesFileChangeParts(t *testing.T) {
-	// The reviewer flagged that the FileChange production path through
-	// the Adapter was untested. This test wires a real filediff.Producer
-	// against a temp git repo, sends a message with a patch part, and
-	// verifies the response carries PartFileChange parts with the
-	// correct ChangeStatus detection.
-	dir := t.TempDir()
-	runGitAdapterHelper(t, dir, "init", "-b", "main")
-	runGitAdapterHelper(t, dir, "config", "user.email", "test@example.com")
-	runGitAdapterHelper(t, dir, "config", "user.name", "Test")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "foo.go"), []byte("package foo\n"), 0o644))
-	runGitAdapterHelper(t, dir, "add", "foo.go")
-	runGitAdapterHelper(t, dir, "commit", "-m", "baseline")
-	// Modify the file so diff has something to report.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "foo.go"), []byte("package foo // modified\n"), 0o644))
-
-	producer, err := filediff.NewProducer(dir)
-	require.NoError(t, err)
-
-	srv := newFakeOpencode(t)
-	srv.register("POST", "/session/ses_1/message", `{
-		"info":{"role":"assistant","id":"msg_1","sessionID":"ses_1"},
-		"parts":[
-			{"type":"text","id":"p1","text":"made changes"},
-			{"type":"patch","files":["foo.go"]}
-		]
-	}`, 0)
-
-	a := newTestAdapter(t, srv.Server)
-	// Override with the wired producer.
-	a.differ = producer
-
-	msg, err := a.Send(context.Background(), "u-1", "ws-1", "ses_1", "edit foo.go", session.SendOpts{})
-	require.NoError(t, err)
-	require.NotNil(t, msg)
-
-	// Find the FileChange part.
-	var fc *session.FileDiff
-	for i := range msg.Parts {
-		if msg.Parts[i].Type == session.PartFileChange {
-			fc = msg.Parts[i].FileChange
-			break
-		}
-	}
-	require.NotNil(t, fc, "Send with differ wired must produce a FileChange part")
-	assert.Equal(t, "foo.go", fc.Path)
-	assert.Equal(t, session.ChangeModified, fc.Status,
-		"modified existing file → ChangeStatus must be ChangeModified")
-	assert.Contains(t, fc.Patch, "package foo")
-	assert.Contains(t, fc.Patch, "-package foo")
-	assert.Contains(t, fc.Patch, "+package foo // modified")
-}
-
-// runGitAdapterHelper is a local git-invocation helper for the
-// FileChange integration test. Lives here (not in filediff/) because
-// it's only needed for adapter_test.go's cross-package integration.
-func runGitAdapterHelper(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 	}
 }
 

@@ -18,8 +18,7 @@ import (
 const DefaultJWTSessionJanitorInterval = 60 * time.Second
 
 // JWTSessionJanitor periodically prunes expired rows from jwt_sessions
-// so the table stays bounded as login traffic accrues. Mirrors the
-// pattern in handlers.PendingOrgCleaner.
+// so the table stays bounded as login traffic accrues.
 //
 // Failure handling: a single tick failure is logged and the next tick
 // retries. We do NOT bail on persistent errors — recovering PG that
@@ -42,7 +41,7 @@ func NewJWTSessionJanitor(store JWTSessionStore, interval time.Duration, logger 
 }
 
 // Run blocks until ctx is canceled. Safe to call exactly once per
-// janitor; mirror PendingOrgCleaner.Run.
+// janitor.
 func (j *JWTSessionJanitor) Run(ctx context.Context) {
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()

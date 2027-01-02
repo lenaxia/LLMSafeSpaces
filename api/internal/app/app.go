@@ -89,11 +89,10 @@ type App struct {
 	sessionAlertsSvc      *sessionalerts.Service
 	instanceSettings      *settings.InstanceService
 	userSettings          *settings.UserService
-	asyncAudit            *secrets.AsyncAuditLogger // nil if pgxpool path not used
-	secretsPool           *pgxpool.Pool             // pgx pool for secrets store; closed on shutdown
-	dekCacheClient        *redis.Client             // redis client for DEK cache; closed on shutdown
-	healthChecker         *health.Checker           // periodic dependency probe; nil only in degraded test setups
-	pendingOrgCleaner     *handlers.PendingOrgCleaner
+	asyncAudit            *secrets.AsyncAuditLogger  // nil if pgxpool path not used
+	secretsPool           *pgxpool.Pool              // pgx pool for secrets store; closed on shutdown
+	dekCacheClient        *redis.Client              // redis client for DEK cache; closed on shutdown
+	healthChecker         *health.Checker            // periodic dependency probe; nil only in degraded test setups
 	jwtSessionJanitor     *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
 	secretsReconcile      *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
 	agentPusher           *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
@@ -547,7 +546,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var orgsHandler *handlers.OrgsHandler
 	var orgCredsHandler *handlers.OrgCredentialsHandler
 	var pgOrgStore *database.PgOrgStore
-	var pendingOrgCleaner *handlers.PendingOrgCleaner
 	var invitationsHandler *handlers.InvitationsHandler
 	var emailService *emailsvc.Service
 	var emailHandler *handlers.EmailHandler
@@ -1686,15 +1684,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		noop := &billing.NoopCheckoutProvider{}
 		orgsHandler.SetBilling(handlers.NewOrgBilling(noop),
 			cfg.Billing.CheckoutSuccessURL, cfg.Billing.CheckoutCancelURL, cfg.Billing.PortalReturnURL)
-	}
-
-	// Pending org cleanup cron: reaps pending_activation orgs whose Stripe
-	// checkout was never completed after 7 days. Only runs with a real Stripe
-	// provider (needs checkout-session lookup); in dev mode without Stripe the
-	// cleanup is a no-op (pending orgs accumulate but are harmless).
-	if checkoutProvider != nil && pgOrgStore != nil {
-		pendingOrgCleaner = handlers.NewPendingOrgCleaner(
-			pgOrgStore, checkoutProvider, log, time.Hour, 7*24*time.Hour)
 	}
 
 	// Epic 49: email + password-reset wiring. Extracted into a helper to
@@ -2871,7 +2860,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		userSettings:          userSettings,
 		asyncAudit:            asyncAudit,
 		secretsPool:           secretsPool,
-		pendingOrgCleaner:     pendingOrgCleaner,
 		jwtSessionJanitor:     jwtSessionJanitor,
 		secretsReconcile:      secretsReconcileSvc,
 		agentPusher:           agentPusherSvc,
@@ -3034,12 +3022,6 @@ func (a *App) Run() error {
 		})
 		a.healthChecker.Start(a.ctx)
 	}
-
-	// Disabled: self-service org creation removed. Re-enable when billing portal ships.
-	// if a.pendingOrgCleaner != nil {
-	// 	go a.pendingOrgCleaner.Run(a.ctx)
-	// 	a.logger.Info("pending org cleanup cron started", "interval", "1h", "maxAge", "7d")
-	// }
 
 	// Epic 56: prune expired jwt_sessions rows on a 60s cron. Started
 	// here (after dependencies are healthy) so a transient PG outage at
