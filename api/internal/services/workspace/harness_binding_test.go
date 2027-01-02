@@ -57,7 +57,8 @@ func (s stubSettingsStore) GetAllInstanceSettings(_ context.Context) (map[string
 
 // newHarnessFixture builds the standard mocked service with instance
 // settings wired. piEnabled pins the harness.enabled helm override to
-// [opencode pi]; otherwise the schema default ([opencode]) serves.
+// [opencode pi]; otherwise to [opencode] (an operator who withdrew pi —
+// the schema default is [opencode pi] since tsk-crimson-tanker-endures).
 func newHarnessFixture(t *testing.T, piEnabled bool) *ensureFixture {
 	t.Helper()
 
@@ -89,6 +90,10 @@ func newHarnessFixture(t *testing.T, piEnabled bool) *ensureFixture {
 	if piEnabled {
 		isvc.SetHelmOverrides(map[string]any{
 			settings.KeyHarnessEnabled.Name(): []string{"opencode", "pi"},
+		})
+	} else {
+		isvc.SetHelmOverrides(map[string]any{
+			settings.KeyHarnessEnabled.Name(): []string{"opencode"},
 		})
 	}
 	svc.SetInstanceSettings(isvc)
@@ -138,9 +143,14 @@ func harnessAPIError(t *testing.T, err error) *apierrors.APIError {
 // --- EnabledHarnesses ---------------------------------------------------
 
 func TestEnabledHarnesses(t *testing.T) {
-	t.Run("default is opencode only", func(t *testing.T) {
+	t.Run("withdrawn pi is opencode only", func(t *testing.T) {
 		f := newHarnessFixture(t, false)
 		assert.Equal(t, []string{"opencode"}, f.svc.EnabledHarnesses(context.Background()))
+	})
+	t.Run("unset default offers opencode and pi (tsk-crimson-tanker-endures)", func(t *testing.T) {
+		f := newHarnessFixture(t, false)
+		f.svc.SetInstanceSettings(settings.NewInstanceService(stubSettingsStore{}, nil))
+		assert.Equal(t, []string{"opencode", "pi"}, f.svc.EnabledHarnesses(context.Background()))
 	})
 	t.Run("pi joins when the instance enables it", func(t *testing.T) {
 		f := newHarnessFixture(t, true)
@@ -528,9 +538,9 @@ type captureIndex struct {
 	harness string
 }
 
-func (c *captureIndex) Register(_ context.Context, _, _, harness string) string {
-	c.harness = harness
-	return ""
+func (c *captureIndex) Create(_ context.Context, _, _ string, birth types.SessionBirth) (string, error) {
+	c.harness = birth.Harness
+	return "", nil
 }
 
 // A pi-bound workspace's session-create goes through the platform

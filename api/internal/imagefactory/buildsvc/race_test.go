@@ -30,41 +30,64 @@ import (
 // usually see a terminal row and short-circuit, which proves nothing.
 type rendezvous struct {
 	buildsvc.ReconcileStore
+	// only scopes the wrapper to one build. The real claim query
+	// (ClaimDueBuilds) claims ANY due row of the provider, so against a
+	// shared Postgres a stale row left by another test (e.g. an
+	// s-pgclaim-* row whose lease lapsed) would be reconciled in the same
+	// tick and scored as a second win, a second Status call and a second
+	// review flag. ClaimDueBuilds therefore drops every other build from
+	// the claimed batch (the real query still runs and still contends),
+	// and guarded calls for any other build pass through uncounted.
+	only     string
 	arrive   chan struct{}
 	gate     chan struct{}
 	once     sync.Once
-	noWait   bool // counter only: no rendezvous
+	noWait   bool // counter only: no rendezvous, every guarded call counted
 	mu       sync.Mutex
 	arrivals int
 	wins     int // guarded transitions that committed (returned nil)
 	losses   int // guarded transitions that lost (ErrBuildNotOpen)
+	others   int // guarded transitions that failed any other way
 }
 
-func newRendezvous(st buildsvc.ReconcileStore) *rendezvous {
-	return &rendezvous{ReconcileStore: st, arrive: make(chan struct{}, 2), gate: make(chan struct{})}
+func newRendezvous(st buildsvc.ReconcileStore, buildID string) *rendezvous {
+	return &rendezvous{ReconcileStore: st, only: buildID, arrive: make(chan struct{}, 2), gate: make(chan struct{})}
 }
 
-// newCounter wraps st to count guarded-transition wins and losses only.
-func newCounter(st buildsvc.ReconcileStore) *rendezvous {
-	return &rendezvous{ReconcileStore: st, noWait: true}
+// newCounter wraps st to count guarded-transition wins and losses only,
+// with no rendezvous. It counts EVERY guarded call, not just the first
+// two arrivals: with many unforced observers the order in which calls
+// reach the wrapper is not the order in which their transactions reach
+// the row lock, so the one committed transition is often not among the
+// first two arrivals (capping the count there scored 0 wins ~2% of runs
+// under -race at low GOMAXPROCS). Because every call is counted, a
+// success observation's follow-up write after a won
+// MarkBuildVerifyPending would be counted too; use it only with
+// failure observations, where each observer makes one guarded call.
+func newCounter(st buildsvc.ReconcileStore, buildID string) *rendezvous {
+	return &rendezvous{ReconcileStore: st, only: buildID, noWait: true}
 }
 
 // wait blocks until both observers have arrived (or 5s pass, which fails
 // the "both observed" assertion rather than hanging). Only the first two
 // arrivals — the two observers' contended guarded writes — take part and
 // are counted; a later write by a winner (the verify gate's own
-// transition after MarkBuildVerifyPending) passes through. It reports
-// whether this call is one of the contended two.
-func (r *rendezvous) wait() bool {
+// transition after MarkBuildVerifyPending) passes through, as does any
+// call for a build other than r.only. It reports whether this call is
+// counted.
+func (r *rendezvous) wait(id string) bool {
+	if id != r.only {
+		return false
+	}
+	if r.noWait {
+		return true
+	}
 	r.mu.Lock()
 	r.arrivals++
 	n := r.arrivals
 	r.mu.Unlock()
 	if n > 2 {
 		return false
-	}
-	if r.noWait {
-		return true
 	}
 	r.arrive <- struct{}{}
 	r.once.Do(func() {
@@ -85,6 +108,21 @@ func (r *rendezvous) wait() bool {
 	return true
 }
 
+// ClaimDueBuilds runs the real claim and keeps only the build under
+// test, so the reconciler never observes another test's row. A dropped
+// row keeps the lease the real query gave it and is simply polled again
+// later by whoever owns it.
+func (r *rendezvous) ClaimDueBuilds(ctx context.Context, providerName string, now time.Time, lease time.Duration, limit int) ([]imagefactory.Build, error) {
+	rows, err := r.ReconcileStore.ClaimDueBuilds(ctx, providerName, now, lease, limit)
+	kept := rows[:0]
+	for _, b := range rows {
+		if b.ID == r.only {
+			kept = append(kept, b)
+		}
+	}
+	return kept, err
+}
+
 func (r *rendezvous) record(err error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -93,6 +131,8 @@ func (r *rendezvous) record(err error) error {
 		r.wins++
 	case errors.Is(err, imagefactory.ErrBuildNotOpen):
 		r.losses++
+	default:
+		r.others++
 	}
 	return err
 }
@@ -102,7 +142,7 @@ func (r *rendezvous) record(err error) error {
 // goes on to TransitionBuildSucceeded, which therefore passes through
 // uncounted: counting both would score one observation twice.
 func (r *rendezvous) MarkBuildVerifyPending(ctx context.Context, id string, at, next time.Time) error {
-	contended := r.wait()
+	contended := r.wait(id)
 	err := r.ReconcileStore.MarkBuildVerifyPending(ctx, id, at, next)
 	if contended {
 		return r.record(err)
@@ -111,7 +151,7 @@ func (r *rendezvous) MarkBuildVerifyPending(ctx context.Context, id string, at, 
 }
 
 func (r *rendezvous) TransitionBuildFailed(ctx context.Context, a, b string, kf imagefactory.KnownFailure) error {
-	contended := r.wait()
+	contended := r.wait(a)
 	err := r.ReconcileStore.TransitionBuildFailed(ctx, a, b, kf)
 	if contended {
 		return r.record(err)
@@ -120,7 +160,7 @@ func (r *rendezvous) TransitionBuildFailed(ctx context.Context, a, b string, kf 
 }
 
 func (r *rendezvous) TransitionBuildFailedClass(ctx context.Context, a, b, c, d, e string) error {
-	contended := r.wait()
+	contended := r.wait(a)
 	err := r.ReconcileStore.TransitionBuildFailedClass(ctx, a, b, c, d, e)
 	if contended {
 		return r.record(err)
@@ -132,6 +172,12 @@ func (r *rendezvous) counts() (wins, losses int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.wins, r.losses
+}
+
+func (r *rendezvous) otherErrors() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.others
 }
 
 // raceObservers runs the push callback and one reconciler tick
@@ -178,7 +224,7 @@ func raceOnce(t *testing.T, hash string, script func(h *harness, b imagefactory.
 	if callback != nil {
 		req = callback(b)
 	}
-	raceObservers(t, h, newRendezvous(h.store), b, req)
+	raceObservers(t, h, newRendezvous(h.store, b.ID), b, req)
 	return h, b
 }
 

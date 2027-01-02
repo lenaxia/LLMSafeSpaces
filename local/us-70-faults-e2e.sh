@@ -266,6 +266,15 @@ log "F6 — faulted bootstrap → heal → model REGISTRY converges (#1300 path)
 # small arm (probe 1 + faulted-boot retries 3 + slack 2) makes F6
 # deterministic instead of budget-lottery. Same mechanism as the arm
 # step: env change → API rollout → fresh process with a full budget.
+# The live catalog F6's stub binds against (#1575: the enricher delivers
+# the model only when {baseURL}/models vouches for it — the pre-#1575
+# unreachable 127.0.0.1:9 stub left the registry permanently empty, the
+# same dead-row class the 2026-12-25 nightly triage fixed in AC-1b).
+# Deployed BEFORE the seam re-arm so its rollout never eats the arm's
+# timing budget.
+deploy_mock_llm
+ok "F6: mock-llm live catalog deployed (vouches f6-model-1)"
+
 F6_ARM="6:POST:/internal/v1/pod-bootstrap"
 kc set env deployment/llmsafespaces-api LLMSAFESPACES_FAULT_INJECTION="${F6_ARM}" >/dev/null
 kc rollout status deployment/llmsafespaces-api --timeout=300s >/dev/null \
@@ -281,7 +290,7 @@ if probe_seam 6; then
     FAULT_SEEN6=1
 fi
 
-CRED6=$(create_stub_credential "f6-stub" "f6-model-1")
+CRED6=$(create_stub_credential "f6-stub" "f6-model-1" "http://mock-llm.${NS}.svc/v1")
 ok "F6: stub credential created (${CRED6})"
 
 WS6=$(ws_id 6)

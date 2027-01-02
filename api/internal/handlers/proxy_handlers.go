@@ -20,6 +20,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
+	abi "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -747,10 +748,11 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		}
 	}
 	var err error
+	var ir *abi.InterruptResult
 	abortLog := "AbortSession: adapter abort failed"
 	if h.agentdTerminus.Load() {
 		abortLog = "AbortSession: Act abort failed"
-		err = h.actAbort(c.Request.Context(), wid, sid, pre)
+		ir, err = h.actAbort(c.Request.Context(), wid, sid, pre)
 	} else {
 		// The legacy adapter path cannot check a precondition; it keeps
 		// the unconditional stop (flag-off rollback posture only).
@@ -769,6 +771,21 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		return
 	}
 	h.recordActivityIfTracked(wid)
+	if ir.GetLatched() {
+		// The stop is accepted but nothing was aborted yet: the turn being
+		// admitted is aborted as it goes live. The client says so instead
+		// of reading this as "stopped" (tsk-basic-abbey-rambles).
+		c.JSON(http.StatusAccepted, gin.H{"latched": true})
+		return
+	}
+	if ir.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED {
+		// tsk-ember-pelican-supports: the agent process did not complete
+		// the abort in time (or the stop was forced) and was killed. The
+		// turn is stopped; the response says how.
+		_, detail := stopOutcomeReport(ir, pre.Force)
+		c.JSON(http.StatusOK, gin.H{"outcome": stopOutcomeKilled, "detail": detail})
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 
@@ -783,10 +800,21 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 	// Workspace resolution (404/503/ceiling) — cluster-consistent since
 	// the #828 final batch; the pre-final skip was a batch-2 omission
 	// surfaced when its coincidental guard-503 pin disappeared.
+	decision, ok := RemovalDecision(c)
+	if !ok {
+		return
+	}
 	if _, ok := h.resolveWorkspaceForAdapter(c, workspaceID); !ok {
 		return
 	}
 	defer h.releaseConnection(workspaceID)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator is never
+	// deleted without a decision (successor= moves the role first,
+	// replace=fresh provisions a new one first; otherwise a typed 409).
+	if !h.GuardOrchestratorRemoval(c, workspaceID, sid, decision) {
+		return
+	}
 
 	// Delegate the write (Act in the authority regime, #1372 S1; the
 	// adapter flag-off), then run the post-delete side effects
@@ -816,6 +844,14 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 // session-index row, plus the tombstone and the SSE deleted event on
 // both streams. Callers own workspace resolution/authorization and
 // error mapping.
+//
+// A ghost row (the index still holds it, the harness answers the
+// definitive not-found) is already gone agent-side: the delete goes on
+// to the tombstone and the row removal and succeeds. Without an index
+// row the not-found verdict is returned as is (a mistyped or foreign id
+// keeps its absence answer and is never tombstoned). An indeterminate
+// agent answer (timeout, 5xx, harness down) always fails the delete and
+// tombstones nothing.
 func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	var err error
 	if h.agentdTerminus.Load() {
@@ -824,20 +860,45 @@ func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessi
 		err = h.adapter.DeleteSession(ctx, "", workspaceID, sessionID)
 	}
 	if err != nil {
-		return err
+		if !sessionDeleteAbsent(err) || !h.sessionIndexed(ctx, workspaceID, sessionID) {
+			return err
+		}
+		h.logger.Info("HardDeleteSession: the harness no longer has the session; tombstoning the ghost row",
+			"workspaceID", workspaceID, "sessionID", sessionID, "agentError", err.Error())
 	}
-	h.ApplySessionDeleteEffects(ctx, workspaceID, sessionID)
-	return nil
+	// S4: done only after the durable tombstone committed — a DB fault
+	// in the effects tail is the caller's error, never a silent done.
+	return h.ApplySessionDeleteEffects(ctx, workspaceID, sessionID)
+}
+
+// sessionIndexed reports whether the workspace's session index holds a
+// row for the harness id. A failed lookup answers false: the caller
+// then keeps the agent's error and the delete fails retryably.
+func (h *ProxyHandler) sessionIndexed(ctx context.Context, workspaceID, sessionID string) bool {
+	if h.sessionIndex == nil {
+		return false
+	}
+	rows, err := h.sessionIndex.ListByWorkspace(ctx, workspaceID)
+	if err != nil {
+		h.logger.Warn("HardDeleteSession: index lookup failed; the ghost delete is not applied",
+			"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+		return false
+	}
+	for _, row := range rows {
+		if row.InternalID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplySessionDeleteEffects is the platform's delete-broadcast tail
 // (#1882) — the ONE effect sequence every session delete runs:
 //
 //   - wsstate tombstone (MarkSessionDeleted — late pod-event suppression)
-//   - the durable session_index death mark (deleted_at — the read-path
-//     filter's signal, written BEFORE the row delete so a failed delete
-//     still hides the row)
-//   - the session_index row removal (+ descendants)
+//   - S4: the durable session_tombstones rows and the session_index row
+//     removal (+ descendants), in one transaction — the commit point
+//   - the register-LRU eviction for the tombstoned ids
 //   - session.status:deleted on both SSE streams (the event the
 //     frontend sidebar already handles) + active-session/parents cleanup
 //
@@ -851,24 +912,31 @@ func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessi
 // PropagateSessionDeleted below — and this name delegating to it, so
 // either wiring (main's DeleteEffects or the union's SessionDelete)
 // lands on the identical code path.
-func (h *ProxyHandler) ApplySessionDeleteEffects(ctx context.Context, workspaceID, sessionID string) {
+func (h *ProxyHandler) ApplySessionDeleteEffects(ctx context.Context, workspaceID, sessionID string) error {
 	h.recordActivityIfTracked(workspaceID)
-	h.PropagateSessionDeleted(ctx, workspaceID, sessionID)
+	return h.PropagateSessionDeleted(ctx, workspaceID, sessionID)
 }
 
 // PropagateSessionDeleted is the #1882 convergence seam: EVERY
 // confirmed session delete — this handler's own, the engine's
 // authorized deletes, agentd-reported ephemeral teardowns — runs this
-// same platform-side teardown. Three effects, in a fixed order:
-// (1) the wsstate tombstone FIRST (a late pod event racing the row
-// removal must find the tombstone set, or the phrase-bearing upsert
-// re-births the row — #1881 made every row-creating upsert mint);
-// (2) the session_index row removal (the sidebar's only source);
-// (3) the session.status:deleted broadcast tail (active-session and
+// same platform-side teardown. Four effects, in a fixed order:
+// (1) the wsstate tombstone FIRST (the fast-path suppression for late
+// pod events, cluster-wide but 30-minute TTL'd);
+// (2) S4: the DURABLE tombstone — session_tombstones rows for the tree
+// and the session_index row removal, one transaction. Every
+// row-creating index writer is gated on it in-statement, so no late
+// writer (RecordMessage, Register from /seen or /title, the board gap
+// sweep, …) can re-mint the row, however late it arrives. This is the
+// commit point: its error is returned and the delete is NOT done (the
+// harness delete is idempotent, so the caller's retry converges);
+// (3) the register-LRU eviction for the tombstoned ids, so this
+// replica's Register no longer answers a phrase for a dead session;
+// (4) the session.status:deleted broadcast tail (active-session and
 // parents caches, then the phrase-keyed event on workspace + user
 // streams). The pod-side short-id replica invalidation is agentd's
-// own on its delete legs — the fourth part of the convergence.
-func (h *ProxyHandler) PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) {
+// own on its delete legs — the fifth part of the convergence.
+func (h *ProxyHandler) PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) error {
 	// #1889 F3: capture the deleted TREE's rows BEFORE the delete so
 	// every orphaned phrase — the target's AND its descendants' — is
 	// observable after it (best-effort: a failed lookup skips the
@@ -884,31 +952,50 @@ func (h *ProxyHandler) PropagateSessionDeleted(ctx context.Context, workspaceID,
 	//nolint:contextcheck // tombstone must survive client disconnect
 	h.state().MarkSessionDeleted(context.Background(), workspaceID, sessionID)
 
+	// The phrase the `deleted` clear is keyed by, captured BEFORE the
+	// tombstone evicts the register LRU.
+	phrase := h.deletedSessionPhrase(workspaceID, sessionID, treeRows)
+
 	if h.sessionIndex != nil {
 		//nolint:contextcheck // index cleanup must survive client disconnect
-		if err := h.sessionIndex.MarkSessionDeleted(context.Background(), workspaceID, sessionID); err != nil {
-			h.logger.Error("failed to mark session deleted in index", err, "workspaceID", workspaceID, "sessionID", sessionID)
+		if err := h.sessionIndex.TombstoneSession(context.Background(), workspaceID, sessionID); err != nil {
+			h.logger.Error("session delete: durable tombstone failed; delete not done", err, "workspaceID", workspaceID, "sessionID", sessionID)
+			return fmt.Errorf("session delete effects: durable tombstone: %w", err)
 		}
-		//nolint:contextcheck // index cleanup must survive client disconnect
-		if err := h.sessionIndex.DeleteSession(context.Background(), workspaceID, sessionID); err != nil {
-			h.logger.Error("failed to delete session from index", err, "workspaceID", workspaceID, "sessionID", sessionID)
-		} else {
-			// #1889 F3: the tree delete orphaned every minted phrase it
-			// carried — target AND descendants (DeleteSessionTree is
-			// recursive; the F1 ledger keeps the bindings recoverable,
-			// this makes the orphaning events visible).
-			h.observeTreePhrasesOrphaned(workspaceID, "delete_effects", sessionID, treeRows)
-		}
+		// #1889 F3: the tree delete orphaned every minted phrase it
+		// carried — target AND descendants (the tombstone is recursive;
+		// the F1 ledger keeps the bindings recoverable, this makes the
+		// orphaning events visible).
+		h.observeTreePhrasesOrphaned(workspaceID, "delete_effects", sessionID, treeRows)
 	}
 
-	h.removeActiveSessionEvents(ctx, workspaceID, sessionID)
+	h.removeActiveSessionEvents(ctx, workspaceID, sessionID, phrase)
+	return nil
+}
+
+// deletedSessionPhrase returns the phrase a session is known under for
+// the delete clear: the register LRU first, else the row captured before
+// the delete. "" when neither knows it (the clear passes the harness id).
+func (h *ProxyHandler) deletedSessionPhrase(workspaceID, sessionID string, treeRows []types.SessionListItem) string {
+	if h.sessionIndex == nil {
+		return ""
+	}
+	if phrase := h.sessionIndex.ResolveShortID(workspaceID, sessionID); phrase != "" {
+		return phrase
+	}
+	for _, row := range treeRows {
+		if row.InternalID == sessionID {
+			return row.ShortID
+		}
+	}
+	return ""
 }
 
 // removeActiveSessionEvents is the post-delete UI bookkeeping tail —
 // detached from the request path (the same goroutine shape the REST
 // handler used pre-extraction: the response must not wait on state
 // store I/O, and the bookkeeping must survive the client disconnect).
-func (h *ProxyHandler) removeActiveSessionEvents(parent context.Context, workspaceID, sessionID string) {
+func (h *ProxyHandler) removeActiveSessionEvents(parent context.Context, workspaceID, sessionID, phrase string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 		defer cancel()
@@ -923,16 +1010,16 @@ func (h *ProxyHandler) removeActiveSessionEvents(parent context.Context, workspa
 			// #1817 piece 3: phrase-key the clear so it matches the
 			// phrase-keyed busy flip (the delete half of the stuck-busy).
 			// #1817 piece 3 (r2 finding 4): the READ-ONLY twin — the row
-			// was just deleted, so the minting translate would Register →
-			// INSERT a ghost row for the deleted session. ResolveShortID
-			// is LRU-only (no mint); the LRU survives DeleteSession so the
-			// clear matches the busy flip's phrase key.
+			// was just deleted, so the minting translate would Register
+			// for the deleted session. The phrase was captured before the
+			// S4 tombstone evicted the LRU, so the clear still matches the
+			// busy flip's phrase key; "" falls back to the LRU lookup.
 			evt := apitypes.WorkspaceSSEEvent{
 				Type:      "session.status",
 				SessionID: sessionID,
 				Status:    "deleted",
 			}
-			h.translateSessionIDToPhraseNoMint(workspaceID, &evt)
+			h.translateSessionIDToKnownPhrase(workspaceID, &evt, phrase)
 			h.publishWorkspaceAndUserEvent(workspaceID, evt)
 		}
 	}()

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -145,12 +146,40 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		} else if requeue {
 			return ctrl.Result{Requeue: true}, nil
 		}
+		// Workspace network sandbox gate (sandbox_network.go): no pod
+		// until the egress/ingress policies and the DNS resolver exist.
+		// Surfaced like a build failure, but retried — it self-heals
+		// once the policies are applied.
+		nameserver, gateErr := r.sandboxNetworkGate(ctx, workspace)
+		if gateErr != nil {
+			var notReady *sandboxNotReadyError
+			if !stderrors.As(gateErr, &notReady) {
+				return ctrl.Result{}, gateErr
+			}
+			if _, err := r.recordPodBuildFailed(ctx, workspace, gateErr, restartGenBumped); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: sandboxGateRequeue}, nil
+		}
 		// Pod doesn't exist — create it.
 		pod, buildErr := r.buildPod(ctx, workspace)
 		if buildErr != nil {
+			// 2026-12-27 57d76dfa: a DETERMINISTIC configuration error
+			// (the controller cannot build this harness) is surfaced
+			// and parked — never enterRecovery, whose 5-minute retries
+			// can never succeed and whose RecoveryExhausted hid the
+			// reason. A spec change or a controller restart (a config
+			// change requires one) reconciles again.
+			var cfgErr *podBuildConfigError
+			if stderrors.As(buildErr, &cfgErr) {
+				// restartGenBumped: the bump's status fields (observed
+				// generation, counters) are in-memory only and must land.
+				return r.recordPodBuildFailed(ctx, workspace, buildErr, restartGenBumped)
+			}
 			logger.Error(buildErr, "Failed to build pod")
 			return r.enterRecovery(ctx, workspace, FailureClassConfiguration)
 		}
+		applyWorkspaceDNSConfig(&pod.Spec, nameserver, workspace.Namespace, r.SandboxNetwork.ClusterDomain)
 		if err := controllerutil.SetControllerReference(workspace, pod, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -169,6 +198,7 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			return ctrl.Result{}, err
 		}
 		r.clearPodCreateFailed(workspace)
+		r.clearPodBuildFailed(workspace)
 		workspace.Status.PodName = pod.Name
 		workspace.Status.PodNamespace = pod.Namespace
 		// #1746: the build applied the currently desired agentd digest —
@@ -238,6 +268,9 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 			// US-24.7: clear controller restart count on successful recovery.
 			workspace.Status.ControllerRestartCount = 0
 		}
+		// A pod that reached Running+Ready passed its platform boot
+		// phase — this transition's status write is what persists it.
+		r.markBootReady(existingPod, workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseActive
 		workspace.Status.PodName = existingPod.Name
 		workspace.Status.PodNamespace = existingPod.Namespace
@@ -375,6 +408,29 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 		return r.enterRecovery(ctx, workspace, FailureClassProcess)
 	}
 
+	// FN3d (WorkspaceLifecycle model, CreateResolves counterexample): the
+	// MAIN-container twin of FN3c. With RestartPolicy Always a crash-looping
+	// user-plane container leaves the pod phase Running but never Ready, so
+	// none of the branches above match: not the Ready promotion, not
+	// PodFailed, not the Pending timeouts, not FN3c (inits only), not the
+	// platform detectors (platform containers only). handleActive's
+	// crashloop branch funnels such a pod back here via enterRecovery
+	// WITHOUT deleting it, and a first-boot crash lands here directly —
+	// either way the fall-through was a silent eternal Creating with
+	// ConsecutiveFailures stuck below the exhaustion threshold (no
+	// condition, no event). Same timeout and class as FN3c; recreation is
+	// the remedy and the recovery counters make a deterministic crash
+	// surface as RecoveryExhausted.
+	if mainContainerCrashLooping(existingPod) &&
+		!existingPod.CreationTimestamp.IsZero() &&
+		time.Since(existingPod.CreationTimestamp.Time) > stuckScheduledPendingTimeout {
+		logger.Info("Main container crash-looping beyond timeout; entering recovery",
+			"pod", existingPod.Name,
+			"age", time.Since(existingPod.CreationTimestamp.Time).Round(time.Second))
+		r.deletePodByName(ctx, existingPod.Name, existingPod.Namespace)
+		return r.enterRecovery(ctx, workspace, FailureClassProcess)
+	}
+
 	// Persist any status changes (e.g. ObservedRestartGeneration bump) that
 	// were applied above but didn't fall into a branch that already calls
 	// Status().Update. Without this, the in-memory status is lost on the next
@@ -398,6 +454,23 @@ func (r *WorkspaceReconciler) handleCreating(ctx context.Context, workspace *v1.
 func initContainerCrashLooping(pod *corev1.Pod) bool {
 	for i := range pod.Status.InitContainerStatuses {
 		if w := pod.Status.InitContainerStatuses[i].State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
+			return true
+		}
+	}
+	return false
+}
+
+// mainContainerCrashLooping reports whether a non-platform main container
+// is currently waiting in CrashLoopBackOff (FN3d). Platform boot
+// containers are excluded: their failures are surfaced by
+// detectPlatformBootFailure, never recovered.
+func mainContainerCrashLooping(pod *corev1.Pod) bool {
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if platformBootContainer(cs.Name) {
+			continue
+		}
+		if w := cs.State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
 			return true
 		}
 	}
@@ -524,8 +597,11 @@ func (r *WorkspaceReconciler) recordPodCreateRefused(ctx context.Context, ws *v1
 	// watch event, and the For(&Workspace{}) watch has no predicate, so an
 	// identical write re-enqueued at once and RequeueAfter never governed.
 	statusMsg := "pod creation refused: " + msg
+	// The pod BUILT, so a standing PodBuildFailed is stale: clear it, and
+	// let that change force the write below.
+	buildCleared := r.clearPodBuildFailed(ws)
 	for _, c := range ws.Status.Conditions {
-		if c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" && c.Reason == reason && c.Message == msg && ws.Status.Message == statusMsg {
+		if !buildCleared && c.Type == v1.WorkspaceConditionPodCreateFailed && c.Status == "True" && c.Reason == reason && c.Message == msg && ws.Status.Message == statusMsg {
 			return ctrl.Result{RequeueAfter: podCreateRefusedRequeue}, nil
 		}
 	}
@@ -553,4 +629,90 @@ func (r *WorkspaceReconciler) clearPodCreateFailed(ws *v1.Workspace) {
 			return
 		}
 	}
+}
+
+// podBuildFailedStatusPrefix leads Status.Message for a recorded
+// PodBuildFailed (clearPodBuildFailed keys on it).
+const podBuildFailedStatusPrefix = "pod build failed: "
+
+// recordPodBuildFailed surfaces a deterministic pod-build configuration
+// error (podBuildConfigError) on the workspace — PodBuildFailed=True,
+// Reason ConfigurationError, the error verbatim (bounded) — and PARKS:
+// no enterRecovery, no RequeueAfter. Retrying cannot help until the spec
+// changes (a watch event) or the controller restarts with a different
+// configuration (2026-12-27 57d76dfa: a pi workspace on a sidecar-off
+// controller hit RecoveryExhausted and retried every 5 minutes forever,
+// while the API answered every session with workspace_timeout).
+//
+// A workspace already in recovery from the pre-fix behavior converges
+// here too: its recovery state is cleared on the first pass, so it stops
+// cycling.
+//
+// Parked-state discipline (recordPodCreateRefused): an identical
+// standing record writes nothing (unless statusDirty: the caller changed
+// other status fields in memory that must persist) — every status Update fires a watch
+// event and the Workspace watch has no predicate, so an unchanged write
+// would hot-loop.
+func (r *WorkspaceReconciler) recordPodBuildFailed(ctx context.Context, ws *v1.Workspace, cause error, statusDirty bool) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	msg := cause.Error()
+	if len(msg) > podCreateFailedMessageMax {
+		msg = msg[:podCreateFailedMessageMax]
+	}
+	statusMsg := podBuildFailedStatusPrefix + msg
+	inRecovery := ws.Status.ConsecutiveFailures > 0 || ws.Status.LastFailureClass != "" || hasCondition(ws, v1.WorkspaceConditionRecoveryExhausted)
+	if !statusDirty && !inRecovery && ws.Status.Message == statusMsg {
+		for _, c := range ws.Status.Conditions {
+			if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" && c.Reason == v1.ReasonPodBuildConfigurationError && c.Message == msg {
+				return ctrl.Result{}, nil
+			}
+		}
+	}
+	logger.Info("Workspace pod cannot be built with this controller's configuration; surfacing on status and parking (no retry until the spec or controller configuration changes)", "message", msg)
+	r.setCondition(ws, v1.WorkspaceConditionPodBuildFailed, "True", v1.ReasonPodBuildConfigurationError, msg)
+	ws.Status.Message = statusMsg
+	endsRecoveryEpisode := ws.Status.ConsecutiveFailures > 0
+	clearRecoveryState(ws)
+	if err := r.Status().Update(ctx, ws); err != nil {
+		recordStatusUpdateConflictOnError("handleCreating_pod_build_failed", err)
+		return ctrl.Result{}, err
+	}
+	if endsRecoveryEpisode {
+		// The recovery episode ends here (parked, not recovering): keep
+		// the in-recovery gauge balanced with enterRecovery's Inc. AFTER
+		// the write (enterRecovery's own ordering): a conflicted write
+		// re-reads ConsecutiveFailures > 0 next pass and must not Dec twice.
+		metrics.WorkspacesInRecovery.Dec()
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(ws, corev1.EventTypeWarning, string(v1.ReasonPodBuildConfigurationError), "%s", msg)
+	}
+	return ctrl.Result{}, nil
+}
+
+// clearPodBuildFailed flips a True PodBuildFailed condition to False on
+// the in-memory object (persisted by the caller's status write) and drops
+// the build-failure status message. Reports whether it changed anything.
+func (r *WorkspaceReconciler) clearPodBuildFailed(ws *v1.Workspace) bool {
+	for i := range ws.Status.Conditions {
+		c := &ws.Status.Conditions[i]
+		if c.Type == v1.WorkspaceConditionPodBuildFailed && c.Status == "True" {
+			r.setCondition(ws, v1.WorkspaceConditionPodBuildFailed, "False", "PodBuilt", "workspace pod built")
+			if strings.HasPrefix(ws.Status.Message, podBuildFailedStatusPrefix) {
+				ws.Status.Message = ""
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// hasCondition reports whether ws carries a condition of condType.
+func hasCondition(ws *v1.Workspace, condType v1.WorkspaceConditionType) bool {
+	for _, c := range ws.Status.Conditions {
+		if c.Type == condType {
+			return true
+		}
+	}
+	return false
 }

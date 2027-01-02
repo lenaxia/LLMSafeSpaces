@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // seqCursor is the durable seq high-water mark on the platform/ PVC subPath
@@ -36,7 +38,7 @@ type seqCursor struct {
 }
 
 func openSeqCursor(dir string, fast bool) (*seqCursor, error) {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := sharedmode.MkdirAll(dir); err != nil {
 		return nil, fmt.Errorf("create platform dir: %w", err)
 	}
 	c := &seqCursor{dir: dir, path: filepath.Join(dir, "seq-cursor"), fast: fast}
@@ -73,7 +75,7 @@ func (c *seqCursor) persist(seq uint64) error {
 		return nil // already durable (reseed flush idempotence)
 	}
 	tmp := c.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
 	if err != nil {
 		return err
 	}

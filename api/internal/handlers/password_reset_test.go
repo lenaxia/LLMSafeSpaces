@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	emailsvc "github.com/lenaxia/llmsafespaces/api/internal/services/email"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -118,12 +120,13 @@ func (m *memPwUpdater) UpdatePasswordHash(_ context.Context, userID string, pw [
 type memSessionRevoker struct {
 	calls  int
 	lastID string
+	err    error
 }
 
 func (m *memSessionRevoker) RevokeAllUserSessions(_ context.Context, userID string) error {
 	m.calls++
 	m.lastID = userID
-	return nil
+	return m.err
 }
 
 type memSecretPurger struct {
@@ -340,6 +343,40 @@ func TestPasswordReset_Confirm_PurgeFailure_IsNonFatal(t *testing.T) {
 	var resp map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, true, resp["reset"])
+}
+
+type errRecordingResetLog struct{ errs []string }
+
+func (l *errRecordingResetLog) Warn(string, ...any) {}
+func (l *errRecordingResetLog) Error(msg string, _ error, _ ...any) {
+	l.errs = append(l.errs, msg)
+}
+
+// A failed session revocation leaves stolen sessions valid: it must be
+// logged at Error and counted, not swallowed (tsk-level-zinc-thirsts).
+func TestPasswordReset_Confirm_RevocationFailure_LogsErrorAndCounts(t *testing.T) {
+	store := newMemTokenStore()
+	tokenHash := hashTokenForTest("revfail-token")
+	store.tokens[tokenHash] = &types.EmailToken{
+		ID:        "tok-revfail",
+		UserID:    "user-1",
+		Kind:      "password_reset",
+		TokenHash: tokenHash,
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	}
+	log := &errRecordingResetLog{}
+	revoker := &memSessionRevoker{err: errors.New("epoch write failed")}
+	h := NewPasswordResetHandler(store, newMemUserStore(), &memKeyInit{}, &memPwUpdater{}, revoker, emailsvc.NewService(&fakeEmailProvider{}, "", ""), log)
+	router := setupPasswordResetRouter(h)
+
+	before := promtestutil.ToFloat64(metrics.PasswordResetRevocationFailures())
+	w := doRequest(router, http.MethodPost, "/api/v1/auth/password-reset/confirm",
+		`{"token":"revfail-token","newPassword":"newpass123"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	assert.Equal(t, before+1, promtestutil.ToFloat64(metrics.PasswordResetRevocationFailures()))
+	require.Len(t, log.errs, 1)
+	assert.Contains(t, log.errs[0], "session revocation failed")
 }
 
 func TestPasswordReset_Confirm_ExpiredToken_410(t *testing.T) {

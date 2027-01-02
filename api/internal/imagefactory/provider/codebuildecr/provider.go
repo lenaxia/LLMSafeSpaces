@@ -269,7 +269,8 @@ func (p *Provider) Dispatch(ctx context.Context, req provider.DispatchRequest) (
 }
 
 // startInput is the StartBuildBatch request: the project, the S3 source
-// override and the three contract variables — nothing else. IAM denies
+// override, the three contract variables and, when baseMirror covers the
+// base, BASE_CONTEXT — nothing else. IAM denies
 // every other override (buildspec, image, compute, privileged mode,
 // service role, batch config; §5.10).
 func (p *Provider) startInput(req provider.DispatchRequest, key string) *codebuild.StartBuildBatchInput {
@@ -278,9 +279,15 @@ func (p *Provider) startInput(req provider.DispatchRequest, key string) *codebui
 		EnvImageRepo: req.Target.Repository,
 		EnvImageTag:  req.Target.Tag,
 	}
-	vars := make([]cbtypes.EnvironmentVariable, 0, len(EnvNames))
+	vars := make([]cbtypes.EnvironmentVariable, 0, len(EnvNames)+len(OptionalEnvNames))
 	for _, n := range EnvNames {
 		vars = append(vars, cbtypes.EnvironmentVariable{Name: aws.String(n), Value: aws.String(env[n]), Type: cbtypes.EnvironmentVariableTypePlaintext})
+	}
+	// The base mirror changes only how the build resolves the FROM line,
+	// never the Dockerfile: the context zip above is the same bytes with
+	// and without it (mirror.go).
+	if bc := p.cfg.baseContext(req.BaseRef); bc != "" {
+		vars = append(vars, cbtypes.EnvironmentVariable{Name: aws.String(EnvBaseContext), Value: aws.String(bc), Type: cbtypes.EnvironmentVariableTypePlaintext})
 	}
 	return &codebuild.StartBuildBatchInput{
 		ProjectName:                  aws.String(p.cfg.ProjectName),

@@ -585,9 +585,26 @@ func (h *PodAutomationHandler) BoardPauseTask(c *gin.Context) {
 	h.BoardTaskLifecycle(c, h.boardMgr.PauseTask)
 }
 
-// BoardResumeTask clears the pause (resume directive).
+// BoardResumeTask clears the pause (resume directive). rerun is the
+// explicit re-run lever past the merged-PR hold (resume_merged.go).
 func (h *PodAutomationHandler) BoardResumeTask(c *gin.Context) {
-	h.BoardTaskLifecycle(c, h.boardMgr.ResumeTask)
+	raw, ws, owner, session, ok := h.resolveManager(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		RequestID string `json:"requestId"`
+		Rerun     bool   `json:"rerun"`
+	}
+	if raw != nil && !bindBoardBody(c, raw, &req) {
+		return
+	}
+	t, err := h.boardMgr.ResumeTask(c.Request.Context(), h.managerActor(owner, ws, session), "", c.Param("id"), req.RequestID, board.ResumeOptions{Rerun: req.Rerun})
+	if err != nil {
+		renderBoardError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
 }
 
 // BoardRearmTask is the attempts-exhaustion re-pool (#1832 WS3) on the

@@ -19,6 +19,13 @@ import {
 const MIN_RECONNECT_MS = 2_000;
 const MAX_RECONNECT_MS = 30_000;
 const READ_TIMEOUT_MS = 35_000; // Must exceed backend heartbeat interval (25s)
+// A non-snapshot first frame reconnects with capped exponential backoff,
+// and after UNSEEDED_DIAGNOSTIC_TRIES consecutive tries it logs a
+// contract-stream.unseeded diagnostic (once per streak), so an upstream
+// that never re-snapshots can't spin silently.
+export const UNSEEDED_MIN_RETRY_MS = 250;
+export const UNSEEDED_MAX_RETRY_MS = 30_000;
+export const UNSEEDED_DIAGNOSTIC_TRIES = 5;
 
 /** The render-consumable projection of the fold: a stable shallow copy of
  * the session map. Updated on significant frames (everything except
@@ -58,6 +65,8 @@ export function useContractStream(workspaceId: string | undefined, options: Cont
 
     let hasConnectedOnce = false;
     let seeded = false;
+    let unseededTries = 0;
+    let unseededTimer: ReturnType<typeof setTimeout> | null = null;
     // #1824: a snapshot learns many pairs in one pass. The batch defers
     // listener notifications; this flag keeps the local subscriber from
     // re-keying/publishing mid-snapshot — the handler does it once after
@@ -138,6 +147,11 @@ export function useContractStream(workspaceId: string | undefined, options: Cont
               applyingSnapshot = false;
             }
             seeded = true;
+            unseededTries = 0;
+            if (unseededTimer !== null) {
+              clearTimeout(unseededTimer);
+              unseededTimer = null;
+            }
             publish();
             optionsRef.current.onSnapshot?.(projectState(foldRef.current));
             return;
@@ -145,8 +159,20 @@ export function useContractStream(workspaceId: string | undefined, options: Cont
           case "event": {
             if (!seeded) {
               // Client rule (Go reference): a non-snapshot first frame
-              // violates the protocol — drop and reconnect.
-              conn.current?.reconnect();
+              // violates the protocol — drop and reconnect, backing off
+              // (frames on this connection are ignored until then).
+              if (unseededTimer !== null) return;
+              unseededTries++;
+              if (unseededTries === UNSEEDED_DIAGNOSTIC_TRIES) {
+                const msg = `no snapshot after ${unseededTries} connections`;
+                wsLog("contract-stream.unseeded", workspaceId, msg);
+                console.warn(`contract-stream.unseeded: workspace ${workspaceId}: ${msg}`);
+              }
+              const delay = Math.min(UNSEEDED_MIN_RETRY_MS * 2 ** (unseededTries - 1), UNSEEDED_MAX_RETRY_MS);
+              unseededTimer = setTimeout(() => {
+                unseededTimer = null;
+                conn.current?.reconnect();
+              }, delay);
               return;
             }
             const seqed = frame.frame.value;
@@ -186,6 +212,12 @@ export function useContractStream(workspaceId: string | undefined, options: Cont
       },
       onConnect: () => {
         seeded = false;
+        // A connection opened by another path (resync, server close)
+        // supersedes a pending unseeded retry.
+        if (unseededTimer !== null) {
+          clearTimeout(unseededTimer);
+          unseededTimer = null;
+        }
         if (hasConnectedOnce) {
           optionsRef.current.onReconnect?.();
         }
@@ -200,6 +232,7 @@ export function useContractStream(workspaceId: string | undefined, options: Cont
 
     return () => {
       unsubscribeAliases();
+      if (unseededTimer !== null) clearTimeout(unseededTimer);
       conn.current!.destroy();
     };
   }, [workspaceId]);

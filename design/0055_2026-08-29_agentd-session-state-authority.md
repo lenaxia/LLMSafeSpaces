@@ -580,7 +580,13 @@ precedent, REFRESH.md provenance).
 - **Two API replicas:** both proxy to the same agentd; delivery remains
   single-owner via the ledger's per-entryID dedupe; outbox
   consumer-group claiming unchanged.
-- **User tampering with ledger:** `platform/` subPath is uid-2000 0640;
+- **User tampering with ledger:** (Amendment 2026-12-27, legacy-PVC
+  sidecar flip: platform/ modes are now dirs 0770 / files 0660 under the
+  pod's shared gid 1000, owner = the writer uid, so the state survives a
+  mode flip in either direction — `pkg/agentd/sharedmode`,
+  `docs/runbooks/sidecar-flip.md`. The integrity control below is
+  unchanged: it was always mount topology, not file mode.)
+  `platform/` subPath is uid-2000 0640;
   not mounted read-write (or at all) in the workspace container's user
   space — same mount-topology integrity as US-4b. (Both this design and
   the API-side oracle trust the pod's honesty against *malice*; the

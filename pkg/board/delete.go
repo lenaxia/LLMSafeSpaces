@@ -114,7 +114,7 @@ func (s *Service) DeleteEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "epic", pick(epicID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {

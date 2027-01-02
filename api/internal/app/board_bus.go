@@ -139,33 +139,90 @@ type boardBusClient struct {
 
 	// breakerNanos is the fail-fast gate (unix nanos; 0 = closed).
 	breakerNanos atomic.Int64
+
+	// The breaker's clock and windows. newBoardBusClient sets the
+	// production defaults; tests inject a fake clock and a generous
+	// budget (boardBusClientOption) so the breaker never races the
+	// scheduler.
+	now           func() time.Time
+	publishBudget time.Duration
+	breakerPause  time.Duration
+}
+
+// errBoardBusPaused is the open breaker's fail-fast answer (no dial,
+// no budget spent).
+var errBoardBusPaused = errors.New("board: event bus paused after a failed publish")
+
+// boardBusClientOption tunes a transport (tests only; production
+// passes none).
+type boardBusClientOption func(*boardBusClient)
+
+// withBoardBusClock replaces the breaker's wall clock.
+func withBoardBusClock(now func() time.Time) boardBusClientOption {
+	return func(b *boardBusClient) { b.now = now }
+}
+
+// withBoardBusWindows replaces the per-call publish budget and the
+// breaker's pause window.
+func withBoardBusWindows(publishBudget, breakerPause time.Duration) boardBusClientOption {
+	return func(b *boardBusClient) {
+		b.publishBudget = publishBudget
+		b.breakerPause = breakerPause
+	}
+}
+
+func (b *boardBusClient) clock() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
+func (b *boardBusClient) budget() time.Duration {
+	if b.publishBudget > 0 {
+		return b.publishBudget
+	}
+	return boardBusPublishBudget
+}
+
+func (b *boardBusClient) pause() time.Duration {
+	if b.breakerPause > 0 {
+		return b.breakerPause
+	}
+	return boardBusBreakerPause
 }
 
 // newBoardBusClient wires the transport from the raw knob spelling
 // (nil on empty/malformed/unreachable — the callers' v1 legs answer).
-func newBoardBusClient(addr, password, name string) *boardBusClient {
+func newBoardBusClient(addr, password, name string, opts ...boardBusClientOption) *boardBusClient {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return nil
 	}
-	opts, err := leaseEventbusOptions(addr, password)
+	ropts, err := leaseEventbusOptions(addr, password)
 	if err != nil {
 		slog.Warn("board: event bus address malformed — the v1 legs stay point-to-point", "leg", name, "err", err.Error())
 		return nil
 	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), boardBusPublishBudget)
+	b := &boardBusClient{
+		client: redis.NewClient(ropts), name: name, buses: map[string]*eventbus.RedisBus{},
+		now: time.Now, publishBudget: boardBusPublishBudget, breakerPause: boardBusBreakerPause,
+	}
+	for _, o := range opts {
+		o(b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), b.budget())
 	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
+	if err := b.client.Ping(ctx).Err(); err != nil {
 		slog.Warn("board: event bus unreachable — the v1 legs stay point-to-point", "leg", name, "err", err.Error())
-		_ = client.Close()
+		_ = b.client.Close()
 		return nil
 	}
-	return &boardBusClient{client: client, name: name, buses: map[string]*eventbus.RedisBus{}}
+	return b
 }
 
 func (b *boardBusClient) breakerOpen() bool {
-	return time.Now().UnixNano() < b.breakerNanos.Load()
+	return b.clock().UnixNano() < b.breakerNanos.Load()
 }
 
 // busFor returns the workspace's bus, wiring it on first use (the
@@ -176,7 +233,7 @@ func (b *boardBusClient) busFor(ctx context.Context, workspaceID string) (*event
 	if bus, ok := b.buses[workspaceID]; ok {
 		return bus, nil
 	}
-	wctx, cancel := context.WithTimeout(ctx, boardBusPublishBudget)
+	wctx, cancel := context.WithTimeout(ctx, b.budget())
 	defer cancel()
 	bus, err := eventbus.NewRedisBus(wctx, b.client, eventbus.StreamKey(workspaceID), 0)
 	if err != nil {
@@ -203,14 +260,14 @@ func (b *boardBusClient) publish(ctx context.Context, workspaceID, topic string,
 	}
 	if b.breakerOpen() {
 		failed.Add(1)
-		return errors.New("board: event bus paused after a failed publish")
+		return errBoardBusPaused
 	}
 	bus, err := b.busFor(ctx, workspaceID)
 	if err != nil {
 		b.trip(failed)
 		return err
 	}
-	pctx, cancel := context.WithTimeout(ctx, boardBusPublishBudget)
+	pctx, cancel := context.WithTimeout(ctx, b.budget())
 	defer cancel()
 	if _, err := bus.Publish(pctx, eventbus.Event{Topic: topic, At: time.Now(), Payload: payload}); err != nil {
 		b.trip(failed)
@@ -235,14 +292,14 @@ func (b *boardBusClient) publishSoft(ctx context.Context, workspaceID, topic str
 	}
 	if b.breakerOpen() {
 		failed.Add(1)
-		return errors.New("board: event bus paused after a failed publish")
+		return errBoardBusPaused
 	}
 	bus, err := b.busFor(ctx, workspaceID)
 	if err != nil {
 		failed.Add(1)
 		return err
 	}
-	pctx, cancel := context.WithTimeout(ctx, boardBusPublishBudget)
+	pctx, cancel := context.WithTimeout(ctx, b.budget())
 	defer cancel()
 	if _, err := bus.Publish(pctx, eventbus.Event{Topic: topic, At: time.Now(), Payload: payload}); err != nil {
 		b.evictBus(workspaceID)
@@ -256,9 +313,9 @@ func (b *boardBusClient) publishSoft(ctx context.Context, workspaceID, topic str
 // trip opens the breaker for one pause window.
 func (b *boardBusClient) trip(failed *expvar.Int) {
 	failed.Add(1)
-	b.breakerNanos.Store(time.Now().Add(boardBusBreakerPause).UnixNano())
+	b.breakerNanos.Store(b.clock().Add(b.pause()).UnixNano())
 	slog.Warn("board: event publish failed — bus paused one sweep window (v1 semantics unaffected)",
-		"leg", b.name, "retry_in", boardBusBreakerPause.String())
+		"leg", b.name, "retry_in", b.pause().String())
 }
 
 // streams snapshots the currently-wired workspaces (shutdown's group
@@ -376,18 +433,46 @@ type boardBusPublisher struct {
 
 	events chan board.Event
 	stamps chan board.StampEvent
+
+	// scopeBudget bounds one delivery's scope reads
+	// (boardBusScopeBudget unless a test injects one).
+	scopeBudget time.Duration
+	// onEvent / onStamp observe each drained delivery once it is fully
+	// settled (nil err = the bus took it). Test seams; nil in
+	// production.
+	onEvent func(evt board.Event, err error)
+	onStamp func(ev board.StampEvent, err error)
+}
+
+// boardBusPublisherOption tunes a publisher (tests only; production
+// passes none). Options apply before the drainers start.
+type boardBusPublisherOption func(*boardBusPublisher)
+
+func withBoardBusScopeBudget(d time.Duration) boardBusPublisherOption {
+	return func(p *boardBusPublisher) { p.scopeBudget = d }
+}
+
+func withBoardBusDeliveryHooks(onEvent func(board.Event, error), onStamp func(board.StampEvent, error)) boardBusPublisherOption {
+	return func(p *boardBusPublisher) {
+		p.onEvent = onEvent
+		p.onStamp = onStamp
+	}
 }
 
 // newBoardBusPublisher wires the S6 producers. Nil transport (the
 // unarmed default) returns a nil publisher — every method is
 // nil-receiver-safe and the wiring installs v1 verbatim.
-func newBoardBusPublisher(tr *boardBusClient, scope boardScopeSource, v1 board.EventPublisher) *boardBusPublisher {
+func newBoardBusPublisher(tr *boardBusClient, scope boardScopeSource, v1 board.EventPublisher, opts ...boardBusPublisherOption) *boardBusPublisher {
 	if tr == nil || v1 == nil || scope == nil {
 		return nil
 	}
 	p := &boardBusPublisher{
 		tr: tr, scope: scope, v1: v1,
 		events: make(chan board.Event, boardBusQueue), stamps: make(chan board.StampEvent, boardBusQueue),
+		scopeBudget: boardBusScopeBudget,
+	}
+	for _, o := range opts {
+		o(p)
 	}
 	go p.drainEvents()
 	go p.drainStamps()
@@ -438,12 +523,17 @@ func (p *boardBusPublisher) StampEventSink(ctx context.Context, ev board.StampEv
 func (p *boardBusPublisher) drainEvents() {
 	ctx := context.Background()
 	for evt := range p.events {
-		p.deliverEvent(ctx, evt)
+		err := p.deliverEvent(ctx, evt)
+		if p.onEvent != nil {
+			p.onEvent(evt, err)
+		}
 	}
 }
 
-func (p *boardBusPublisher) deliverEvent(ctx context.Context, evt board.Event) {
-	ctx, cancel := context.WithTimeout(ctx, boardBusScopeBudget)
+// deliverEvent returns nil when the bus took the event, else the
+// reason it went to v1.
+func (p *boardBusPublisher) deliverEvent(ctx context.Context, evt board.Event) error {
+	ctx, cancel := context.WithTimeout(ctx, p.scopeBudget)
 	defer cancel()
 	scope, err := p.scope.scopeForProject(ctx, evt.ProjectID)
 	if err != nil {
@@ -451,7 +541,7 @@ func (p *boardBusPublisher) deliverEvent(ctx context.Context, evt board.Event) {
 		// own lookup decides — degraded exactly as today.
 		boardBusSSEFallback.Add(1)
 		p.v1(evt)
-		return
+		return err
 	}
 	shortID := ""
 	if evt.ItemKind == "task" {
@@ -469,7 +559,7 @@ func (p *boardBusPublisher) deliverEvent(ctx context.Context, evt board.Event) {
 		// retired (pinned).
 		boardBusSSEFallback.Add(1)
 		p.v1(evt)
-		return
+		return err
 	}
 	// The vocabulary topic for stage moves: task.{id}.stage_changed,
 	// from/to parsed off the committed row's own payload
@@ -478,6 +568,7 @@ func (p *boardBusPublisher) deliverEvent(ctx context.Context, evt board.Event) {
 	if evt.Action == "move_stage" {
 		p.publishStageChanged(ctx, scope, evt, shortID)
 	}
+	return nil
 }
 
 func (p *boardBusPublisher) publishStageChanged(ctx context.Context, scope boardBusScope, evt board.Event, shortID string) {
@@ -528,26 +619,31 @@ func (p *boardBusPublisher) publishStageChanged(ctx context.Context, scope board
 func (p *boardBusPublisher) drainStamps() {
 	ctx := context.Background()
 	for ev := range p.stamps {
-		p.deliverStamp(ctx, ev)
+		err := p.deliverStamp(ctx, ev)
+		if p.onStamp != nil {
+			p.onStamp(ev, err)
+		}
 	}
 }
 
-func (p *boardBusPublisher) deliverStamp(ctx context.Context, ev board.StampEvent) {
-	ctx, cancel := context.WithTimeout(ctx, boardBusScopeBudget)
+func (p *boardBusPublisher) deliverStamp(ctx context.Context, ev board.StampEvent) error {
+	ctx, cancel := context.WithTimeout(ctx, p.scopeBudget)
 	defer cancel()
 	scope, err := p.scope.scopeForTask(ctx, ev.TaskID)
 	if err != nil {
 		boardBusStampsFailed.Add(1)
 		slog.WarnContext(ctx, "board: stamp event scope unresolved — dropped (the stamp itself landed)",
 			"task", ev.TaskShortID, "origin", ev.Origin, "err", err.Error())
-		return
+		return err
 	}
 	payload := eventbus.TaskStampPayload(ev.TaskID, ev.TaskShortID, ev.ProjectID, ev.Assignee, ev.Origin, ev.LagSeconds,
 		scope.owner, scope.workspaceID)
 	if err := p.tr.publish(ctx, scope.workspaceID, eventbus.TaskStampedTopic(ev.TaskID), payload, &boardBusStampsPublished, &boardBusStampsFailed); err != nil {
 		slog.WarnContext(ctx, "board: stamp event publish failed — dropped (the stamp itself landed)",
 			"task", ev.TaskShortID, "origin", ev.Origin, "err", err.Error())
+		return err
 	}
+	return nil
 }
 
 // ---- The SSE consumer join ----
@@ -565,14 +661,28 @@ type boardSSEJoin struct {
 	handler  eventbus.Handler
 	discover func(context.Context) ([]string, error)
 
+	// ticks is the discovery cadence source (a boardSSEJoinInterval
+	// ticker unless a test drives it by hand).
+	ticks func() (<-chan time.Time, func())
+
 	wg   sync.WaitGroup
 	mu   sync.Mutex
 	live map[string]context.CancelFunc
 }
 
+// boardSSEJoinOption tunes a join (tests only; production passes none).
+type boardSSEJoinOption func(*boardSSEJoin)
+
+// withBoardSSEJoinTicks replaces the discovery ticker with ch.
+func withBoardSSEJoinTicks(ch <-chan time.Time) boardSSEJoinOption {
+	return func(j *boardSSEJoin) {
+		j.ticks = func() (<-chan time.Time, func()) { return ch, func() {} }
+	}
+}
+
 // newBoardSSEJoin wires the join; nil (unwired transport or handler)
 // is the OFF posture.
-func newBoardSSEJoin(tr *boardBusClient, handler eventbus.Handler, discover func(context.Context) ([]string, error)) *boardSSEJoin {
+func newBoardSSEJoin(tr *boardBusClient, handler eventbus.Handler, discover func(context.Context) ([]string, error), opts ...boardSSEJoinOption) *boardSSEJoin {
 	if tr == nil || handler == nil || discover == nil {
 		return nil
 	}
@@ -581,10 +691,18 @@ func newBoardSSEJoin(tr *boardBusClient, handler eventbus.Handler, discover func
 		host = "api"
 	}
 	group := eventbus.GroupSSEPrefix + "-" + host
-	return &boardSSEJoin{
+	j := &boardSSEJoin{
 		tr: tr, group: group, consumer: host, handler: handler, discover: discover,
 		live: map[string]context.CancelFunc{},
+		ticks: func() (<-chan time.Time, func()) {
+			t := time.NewTicker(boardSSEJoinInterval)
+			return t.C, t.Stop
+		},
 	}
+	for _, o := range opts {
+		o(j)
+	}
+	return j
 }
 
 // Start runs discovery + consumer maintenance until ctx ends.
@@ -597,13 +715,13 @@ func (j *boardSSEJoin) Start(ctx context.Context) {
 	defer cancel()
 	defer j.teardown(baseCtx)
 	j.syncOnce(ctx)
-	ticker := time.NewTicker(boardSSEJoinInterval)
-	defer ticker.Stop()
+	tick, stop := j.ticks()
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-tick:
 			j.syncOnce(ctx)
 		}
 	}
@@ -696,7 +814,7 @@ func (j *boardSSEJoin) teardown(ctx context.Context) {
 	// The caller's ctx is canceled by the time teardown runs (Start's
 	// defer fires after ctx ends) — the destroy keeps the ctx's VALUES
 	// but strips its cancellation, bounded by one budget.
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), boardBusPublishBudget)
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), j.tr.budget())
 	defer cancel()
 	for _, ws := range j.tr.streams() {
 		if err := j.tr.client.XGroupDestroy(dctx, eventbus.StreamKey(ws), j.group).Err(); err != nil {

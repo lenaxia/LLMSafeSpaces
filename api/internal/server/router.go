@@ -641,6 +641,8 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 				MaxActive: getMaxActiveSessions(c.Request.Context(), cfg.InstanceSettings),
 			})
 		})
+
+		registerOrphanedSessionRoutes(idGroup, services, proxyHandler)
 	}
 
 	// Authenticated workspace CRUD routes (Create, List, Get, Delete, Status).
@@ -1378,6 +1380,8 @@ func registerInternalPodRoutes(router *gin.Engine, cfg RouterConfig) {
 		router.POST("/internal/v1/session-archive", cfg.PodSessionArchiveHandler.Archive)
 		router.POST("/internal/v1/session-delete", cfg.PodSessionArchiveHandler.Delete)
 		router.GET("/internal/v1/session-archived", cfg.PodSessionArchiveHandler.ArchivedSet)
+		router.GET("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.GetOrchestrator)
+		router.POST("/internal/v1/session-orchestrator", cfg.PodSessionArchiveHandler.SetOrchestrator)
 	}
 
 	// Pod-identity harness catalog + enabled-set write (agentd
@@ -1611,13 +1615,24 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 	// (the array contract preserved byte-for-byte): the frontend's
 	// list fetch reads them and renders the workspace-level recovering
 	// banner + the per-session syncing badge.
+	//
+	// RECOVERY MEANS A RE-DERIVATION WINDOW, never a steady state
+	// (tsk-windy-magnet-pearls — the #1686 principle: never a permanent
+	// line): a row counts only while it is INSIDE its boot re-derivation
+	// window — its unknown state began (state_since: agentd stamps the
+	// reseed instant, preserved across the ~60s re-publishes) within
+	// truthRecoveryWindow. One long-lived unknown row (the 2026-12-29
+	// shape: a >2000-message session agentd re-published unknown for a
+	// day) is that session's own syncing badge, not a workspace fault.
 	if dbRaw := services.GetDatabase(); dbRaw != nil {
 		if dbSvc, ok := dbRaw.(*database.Service); ok && dbSvc.DB != nil {
 			var unknownFresh int
 			if err := dbSvc.DB.QueryRowContext(c.Request.Context(), `
 				SELECT count(*) FROM session_presence
 				WHERE workspace_id = $1::uuid AND state = 'unknown'
-				  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
+				  AND published_at > now() - interval '10 minutes'
+				  AND state_since > now() - make_interval(secs => $2)`,
+				workspaceID, truthRecoveryWindow.Seconds()).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
 				c.Header("X-Workspace-Truth-Recovering", "true")
 				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
 			} else if err == nil {
@@ -1634,6 +1649,15 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 	}
 	c.JSON(http.StatusOK, sessions)
 }
+
+// truthRecoveryWindow bounds the recovery banner to a real boot
+// re-derivation window: an unknown presence row whose unknown state
+// began longer ago than this is no longer "recovering". agentd's own
+// bound sits well inside it (the one-page tail read converges on the
+// first pass; a failing read degrades after 5 backed-off attempts,
+// ~4 minutes — cmd/workspace-agentd/sessionstate/presence_ordinal.go),
+// with headroom for a large boot backlog's batched drain.
+const truthRecoveryWindow = 15 * time.Minute
 
 // workspaceSessionsNewHandler is the POST /sessions/new route body
 // (extracted from registerWorkspaceRoutes for the gocyclo gate): the
@@ -2076,6 +2100,18 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		}
 		wsID := c.Param("id")
 		sID := c.Param("sessionId")
+		// tsk-junior-henna-wounds: archiving makes a session
+		// janitor-eligible, so archiving the workspace orchestrator needs
+		// the same decision as deleting it (successor= / replace=fresh).
+		if *body.Archived && proxyHandler != nil {
+			decision, ok := handlers.RemovalDecision(c)
+			if !ok {
+				return
+			}
+			if !proxyHandler.GuardOrchestratorRemoval(c, wsID, sID, decision) {
+				return
+			}
+		}
 		if err := wsSvc.SetSessionArchived(c.Request.Context(), userID, wsID, sID, *body.Archived); err != nil {
 			// Design 0066 §4.6: the update-only 404 (unindexed or
 			// unknown session) carries the did-you-mean payload —
@@ -2102,6 +2138,11 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	if cfg.PromptHandler != nil {
 		idGroup.GET("/prompt", cfg.PromptHandler.GetWorkspacePrompt)
 		idGroup.PUT("/prompt", cfg.PromptHandler.SetWorkspacePrompt)
+	}
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer.
+	if proxyHandler != nil {
+		idGroup.GET("/orchestrator", proxyHandler.GetWorkspaceOrchestrator)
+		idGroup.PUT("/orchestrator", proxyHandler.SetWorkspaceOrchestrator)
 	}
 	if cfg.AgentRoleHandler != nil {
 		idGroup.GET("/agent-role", cfg.AgentRoleHandler.GetWorkspaceRole)
@@ -2175,6 +2216,10 @@ func registerImageFactoryAdminRoutes(router *gin.Engine, services interfaces.Ser
 	g.GET("/known-failures", h.ListKnownFailures)
 	g.PUT("/known-failures/:hash/:baseName", h.SetKnownFailureRetriable)
 	g.DELETE("/known-failures/:hash/:baseName", h.DeleteKnownFailure)
+
+	// Read-only factory health + admin build views (image-factory S5).
+	g.GET("/health", h.GetHealth)
+	g.GET("/builds", h.ListBuilds)
 }
 
 // registerProxyRoutes adds all /api/v1/workspaces/:id proxy routes on the
@@ -2607,6 +2652,7 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.PUT("/:workflowId", cfg.OrgWorkflowsHandler.OrgUpdate)
 		g.DELETE("/:workflowId", cfg.OrgWorkflowsHandler.OrgDelete)
 		g.POST("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgRunWorkflow)
+		g.GET("/:workflowId/runs", cfg.OrgWorkflowsHandler.OrgListRuns)
 	}
 
 	// User-scope trigger routes.
@@ -2720,9 +2766,12 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		g.GET("/:triggerId", cfg.OrgTriggersHandler.OrgGet)
 		g.PUT("/:triggerId", cfg.OrgTriggersHandler.OrgUpdate)
 		g.DELETE("/:triggerId", cfg.OrgTriggersHandler.OrgDelete)
+		g.GET("/:triggerId/fires", cfg.OrgTriggersHandler.OrgListFires)
+		g.POST("/:triggerId/rotate-secret", cfg.OrgTriggersHandler.OrgRotateWebhookSecret)
 	}
 
-	// Run management (shared — run IDs are unguessable UUIDs).
+	// Run management (shared). Each handler owner-scopes the run through
+	// its workflow (WorkflowsHandler.authorizeRun): a foreign run is 404.
 	if cfg.UserWorkflowsHandler != nil {
 		runs := router.Group("/api/v1/me/runs")
 		runs.Use(services.GetAuth().AuthMiddleware())
@@ -2802,4 +2851,25 @@ func registerWorkspaceMaintenanceRoutes(idGroup *gin.RouterGroup, cfg RouterConf
 	if cfg.FsAuditHandler != nil {
 		idGroup.POST("/fs-audit", cfg.FsAuditHandler.Audit)
 	}
+}
+
+// registerOrphanedSessionRoutes is session anti-entropy S5: the
+// kept-for-operator rows the reconcile pass confirmed gone at the
+// harness (history-bearing, probe-confirmed on N passes) — the sidebar's
+// "Orphaned (n)" group — and their purge (no body: every orphaned row).
+func registerOrphanedSessionRoutes(idGroup *gin.RouterGroup, services interfaces.Services, proxyHandler *handlers.ProxyHandler) {
+	idGroup.GET("/sessions/orphaned", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.OrphanedSessionsHandler(c, c.Param("id"))
+	})
+	idGroup.POST("/sessions/orphaned/purge", func(c *gin.Context) {
+		if services.GetAuth().GetUserID(c) == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.PurgeOrphanedSessionsHandler(c, c.Param("id"))
+	})
 }

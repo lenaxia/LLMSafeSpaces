@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/ocstorage"
 )
 
 // reExecHelperMarkerEnvVars lists every env var this package's test
@@ -87,6 +88,16 @@ func isReExecHelperProcess() bool {
 
 func TestMain(m *testing.M) {
 	log = zap.NewNop()
+	// tsk-rainy-gondola-exhales: no opencode storage pass on the real
+	// data dir from any supervisor loop a test spins (the hook tests
+	// re-enable it over a scratch XDG_DATA_HOME).
+	opencodeStoragePreSpawnEnabled = false
+	// …and the process-wide engine (the supervisors' socket side) points
+	// at a nonexistent scratch dir: no production-construction test can
+	// reach the pod's real opencode data dir.
+	localOpencodeStorage = func() *ocstorage.Engine {
+		return ocstorage.New(ocstorage.Config{DataDir: filepath.Join(os.TempDir(), "agentd-test-no-opencode-data-dir")})
+	}
 	// #944 r1: the disk-notice seam defaults to a HEALTHY pod volume for
 	// the whole package — tests asserting exact send/admit bodies stay
 	// deterministic regardless of the runner's real disk fill; rows that

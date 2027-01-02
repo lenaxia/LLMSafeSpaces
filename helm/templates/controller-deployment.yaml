@@ -94,7 +94,19 @@ spec:
             {{- else if not (eq (.Values.rbac.scope | default "namespace") "cluster") }}
             - --watch-namespaces={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- end }}
+            {{- with include "llmsafespaces.controller.secretNamespaces" . }}
+            {{- /* rbac.scope=cluster + relay-only (design 0058 §4.3): the
+                   non-Secret informers stay cluster-wide (#469); the Secret
+                   informer is confined to the namespaces the namespaced
+                   Roles grant (see the helper). */}}
+            - --secret-namespaces={{ . }}
+            {{- end }}
             - --max-concurrent-reconciles={{ .Values.controller.maxConcurrentReconciles | default 4 }}
+            {{- /* 2026-12-27 57d76dfa: the controller publishes its harness
+                   buildability verdicts (ConfigMap
+                   llmsafespaces-controller-harnesses) in the workspace
+                   namespace, where the API reads them. */}}
+            - --workspace-namespace={{ include "llmsafespaces.workspaceNamespace" . }}
             {{- if and .Values.controller.workspaceTerminationGraceSeconds (ne (int .Values.controller.workspaceTerminationGraceSeconds) 0) }}
             - --workspace-termination-grace-seconds={{ .Values.controller.workspaceTerminationGraceSeconds }}
             {{- end }}
@@ -215,6 +227,21 @@ spec:
             {{- end }}
             {{- if .Values.bedrock.invokeRoleArn }}
             - --bedrock-invoke-role-arn={{ .Values.bedrock.invokeRoleArn }}
+            {{- end }}
+            {{- /* Workspace network sandbox (tsk-mild-uniform-reviews): no
+                    workspace pod before its sandbox policies and the
+                    workspace DNS resolver exist; pods resolve through the
+                    resolver. */}}
+            {{- with include "llmsafespaces.sandbox.requiredPolicies" . }}
+            - --required-sandbox-policies={{ . }}
+            {{- end }}
+            {{- if .Values.workspaceDNS.enabled }}
+            - --workspace-dns-service={{ .Release.Namespace }}/{{ include "llmsafespaces.workspaceDNS.fullname" . }}
+            - --workspace-dns-pod-selector={{ include "llmsafespaces.workspaceDNS.selectorFlag" . }}
+            - --workspace-dns-cluster-domain={{ .Values.workspaceDNS.clusterDomain }}
+            {{- if eq (include "llmsafespaces.workspaceDNS.clusterDNSOpen" .) "true" }}
+            - --workspace-dns-cluster-dns-open=true
+            {{- end }}
             {{- end }}
             {{- /* Design 0072 (the workspace event bus): arm the bus in
                     every agentd sidecar. The ADDRESS is credentialess

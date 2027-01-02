@@ -38,6 +38,12 @@ paths = [
   # exercising the GitHub App JWT → installation token flow. Not a real
   # credential (generated with openssl on 2026-08-03, never used outside tests).
   '''api/internal/imagefactory/provider/githubrunner/dispatch_test\.go''',
+  # Pre-move path of the same file (be9eb01f, #637, 2026-08-03): the
+  # private-key finding is the IDENTICAL generated RSA test key (body
+  # sha256-equal to the one in dispatch_test.go above); the key appears
+  # in no non-test file in any commit. The path no longer exists in the
+  # tree, so this entry only silences the history finding.
+  '''api/internal/handlers/imagefactory_dispatcher_test\.go''',
   # github-runner golden test (image-factory S3): a synthetic fixed callback
   # token ("cbtok-0123456789abcdef") pinned byte for byte in the captured
   # pre-move workflow_dispatch body. Not a credential.
@@ -211,6 +217,45 @@ regexes = [
   # this file (origin: WARMINGPOOL.md from 2025-03), still in git
   # history. Not a real credential.
   '''YOUR_API_KEY''',
+  # --- Full-history triage 2026-12-29 (pre-commit full-history scan
+  # reported 14 findings, plus 2 more that only CI's pinned 8.21.2 over
+  # all refs reports: 16 in total, every one classified as a fixture). Each regex
+  # below is anchored to the exact synthetic value/shape so it cannot
+  # mask a real credential elsewhere.
+  #
+  # RFC 6455 §1.3 sample Sec-WebSocket-Key ("the sample nonce", base64).
+  # A public spec constant, not a secret. Fires generic-api-key in
+  # terminal_origin_test.go (528f7be8), preview_origin_test.go
+  # (71f514b3) and dev_preview_test.go (2d5906a5) — 3 findings.
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+  # Image-factory contract test fixed callback token — the same
+  # synthetic "cbtok-0123456789abcdef" already documented for the
+  # githubrunner golden above, re-pinned in contracttest/world_test.go
+  # and contracttest/testdata/dispatch_body.golden.json (86bf2403) —
+  # 2 findings.
+  '''^cbtok-0123456789abcdef$''',
+  # Canary SDK s-board-crud scenarios (go/python/ts, fd9b58e2): a fixed,
+  # hand-made UUID used as the #1699 idempotency requestId so the replay
+  # renders 200-replayed. A request ID, not a credential — 3 findings.
+  '''^10f1c0de-4a5b-4c6d-8e9f-a0b1c2d3e4f5$''',
+  # Epic-72 flip-drill planted canary (local/us72_flip_drill_test.go,
+  # 0adc0b7e / 924493c9): a synthetic sk-US7x-CANARY-* needle the sweep
+  # must find — the same drill-family class as the sk-US61RC-/sk-M2E2E-
+  # canaries allowlisted above. Never a provider key — 2 findings.
+  '''^sk-US7[0-9][A-Z0-9]*-CANARY-[0-9a-z]+$''',
+  # local/e2e_smoke_repo_wide_test.go (e7cce3db, 0956cbd1, 4076673f):
+  # generic-api-key fires on the `"us-70 secret delivery", "<script>"`
+  # table row — the "secret" is the us-70 e2e script FILENAME under
+  # local/ — 3 findings.
+  '''^us-70-[a-z0-9-]+\.sh$''',
+  # api/internal/app/imagefactory_provider_chart_test.go:127,174
+  # (e86a292bb, reachable only via the stale branch
+  # feat/if-s3-github-runner; PR #2690 review r0): private-key fires on
+  # the PEM markers around the literal body "fixture" (the Go source
+  # escape `\n`, not real newlines). No key material. A regex, not a
+  # path entry, because the file still exists in the tree — 2 findings
+  # (CI-pinned 8.21.2 only; newer gitleaks does not flag it).
+  '''^-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----$''',
 ]
 
 # Specific commits whose findings are documented false positives.

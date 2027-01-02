@@ -235,7 +235,7 @@ func TestSeed_PartialExisting_OnlyMissingInserted(t *testing.T) {
 		t.Fatalf("seed failed: %v", err)
 	}
 
-	expectedInserted := len(InstanceSettings()) - 3
+	expectedInserted := seededSettingCount() - 3
 	if result.Inserted != expectedInserted {
 		t.Errorf("expected %d inserted, got %d", expectedInserted, result.Inserted)
 	}

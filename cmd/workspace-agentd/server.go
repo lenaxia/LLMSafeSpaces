@@ -146,6 +146,10 @@ type serverDeps struct {
 	// sidecar mode. Nil in tests → the user-mux route answers 503
 	// (never a silent no-op).
 	fsAudit fsAuditEngine
+	// ocStorage (tsk-rainy-gondola-exhales) is the opencode data-dir
+	// storage engine: in-process (single-container) or the control-
+	// socket forwarder (sidecar). Nil = unwired (tools answer so).
+	ocStorage opencodeStorageEngine
 
 	// harnessStatus (S5 harness-selection plumbing): the cached
 	// harness-driver snapshot a NON-opencode sidecar derives its
@@ -169,6 +173,11 @@ type serverDeps struct {
 	// degradation line ("" = healthy/unprobed; the pi statusz handler
 	// appends it to Warnings).
 	stateAuthorityWarning func() string
+	// piAgentDirUsage is the pi statusz agent-dir capacity probe
+	// (tsk-gilded-harvest-notices; nil = the real statfs). The
+	// handler applies it to sidecarPiAgentDir() and appends the
+	// near-full line to Warnings.
+	piAgentDirUsage func(dir string) (used, total uint64, err error)
 }
 
 // sysMetricsSource is the statusz system-metrics seam: typed functions
@@ -235,7 +244,7 @@ func buildStatuszHandler(
 
 		activeCnt := 0
 		for _, s := range sessions {
-			if s.Status == "busy" {
+			if agentd.SessionStatusIsBusy(s.Status) {
 				activeCnt++
 			}
 		}
@@ -310,6 +319,7 @@ func buildStatuszHandler(
 
 		// US-44.5: surface memory pressure state.
 		pressure, _, _ := pressureMon.snapshot()
+		memBlind := pressureMon.sourceUnavailable()
 
 		// US-70.1 (design 0057 I4/I10): terminal spawn verification +
 		// loud degradation, relayed from the supervisor (nil = not in
@@ -348,25 +358,26 @@ func buildStatuszHandler(
 			// the slice above is the swallowed empty result. Pointer
 			// so older pods (which never set it) stay interpretable
 			// as "no signal" by API readers, never as false.
-			SessionsOK:          &sessionsOK,
-			LastError:           "",
-			AgentType:           "opencode", // opencode path only; the pi branch renders buildPiStatuszHandler
-			AgentVersion:        version,
-			UptimeSeconds:       int(time.Since(startedAt).Seconds()),
-			Disk:                sys.disk(),
-			Memory:              sys.memory(),
-			CPU:                 sys.cpu(),
-			RelayFreeModels:     RelayFreeModelsState(),
-			OldestBusySeconds:   oldest,
-			BusyAges:            ages,
-			LastProgressSeconds: lastProgress,
-			Context:             contextUsage,
-			MemoryPressure:      pressure,
-			Warnings:            modelResolutionWarnings(modelWarnPath),
-			SpawnedRev:          spawnedRev,
-			Degraded:            degraded,
-			Relay:               relay,
-			Supervisor:          supervisor,
+			SessionsOK:              &sessionsOK,
+			LastError:               "",
+			AgentType:               "opencode", // opencode path only; the pi branch renders buildPiStatuszHandler
+			AgentVersion:            version,
+			UptimeSeconds:           int(time.Since(startedAt).Seconds()),
+			Disk:                    sys.disk(),
+			Memory:                  sys.memory(),
+			CPU:                     sys.cpu(),
+			RelayFreeModels:         RelayFreeModelsState(),
+			OldestBusySeconds:       oldest,
+			BusyAges:                ages,
+			LastProgressSeconds:     lastProgress,
+			Context:                 contextUsage,
+			MemoryPressure:          pressure,
+			MemorySourceUnavailable: memBlind,
+			Warnings:                modelResolutionWarnings(modelWarnPath),
+			SpawnedRev:              spawnedRev,
+			Degraded:                degraded,
+			Relay:                   relay,
+			Supervisor:              supervisor,
 		}
 		// Am. 3b: the landed-where-read invariant — wired by
 		// wireHTTPServers from the runtime writer (harness-keyed at the
@@ -820,7 +831,9 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	if deps.harnessStatus != nil {
 		statuszHandler = buildPiStatuszHandler(deps, configLanded, seamRouting)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
+		truth := busyTruthFrom(deps.stateAuthority)
+		setLiveBusyTruth(truth)
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, truth, deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 
@@ -876,9 +889,21 @@ func startBackgroundLoops(bgCtx context.Context, bgWg *sync.WaitGroup, deps serv
 	// harness-status poller feeds the readiness cache; sidecar_pi.go)
 	// and skips the opencode-shaped SSE/refresh loops below — there is
 	// no opencode on the other end of deps.client to subscribe to.
+	// tsk-rainy-gondola-exhales: the MCP storage tools serve on every
+	// harness (pi reports present:false); the loop is opencode-only.
+	setOpencodeStorageEngine(deps.ocStorage)
+
 	if deps.harnessStatus != nil && deps.piPoller != nil {
 		piSidecarLoops(bgCtx, bgWg, deps, deps.piPoller)
 		return
+	}
+
+	if deps.ocStorage != nil {
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			runOpencodeStorageLoop(bgCtx, deps.ocStorage, func() bool { return trackerHasBusyOrUnknown(deps.sseTracker) })
+		}()
 	}
 
 	bgWg.Add(1)

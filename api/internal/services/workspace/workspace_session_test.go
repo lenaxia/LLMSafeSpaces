@@ -5,11 +5,14 @@ package workspace
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -44,8 +47,13 @@ func (m *mockSessionIndex) DeleteByWorkspace(ctx context.Context, workspaceID st
 func (m *mockSessionIndex) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
-func (m *mockSessionIndex) MarkSessionDeleted(ctx context.Context, workspaceID, sessionID string) error {
+func (m *mockSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
 	return m.Called(ctx, workspaceID, sessionID).Error(0)
+}
+func (m *mockSessionIndex) CleanTombstoned(ctx context.Context, workspaceID string) (int64, error) {
+	args := m.Called(ctx, workspaceID)
+	n, _ := args.Get(0).(int64)
+	return n, args.Error(1)
 }
 func (m *mockSessionIndex) UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error {
 	return m.Called(ctx, workspaceID, sessionID, title).Error(0)
@@ -134,7 +142,6 @@ func TestRenameSession_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "New Name").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.RenameSession(context.Background(), "user-1", "ws-1", "s1", "New Name")
 	assert.NoError(t, err)
@@ -186,7 +193,6 @@ func TestMarkSessionSeen_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.MarkSessionSeen(context.Background(), "user-1", "ws-1", "s1")
 	assert.NoError(t, err)
@@ -279,13 +285,44 @@ func TestSetSessionArchived_NotIndexed_NotFoundPropagates(t *testing.T) {
 	assert.Equal(t, 404, apiErr.StatusCode())
 }
 
-// Register: design 0066 registration seam (dispatched so wiring pins
-// can assert on it).
-func (m *mockSessionIndex) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
-	return m.Called(ctx, workspaceID, sessionID, harnessType).String(0)
+// Create / Observe / Reap: the ID1 registry seams (dispatched so wiring
+// pins can assert on them).
+func (m *mockSessionIndex) Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID, birth)
+	return args.String(0), args.Error(1)
+}
+
+func (m *mockSessionIndex) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	return m.Called(ctx, workspaceID, sessionID).String(0)
+}
+
+func (m *mockSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
 
 // ResolveShortID: the #1817 piece-3 read-only seam (no mint in this mock).
 func (m *mockSessionIndex) ResolveShortID(_ string, _ string) string {
 	return ""
+}
+
+// S4: a /seen or /title on a deleted (tombstoned) session is a 404, not
+// a server fault — and the refused write mints nothing.
+func TestSessionWrites_TombstonedSessionIsNotFound(t *testing.T) {
+	f := newFixture(t)
+	si := &mockSessionIndex{}
+	f.svc.SetSessionIndex(si)
+	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{
+		ID: "ws-1", UserID: "user-1",
+	}, nil)
+	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(types.ErrSessionTombstoned)
+	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "late").Return(types.ErrSessionTombstoned)
+
+	for name, err := range map[string]error{
+		"seen":   f.svc.MarkSessionSeen(context.Background(), "user-1", "ws-1", "s1"),
+		"rename": f.svc.RenameSession(context.Background(), "user-1", "ws-1", "s1", "late"),
+	} {
+		var apiErr *apierrors.APIError
+		require.True(t, errors.As(err, &apiErr), "%s: typed API error, got %v", name, err)
+		assert.Equal(t, http.StatusNotFound, apiErr.StatusCode(), name)
+	}
 }

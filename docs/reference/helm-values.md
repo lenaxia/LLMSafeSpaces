@@ -84,14 +84,9 @@ Rendered into a ConfigMap. Sensitive fields (passwords, JWT secret) come from th
 !!! note "JWT iss/aud (v0.3.0)"
     JWTs now carry explicit `iss` and `aud` claims, minted from these values and validated on every parse. Pre-fix tokens carried only `sub/jti/exp/iat`, so any service sharing the same HMAC secret could mint accepted tokens. Pre-fix tokens are rejected after upgrade; rotation is fast (24h default lifetime).
 
-#### `api.config.rateLimiting`
+#### Rate limiting (no Helm value)
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `api.config.rateLimiting.enabled` | bool | `true` | Enable Redis-backed rate limiting. |
-| `api.config.rateLimiting.limits.default` | object | `{requests: 1000, window: 1h}` | Global default. |
-| `api.config.rateLimiting.limits.create_workspace` | object | `{requests: 100, window: 1h}` | Per-user workspace creation. |
-| `api.config.rateLimiting.limits.execute_code` | object | `{requests: 500, window: 1h}` | Code execution endpoint. |
+`api.config.rateLimiting` was removed (settings audit S6, F15): the `rateLimiting.*` instance settings always overrode it (`enabled: false` could not disable the limiter) and `limits` was never read. Configure the global limiter in `/admin/settings` → Rate Limiting; it is read per request. Under the default `token_bucket` strategy `rateLimiting.defaultLimit` is requests **per second per API replica**.
 
 #### `api.config.security`
 
@@ -291,6 +286,16 @@ Disabled by default. Enable on green-field Postgres where the role+DB don't exis
 | `networkPolicy.enabled` | bool | `true` | Master toggle. Ships `workspace-default-deny-ingress` and `workspace-egress`. **Threat model A2 requires SOME default-deny** — if you disable this, document the equivalent control. |
 | `networkPolicy.workspaceEgress.enabled` | bool | `true` | Workspace egress NetworkPolicy. Disable **only** when a CNI-native policy (Cilium CNP, Calico GNP) enforces a strict FQDN allowlist — otherwise pods have no egress restriction. The K8s NP allows `0.0.0.0/0` which would union-defeat a Cilium CNP. |
 | `networkPolicy.workspaceEgress.mode` | string | `public` | Egress posture (#821): `public` = legacy 0.0.0.0/0-minus-blocked-CIDRs deny-list (staged default); `allowlist` = explicit destination allowlist (no general public rule; DNS + API relay + optional relay-router + the CIDR groups below). Invalid values fail the render. |
+| `networkPolicy.workspaceEgress.externalPolicies` | list | `[]` | Replacement policies (`{kind: NetworkPolicy\|CiliumNetworkPolicy, name}`) in the workspace namespace. With `workspaceEgress.enabled=false` the render fails unless this is set or `networkPolicy.cilium.enabled=true`. The controller holds workspace pods until each exists. |
+| `networkPolicy.profile` | string | `""` | `production` requires `networkPolicy.enabled` and non-empty `clusterCIDRs.vpc/node/pod/service`. |
+| `networkPolicy.clusterCIDRs.{vpc,node,pod,service,kubeAPIServer}` | list | `[]` | The cluster's own ranges (IPv4/IPv6), subtracted from the workspace internet rules and denied by the Cilium deny. |
+| `networkPolicy.blockedEgressCIDRsV6` | list | ULA, link-local, loopback, multicast | IPv6 ranges subtracted from `::/0` (ULA includes the IMDS `fd00:ec2::254`). |
+| `networkPolicy.cilium.enabled` | bool | `false` | Always render the non-widening CiliumNetworkPolicy `<release>-workspace-internal-deny` (egressDeny on nodes, kube API, internal CIDRs, non-platform pods, DNS to the world). |
+| `networkPolicy.cilium.internalDeny.allowedNamespaces` | list | `[]` | Namespaces whose pods an allow policy may still grant (e.g. `kubernetes-mcp`). |
+| `networkPolicy.cilium.internalDeny.allowedReleaseComponents` | list | `[api, relay-router, workspace-dns]` | Release-namespace `app.kubernetes.io/component` values not denied. |
+| `workspaceDNS.enabled` | bool | `true` | Workspace-only CoreDNS that refuses DNS-rebind names; workspace pods get `dnsPolicy: None` pointing at it. |
+| `workspaceDNS.rebindZones` / `extraBlockedZones` | list | wildcard-IP zones / `[]` | Zones where hex/IPv6 address spellings are refused too / zones refused outright. |
+| `workspaceDNS.legacyClusterDNSEgress` | bool | `false` | Rollout lever: also allow DNS to kube-dns (for pods created before the resolver). Skips the rebind refusal while on. |
 | `networkPolicy.workspaceEgress.allowlist.llmCIDRs` | list | `[]` | Data-plane group: LLM inference endpoint CIDRs (direct-to-Zen, provider APIs), rendered on TCP 443/80 in `allowlist` mode. Resolve CDN-fronted endpoints at deploy time. |
 | `networkPolicy.workspaceEgress.allowlist.tooling.enabled` | bool | `true` | Tooling group toggle — the #821 data-plane/tooling split. `false` yields an LLM/relay-only egress posture. |
 | `networkPolicy.workspaceEgress.allowlist.tooling.cidrs` | list | `[]` | Tooling group: package-registry + git-host CIDRs, rendered on TCP 443/80 in `allowlist` mode when `tooling.enabled=true`. |
@@ -417,6 +422,8 @@ The MCP server (stdio/SSE). Delegates auth to the API.
 | `email.baseUrl` | string | `""` | Public origin for email body links. Must match the frontend ingress host. |
 
 For SES, configure IRSA via `serviceAccount.api.annotations` (`eks.amazonaws.com/role-arn`). No static AWS credentials stored.
+
+These values are the only email configuration: the admin settings page shows them read-only (`email.*`, "Not configured" when empty) and refuses edits with `409`.
 
 ## `oidc` (per-org SSO plumbing — Epic 43)
 

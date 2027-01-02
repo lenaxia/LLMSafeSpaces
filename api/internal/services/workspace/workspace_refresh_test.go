@@ -27,7 +27,7 @@ import (
 )
 
 // RefreshWorkspaceCompute re-syncs a workspace CRD with the platform's current
-// defaults (resources, security level, max active sessions — NOT the storage
+// defaults (resources and max active sessions — NOT the security level (S6 / F16) or the storage
 // class, settings audit S5 / F9: the PVC class is immutable) and
 // bumps spec.restartGeneration so the controller rebuilds the pod — picking up
 // the latest image version (resolved from the RuntimeEnvironment CR at build
@@ -62,7 +62,7 @@ func TestRefreshWorkspaceCompute_Active_OverwritesResourcesAndBumpsGeneration(t 
 			ws.Spec.Resources != nil &&
 			ws.Spec.Resources.CPU == "1000m" &&
 			ws.Spec.Resources.Memory == "2Gi" &&
-			ws.Spec.SecurityLevel == "high" &&
+			ws.Spec.SecurityLevel == "standard" && // F16: no longer re-stamped from a setting
 			// Settings audit S5 / F9: the PVC's class is immutable, so
 			// refresh must NOT rewrite the CRD's class (drift).
 			ws.Spec.Storage.StorageClassName == "slow-hdd" &&

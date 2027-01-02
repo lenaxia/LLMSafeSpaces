@@ -370,9 +370,14 @@ func (s *BoardSuite) TestDepose_EnumeratedRefusals() {
 
 	// The foreign owner never deposes (R7 ownership; the agent seam's
 	// workspace binding is the same class — resolution scopes first).
+	// PR #2644: the foreign refusal is the existence-hiding 404, never a
+	// 403 that confirms the id exists.
 	_, err = s.svc.DeposeTask(ctx, board.Actor{Kind: board.ActorUser, UserID: "user-other", Surface: board.SurfaceAgentManager, WorkspaceID: ws}, "", backlog.ShortID, deposePtr(), "")
-	require.ErrorAs(s.T(), err, &guard)
-	require.Equal(s.T(), board.GuardAuthz, guard.Code)
+	var nf *board.NotFoundError
+	require.ErrorAs(s.T(), err, &nf)
+	require.Equal(s.T(), "task", nf.Item)
+	require.Equal(s.T(), backlog.ShortID, nf.Identifier)
+	require.Empty(s.T(), nf.Suggestions, "a foreign refusal never suggests")
 }
 
 // newDeposeService builds the depose-test service: spawner (assignee

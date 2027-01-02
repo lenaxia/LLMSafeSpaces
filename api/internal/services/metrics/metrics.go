@@ -297,6 +297,26 @@ func RecordAuthFailure(reason string) {
 	authFailuresTotal.WithLabelValues(reason).Inc()
 }
 
+// passwordResetRevocationFailuresTotal counts password resets whose
+// session revocation (RevokeAllUserSessions) failed: the password changed
+// but outstanding sessions may still be valid. Security signal — any
+// non-zero rate warrants paging.
+var passwordResetRevocationFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "llmsafespaces_password_reset_session_revocation_failures_total",
+	Help: "Password resets whose revocation of the user's outstanding sessions failed.",
+})
+
+// RecordPasswordResetRevocationFailure increments the password-reset
+// session-revocation failure counter.
+func RecordPasswordResetRevocationFailure() {
+	passwordResetRevocationFailuresTotal.Inc()
+}
+
+// PasswordResetRevocationFailures exposes the counter for test assertions.
+func PasswordResetRevocationFailures() prometheus.Counter {
+	return passwordResetRevocationFailuresTotal
+}
+
 // RecordSessionCompleted records a completed inference session.
 // durationSeconds is the elapsed time from first message to idle status.
 // RecordSessionCompleted records a completed inference session duration.

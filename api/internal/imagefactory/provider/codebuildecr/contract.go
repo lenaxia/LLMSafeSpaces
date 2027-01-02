@@ -21,6 +21,15 @@ const (
 	// task writes it, and only after both platforms are pushed.
 	EnvImageTag = "IMAGE_TAG"
 
+	// EnvBaseContext is the optional base-mirror override (story S7,
+	// mirror.go): "<FROM ref>=docker-image://<ECR mirror ref>". It is sent
+	// only when baseMirror covers the request's base, and IAM allows the
+	// name only when the CDK stack deploys the mirror
+	// (imageFactoryBaseMirrorEnabled), so enabling it in the provider
+	// before the stack is an AccessDenied (ErrUnauthorized) at dispatch,
+	// never a silent no-op.
+	EnvBaseContext = "BASE_CONTEXT"
+
 	// ExportedDigest is the variable the merge task exports: the index
 	// digest it pushed. The core cross-checks it against the registry,
 	// which stays authoritative (§3.11).
@@ -42,6 +51,11 @@ const (
 // (§5.10, OnlyContractEnvNames). There is no ARCHS variable: the graph
 // always builds both platforms.
 var EnvNames = []string{EnvBuildID, EnvImageRepo, EnvImageTag}
+
+// OptionalEnvNames are sent after EnvNames, only when they apply (design
+// §5.8, story S7). IAM's OnlyContractEnvNames allows them only on a stack
+// that deploys the base mirror.
+var OptionalEnvNames = []string{EnvBaseContext}
 
 // taskPlatforms maps a build task identifier to the platform it builds
 // natively (LINUX_CONTAINER = x86_64, ARM_CONTAINER = Graviton). It is

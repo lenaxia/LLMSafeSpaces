@@ -274,6 +274,9 @@ func newSupervisorControlServer(addr string, adapter *managedProcAdapter, upload
 	// #1808: the supervisor also owns the fs-audit engine (the RW PVC
 	// view — the sidecar forwards fs_audit over this socket).
 	srv.fsAudit = newFsAuditEngine()
+	// tsk-rainy-gondola-exhales: the opencode data-dir storage engine
+	// (the sidecar forwards storage_report / storage_gc here).
+	srv.ocStorage = localOpencodeStorage()
 	srv.legacyScrubSnapshot = func() *agentd.LegacyScrubHealth {
 		if tr := supervisorLegacyScrub.Load(); tr != nil {
 			return tr.snapshot()
@@ -549,6 +552,11 @@ func (a *managedProcAdapter) SetSpawnEnv(env map[string]string) {
 // loop's first preSpawn (an extra boot files pull would double boot I/O
 // for zero semantic gain).
 func (a *managedProcAdapter) preSpawn() {
+	// tsk-rainy-gondola-exhales: the OFFLINE storage window — the
+	// previous child is reaped, the next not yet built, so this is the
+	// one place the db conversion VACUUM may run (bounded; the engine
+	// still refuses when any process holds the db open).
+	opencodeStoragePreSpawn()
 	a.coreOrInit().BeforeChildSpawn()
 }
 

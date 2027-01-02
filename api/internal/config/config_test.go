@@ -761,6 +761,7 @@ func TestConfig_Canary_EnabledWithoutClassesFailsClosed(t *testing.T) {
 // in Load's viper layer).
 func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_ATTEMPTSCAP", "5")
+	t.Setenv("LLMSAFESPACES_BOARD_REVIEWROUNDCAP", "7")
 	t.Setenv("LLMSAFESPACES_BOARD_LEASESECONDS", "42")
 	t.Setenv("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS", "43")
 	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "7")
@@ -782,10 +783,13 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_MAXNODESPEREPIC", "80")
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONCAP", "25")
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS", "1800")
+	t.Setenv("LLMSAFESPACES_BOARD_ROUTINESESSIONCAP", "12")
+	t.Setenv("LLMSAFESPACES_BOARD_ROUTINESESSIONGRACESECONDS", "900")
 
 	cfg := &Config{Board: struct {
 		Enabled                     bool `mapstructure:"enabled"`
 		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		ReviewRoundCap              int  `mapstructure:"reviewRoundCap"`
 		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
 		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`
@@ -809,6 +813,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		RoutineSessionCap           int  `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs     int  `mapstructure:"routineSessionGraceSeconds"`
 		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
@@ -822,7 +828,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600, NoAdvanceHeartbeatCap: 3}}
 	applyBoardEnvOverrides(cfg)
 
-	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.LeaseSeconds != 42 ||
+	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.ReviewRoundCap != 7 || cfg.Board.LeaseSeconds != 42 ||
 		cfg.Board.HeartbeatLapseSeconds != 43 ||
 		cfg.Board.NoAdvanceHeartbeatCap != 7 ||
 		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.QuietWakeSeconds != 600 || cfg.Board.DeadClaimGraceSeconds != 450 ||
@@ -831,7 +837,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		cfg.Board.ThrottleBackoffSeconds != 77 || cfg.Board.FailureBackoffSeconds != 120 || cfg.Board.DRRQuantum != 2 || cfg.Board.SweepSeconds != 15 ||
 		cfg.Board.UserClaimCap != 12 || cfg.Board.GlobalClaimCap != 96 ||
 		cfg.Board.MaxEdgesPerNode != 20 || cfg.Board.MaxNodesPerEpic != 80 ||
-		cfg.Board.WorkerSessionCap != 25 || cfg.Board.WorkerSessionGraceSecs != 1800 {
+		cfg.Board.WorkerSessionCap != 25 || cfg.Board.WorkerSessionGraceSecs != 1800 ||
+		cfg.Board.RoutineSessionCap != 12 || cfg.Board.RoutineSessionGraceSecs != 900 {
 		t.Fatalf("board env overrides not applied: %+v", cfg.Board)
 	}
 }
@@ -875,6 +882,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 	cfg := &Config{Board: struct {
 		Enabled                     bool `mapstructure:"enabled"`
 		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		ReviewRoundCap              int  `mapstructure:"reviewRoundCap"`
 		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
 		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`
@@ -898,6 +906,8 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		RoutineSessionCap           int  `mapstructure:"routineSessionCap"`
+		RoutineSessionGraceSecs     int  `mapstructure:"routineSessionGraceSeconds"`
 		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`

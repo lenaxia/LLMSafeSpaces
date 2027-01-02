@@ -17,7 +17,7 @@
 #   - broken Helm templates / undefined values          (helm-render)
 #   - migrations that don't apply / round-trip cleanly  (migration-safety-docker,
 #                                                        SQL-staged + docker only)
-#   - secrets accidentally committed                    (gitleaks, optional)
+#   - secrets in the staged diff                        (gitleaks, optional)
 #
 # Wired up by `make install-hooks`. Each gate runs from a Make target so the
 # enforcement logic has one source of truth (Makefile).
@@ -326,8 +326,12 @@ else
     show_skip "migration-safety-docker" "no .sql files staged"
 fi
 
-# Gitleaks (secrets in working tree). Always runs — cheap (~3s) and a
-# secret can be introduced by ANY filetype, including markdown.
+# Gitleaks (secrets in the STAGED diff only — `make gitleaks` runs
+# `gitleaks protect --staged`). Always runs — seconds, and a secret can be
+# introduced by ANY filetype, including markdown. It must NOT walk history:
+# a full-history scan takes minutes and its findings live in immutable
+# commits no new commit can fix, so it would block every commit. History
+# is scanned by the security-scan workflow's gitleaks-history job.
 if command -v gitleaks >/dev/null 2>&1; then
     run_gate "gitleaks" "gitleaks" \
         "Possible secret detected in your changes. Either:

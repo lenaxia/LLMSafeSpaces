@@ -192,6 +192,9 @@ func TestMetricsScrape_Completeness(t *testing.T) {
 		// canary signal for the would-be-hang class (same blindness
 		// argument as the orphan counter above).
 		"llmsafespaces_answer_budget_exceeded_total",
+		// tsk-spatial-coach-picnics: a latched Stop answered 200, so a
+		// failed abort shows only here.
+		"llmsafespaces_stop_latch_abort_failures_total",
 	} {
 		assert.Contains(t, string(body), name, "metric scrapes")
 	}
@@ -341,4 +344,17 @@ func TestAnswerBudgetMetric_FunnelAdvances(t *testing.T) {
 	recordSessionStateMetrics(wsID, b)
 	assert.Equal(t, 2.0, testutil.ToFloat64(sessionStateMetrics.answerBudgetExceeded),
 		"the recreated authority's new expiry advances the counter by exactly its delta")
+}
+
+// TestStopLatchAbortMetric_DeltaBridge pins the latched-abort failure
+// counter's delta convention (tsk-spatial-coach-picnics): the first scrape
+// carries the cumulative, a re-scrape adds nothing, and an authority
+// recreation (cumulative below the baseline) never double-counts.
+func TestStopLatchAbortMetric_DeltaBridge(t *testing.T) {
+	ws := "ws-stop-latch-funnel"
+	assert.EqualValues(t, 2, stopLatchAbortDelta(ws, 2))
+	assert.EqualValues(t, 0, stopLatchAbortDelta(ws, 2))
+	assert.EqualValues(t, 1, stopLatchAbortDelta(ws, 3))
+	assert.EqualValues(t, 0, stopLatchAbortDelta(ws, 0), "a fresh authority's zero resets the baseline")
+	assert.EqualValues(t, 1, stopLatchAbortDelta(ws, 1))
 }

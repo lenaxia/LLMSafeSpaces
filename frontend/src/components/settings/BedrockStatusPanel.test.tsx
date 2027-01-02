@@ -71,6 +71,14 @@ describe("BedrockStatusPanel", () => {
     await waitFor(() =>
       expect(screen.getByText(/Enabled and seeded disagree/)).toBeInTheDocument()
     );
+    // Settings audit F14: the seed runs only at API start, so the
+    // warning must say a restart applies it — not "refresh in a moment"
+    // (refreshing never clears it) and not "the setting below" (it lives
+    // on another page).
+    const warning = screen.getByText(/Enabled and seeded disagree/);
+    expect(warning.textContent).toMatch(/API restart/);
+    expect(warning.textContent).not.toMatch(/Refresh in a moment/);
+    expect(warning.textContent).not.toMatch(/setting below/);
   });
 
   it("refreshes on button click", async () => {

@@ -1157,6 +1157,31 @@ func (s *Service) ListStaleForeignBuilds(ctx context.Context, activeProvider str
 	return scanBuilds(rows, "list stale foreign builds")
 }
 
+// CountInFlightBuilds counts builds still in 'dispatched', across every
+// provider (the admin factory health view, image-factory design §8 S5).
+func (s *Service) CountInFlightBuilds(ctx context.Context) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM image_factory_builds WHERE status = 'dispatched'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count in-flight builds: %w", err)
+	}
+	return n, nil
+}
+
+// ListRecentBuilds returns up to limit builds, newest first (the admin
+// build view; it carries the admin-only columns, so its only caller is
+// an AdminGuard'd route).
+func (s *Service) ListRecentBuilds(ctx context.Context, limit int) ([]imagefactory.Build, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+buildColumns+` FROM image_factory_builds
+		  ORDER BY started_at DESC, id
+		  LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent builds: %w", err)
+	}
+	return scanBuilds(rows, "list recent builds")
+}
+
 func scanBuilds(rows *sql.Rows, op string) ([]imagefactory.Build, error) {
 	defer func() { _ = rows.Close() }()
 	var out []imagefactory.Build

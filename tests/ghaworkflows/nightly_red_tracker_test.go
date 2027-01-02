@@ -219,6 +219,7 @@ func TestNightlyRedTrackerWiredIntoScheduledLanes(t *testing.T) {
 	for _, lane := range []struct{ file, job, label string }{
 		{".github/workflows/e2e-nightly.yml", "e2e-kind", "e2e-nightly-red"},
 		{".github/workflows/us2-kind-integration.yml", "us2-kind", "us2-kind-red"},
+		{".github/workflows/pi-e2e.yml", "pi-e2e", "pi-e2e-red"},
 	} {
 		body := readFile(t, filepath.Join(repoRoot(t), lane.file))
 		i := strings.Index(body, "\n  track-red:\n")

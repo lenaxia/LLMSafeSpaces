@@ -25,6 +25,10 @@ package main
 //   - NOT busy — the aggregator's settle-contract busy truth (an
 //     in-flight turn is never reaped; agent_settled is the only idle
 //     transition, pi_state.go's recorded contract);
+//   - no queued input — pi's steering/follow-up queue is in memory
+//     only, and after an abort the child sits idle holding the
+//     re-queued messages; releasing it would drop them
+//     (tsk-level-seasoning-seizes);
 //   - no recent command — a command that arrived through the handle
 //     (the bridge's rpc path) within the window marks the child
 //     spoken-for. This is the prompt-race guard: between the prompt's
@@ -223,11 +227,11 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 	slices.SortFunc(cands, func(a, b reapCandidate) int {
 		return strings.Compare(a.id, b.id)
 	})
-	busy := p.agg.busySessions()
+	busy := p.agg.unreleasableSessions()
 	released := 0
 	for _, c := range cands {
 		if busy[c.id] {
-			continue // an in-flight turn is never reaped
+			continue // an in-flight turn, or a child holding queued input, is never reaped
 		}
 		// The prompt-race guard: a command that arrived through the
 		// handle within the idle window marks the child spoken-for
@@ -316,10 +320,10 @@ func (p *processPerSessionPolicy) reapSpokenFor(c reapCandidate, now time.Time) 
 	if same {
 		lastCommand = s.lastCommandTime()
 	}
-	// busySession takes the aggregator's leaf mutex under the policy
+	// unreleasableSession takes the aggregator's leaf mutex under the policy
 	// lock — one-way ordering (nothing on the aggregator's paths takes
 	// the policy's), the p.mu → s.mu order Attach already holds.
-	busy := p.agg.busySession(c.id)
+	busy := p.agg.unreleasableSession(c.id)
 	p.mu.Unlock()
 	if !same {
 		p.log.Debug("pi idle-child reap: candidate left the map mid-pass (snapshot stale; next pass re-evaluates)",

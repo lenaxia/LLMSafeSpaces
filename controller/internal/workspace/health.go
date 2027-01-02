@@ -349,6 +349,7 @@ func (r *WorkspaceReconciler) mirrorAgentSupervisor(ctx context.Context, ws *v1.
 			t := metav1.NewTime(rep.LastAgentRestart.At.UTC())
 			ev.At = &t
 		}
+		r.refineContainerRestart(ctx, ws, ev)
 		status.LastAgentRestart = ev
 	}
 
@@ -397,6 +398,44 @@ func (r *WorkspaceReconciler) mirrorAgentSupervisor(ctx context.Context, ws *v1.
 		"agent restarted by the supervisor (reason: %s, verdict: %s, restarts: %d, suppressed: %d)",
 		status.LastAgentRestart.Reason, verdictOrNone(status.LastAgentRestart.Verdict),
 		status.AgentRestarts, status.SuppressedRestarts)
+}
+
+// agentdReasonContainerRestart is the agentd sidecar's restart-log
+// reason for a workspace-container restart it outlived (#2596,
+// cmd/workspace-agentd RestartReasonContainerRestart): the supervisor's
+// boot id changed. agentdReasonOOM is the existing crash-attribution
+// reason the UI already labels.
+const (
+	agentdReasonContainerRestart = "container_restart"
+	agentdReasonOOM              = "oom"
+)
+
+// refineContainerRestart (#2596) attributes a container restart agentd
+// recorded: the sidecar knows only THAT the workspace container
+// restarted; kubelet knows why. When the workspace container's last
+// termination is OOMKilled the reason becomes "oom" and the last error
+// carries kubelet's record. Best-effort: a pod read failure, or a
+// termination that is not an OOM kill, keeps agentd's reason.
+func (r *WorkspaceReconciler) refineContainerRestart(ctx context.Context, ws *v1.Workspace, ev *v1.AgentRestartEvent) {
+	if ev == nil || ev.Reason != agentdReasonContainerRestart || r.Client == nil {
+		return
+	}
+	pod := &corev1.Pod{}
+	if err := r.Get(ctx, types.NamespacedName{Name: podName(ws.Name, string(ws.UID)), Namespace: ws.Namespace}, pod); err != nil {
+		return
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name != "workspace" {
+			continue
+		}
+		term := cs.LastTerminationState.Terminated
+		if term == nil || term.Reason != "OOMKilled" {
+			return
+		}
+		ev.Reason = agentdReasonOOM
+		ev.LastError = fmt.Sprintf("workspace container OOMKilled (exit code %d, restart count %d)", term.ExitCode, cs.RestartCount)
+		return
+	}
 }
 
 // supervisorStamp delegates to the CRD type's shared stamp (#1760) —

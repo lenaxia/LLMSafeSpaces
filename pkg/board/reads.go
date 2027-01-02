@@ -738,6 +738,7 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	if err := s.healthActiveLeases(ctx, userID, h); err != nil {
 		return nil, err
@@ -755,6 +756,9 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		return nil, err
 	}
 	if err := s.healthWaiting(ctx, &userID, nil, h); err != nil {
+		return nil, err
+	}
+	if err := s.healthVerdictLoops(ctx, &userID, nil, h); err != nil {
 		return nil, err
 	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
@@ -1371,6 +1375,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		ProjectSlots:         []HealthProjectSlots{},
 		AckWaits:             []HealthAckWait{},
 		Waiting:              []HealthWait{},
+		VerdictLoops:         []HealthVerdictLoop{},
 	}
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.title, t.project_id, coalesce(t.assignee_session, ''), t.lease_expires_at
@@ -1522,6 +1527,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		return nil, err
 	}
 	if err := s.healthWaiting(ctx, nil, &workspaceID, h); err != nil {
+		return nil, err
+	}
+	if err := s.healthVerdictLoops(ctx, nil, &workspaceID, h); err != nil {
 		return nil, err
 	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t

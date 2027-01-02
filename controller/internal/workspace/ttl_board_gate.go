@@ -51,8 +51,8 @@ func (r *WorkspaceReconciler) deferTTLDeletionForBoardWork(ctx context.Context, 
 		return false, clearTTLDeletionDeferral(workspace)
 	}
 
-	msg := fmt.Sprintf("TTL deletion deferred by pending board work: %d pending row(s) (%d backlog, %d in_progress, %d in_review, %d failed; %d pending_input) across %d project(s); the workspace volume is kept until they settle",
-		counts.Total, counts.Backlog, counts.InProgress, counts.InReview, counts.Failed, counts.PendingInput, counts.Projects)
+	msg := fmt.Sprintf("TTL deletion deferred by pending board work: %d pending row(s) (%d backlog, %d in_progress, %d review claim(s); %d pending_input) across %d project(s); the workspace volume is kept until they settle",
+		counts.Total, counts.Backlog, counts.InProgress, counts.ReviewClaims, counts.PendingInput, counts.Projects)
 	logger.Info("TTL deletion DEFERRED: pending board work",
 		"workspace", workspace.Name, "pendingTotal", counts.Total, "pendingProjects", counts.Projects)
 	return true, r.recordTTLDeletionDeferral(workspace, v1.ReasonIdleSuspendDeferredByBoardWork, msg)
