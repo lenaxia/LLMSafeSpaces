@@ -17,8 +17,9 @@ package ghaworkflows
 //     lives in ONE place (hack/ci-trusted-actor.sh). No
 //     pull_request_target workflow may carry such a job.
 //  2. Publishing jobs (registry / release / signing credentials, or any
-//     write grant) run GitHub-hosted, always: a literal hosted label or a
-//     matrix whose every value is a hosted label.
+//     write grant) run GitHub-hosted, always: a literal hosted label, a
+//     matrix whose every value is a hosted label, or a hosted-label
+//     expression (hostedLabelExprRe) whose every result is a hosted label.
 //  3. Least privilege: every workflow declares a top-level permissions
 //     block that is read-only; write grants live on jobs, only for the
 //     scopes allowlisted per workflow below, and never on a
@@ -159,7 +160,7 @@ var allowedJobWrites = map[string][]string{
 	"ai-comment.yml":             {"contents", "id-token", "issues", "pull-requests"},
 	"base-image.yml":             {"id-token", "packages"},
 	"ci-runner-image.yml":        {"packages"},
-	"ci.yml":                     {"packages", "pull-requests"},
+	"ci.yml":                     {"issues", "packages", "pull-requests"},
 	"docs.yml":                   {"contents"},
 	"e2e-nightly.yml":            {"issues"},
 	"flake-nightly.yml":          {"issues"},
@@ -292,6 +293,45 @@ func writeScopes(n yaml.Node) []string {
 
 var matrixRefRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$`)
 
+// A hosted-label expression picks a label by comparing matrix values:
+//
+//	${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+//
+// i.e. one or more `matrix.<key> ==|!= '<lit>' && '<label>' ||` arms and a
+// final '<label>'. Every label it can evaluate to is a string literal, so
+// checking each against hostedLabels proves the job stays GitHub-hosted
+// whatever the (possibly dynamic) matrix binds. Nothing else is accepted:
+// no vars., needs., inputs. or functions, and no key naming a runner.
+var (
+	hostedLabelExprRe = regexp.MustCompile(`^\$\{\{\s*((?:matrix\.[A-Za-z0-9_-]+\s*[!=]=\s*'[^']*'\s*&&\s*'[^']*'\s*\|\|\s*)+)'([^']*)'\s*\}\}$`)
+	hostedLabelArmRe  = regexp.MustCompile(`matrix\.([A-Za-z0-9_-]+)\s*[!=]=\s*'([^']*)'\s*&&\s*'([^']*)'`)
+)
+
+// classifyHostedLabelExpr reports whether v is a hosted-label expression,
+// and why not when it is not.
+func classifyHostedLabelExpr(v string) (bool, string) {
+	m := hostedLabelExprRe.FindStringSubmatch(v)
+	if m == nil {
+		return false, "unrecognized runs-on " + v + " (an expression must be `matrix.<key> == '<x>' && '<hosted>' || '<hosted>'`)"
+	}
+	labels := []string{m[2]}
+	for _, arm := range hostedLabelArmRe.FindAllStringSubmatch(m[1], -1) {
+		if strings.Contains(strings.ToLower(arm[1]), "runner") {
+			return false, "runs-on expression " + v + " selects on matrix." + arm[1] + "; a runner-valued matrix key is not a provable label"
+		}
+		if selfHostedLabels[arm[2]] {
+			return false, "runs-on expression " + v + " mentions self-hosted label " + arm[2]
+		}
+		labels = append(labels, arm[3])
+	}
+	for _, l := range labels {
+		if !hostedLabels[l] {
+			return false, "runs-on expression " + v + " can evaluate to " + l + ", not a GitHub-hosted label"
+		}
+	}
+	return true, ""
+}
+
 // hostedCarveOutRe: a heavy job whose matrix cells with key in a list of
 // values stay on a literal GitHub-hosted label, in front of the shared
 // trusted expression the other cells follow:
@@ -408,7 +448,10 @@ func classifyRunsOn(j shJob) (runnerClass, string) {
 		}
 		return runnerHosted, v
 	}
-	return runnerUnknown, "unrecognized runs-on " + v
+	if ok, why := classifyHostedLabelExpr(v); !ok {
+		return runnerUnknown, why
+	}
+	return runnerHosted, v
 }
 
 func isPublishing(w loadedWorkflow, j shJob) (bool, string) {
@@ -571,6 +614,55 @@ func TestSelfHosted_FlakeNightlyPrivilegedProfilesStayHosted(t *testing.T) {
 	for _, p := range []string{"gomaxprocs1", "cpuquota", "netlag"} {
 		if !seen[p] {
 			t.Errorf("flake-nightly.yml legs: no %s profile", p)
+		}
+	}
+}
+
+// TestSelfHosted_HostedLabelExpression: a publishing job may pick its
+// label with an expression only when every label it can evaluate to is a
+// GitHub-hosted literal. Anything that could reach the runner variable or
+// a self-hosted label classifies as non-hosted, which
+// TestSelfHosted_PublishingHostedLiteralOnly reports for a publishing job.
+func TestSelfHosted_HostedLabelExpression(t *testing.T) {
+	job := func(runsOn string) shJob {
+		var j shJob
+		src := "runs-on: " + runsOn + "\n" +
+			"permissions:\n  contents: read\n  packages: write\n" +
+			"strategy:\n  matrix:\n    include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}\n" +
+			"steps:\n  - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0\n"
+		if err := yaml.Unmarshal([]byte(src), &j); err != nil {
+			t.Fatalf("%s: %v", runsOn, err)
+		}
+		return j
+	}
+	w := loadedWorkflow{name: "synthetic.yml"}
+	for _, tc := range []struct {
+		runsOn string
+		hosted bool
+	}{
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, true},
+		{`"${{ matrix.platform != 'linux/amd64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"`, true},
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || matrix.os == 'x' && 'ubuntu-22.04' || 'ubuntu-24.04' }}"`, true},
+		{`"${{ matrix.platform == 'linux/arm64' && 'llmsafespaces-ci' || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'llmsafespaces-ci' }}"`, false},
+		{`"${{ matrix.platform == 'llmsafespaces-ci' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ vars.CI_RUNNER != '' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && vars.CI_RUNNER || 'ubuntu-latest' }}"`, false},
+		{`"${{ needs.changes.outputs.arm64 == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ github.actor == 'lenaxia' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}"`, false},
+		{`"${{ matrix.runner == 'ubuntu-latest' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}"`, false},
+		{`"${{ matrix.platform == 'linux/arm64' && matrix.runner || 'ubuntu-latest' }}"`, false},
+		{`"${{ format('{0}', 'ubuntu-latest') }}"`, false},
+		{`"${{ 'ubuntu-latest' }}"`, false},
+	} {
+		j := job(tc.runsOn)
+		if pub, _ := isPublishing(w, j); !pub {
+			t.Fatalf("%s: synthetic job is not classified as publishing", tc.runsOn)
+		}
+		class, detail := classifyRunsOn(j)
+		if got := class == runnerHosted; got != tc.hosted {
+			t.Errorf("runs-on %s: hosted=%v (%s), want %v", tc.runsOn, got, detail, tc.hosted)
 		}
 	}
 }
