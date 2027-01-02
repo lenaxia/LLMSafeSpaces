@@ -277,6 +277,7 @@ func (b *piBridge) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
 // semantics: an existing id resumes its persisted session — the S4
 // CreateSession contract is spawn-with-id, identical here).
 func (b *piBridge) handleSessionCreate(w http.ResponseWriter, r *http.Request, id string) {
+	b.sup.agg.Revive(id)
 	if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
 		writeJSONBridge(w, attachErrorStatus(err), map[string]any{"error": err.Error()})
 		return
@@ -311,7 +312,50 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 		writeJSONBridge(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	b.sup.agg.Forget(id)
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
+}
+
+// piReadCommands are the session commands that only read state. Sent to
+// an id the bridge knows nothing about, they would spawn a fresh child
+// that answers an empty idle session.
+var piReadCommands = map[string]bool{
+	"get_state":         true,
+	"get_session_stats": true,
+	"get_entries":       true,
+}
+
+// sessionAbsent reports the definitive not-found for a session command
+// (tsk-remote-marigold-triumphs). Attach spawns a child for any id, and
+// a child started for a deleted or never-created id answers get_state
+// as an empty idle session, so GetSession and every snapshot built on
+// it reported a deleted session as alive and idle. The verdict:
+//
+//   - a deleted id (Forget, not re-created since) with no persisted
+//     file is gone for every command;
+//   - a read command for an id with no persisted file and no cell (no
+//     child attached, not listed by the dir scan) is gone: the session
+//     never existed here.
+//
+// Write commands for an unknown id keep attaching (spawn-with-id is how
+// a session created before a bridge restart gets its first turn). A dir
+// read failure is not a verdict: the command goes through.
+func (b *piBridge) sessionAbsent(id, command string) bool {
+	deleted := b.sup.agg.Deleted(id)
+	if !deleted && (!piReadCommands[command] || b.sup.agg.Known(id)) {
+		return false
+	}
+	files, err := piSessionFiles(b.sessionDir, id)
+	if err != nil {
+		return false
+	}
+	return len(files) == 0
+}
+
+// writeSessionNotFound answers the definitive not-found in the phrasing
+// the API-side transport types as agent.ErrSessionNotFound.
+func writeSessionNotFound(w http.ResponseWriter, id string) {
+	writeJSONBridge(w, http.StatusNotFound, map[string]any{"error": "session not found: " + id})
 }
 
 // handleSessionRelease stops the session's live child and KEEPS the
@@ -392,6 +436,10 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 	var cmd map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&cmd); err != nil {
 		http.Error(w, `{"error":"command body must be one JSON object"}`, http.StatusBadRequest)
+		return
+	}
+	if b.sessionAbsent(id, commandTypeOf(cmd)) {
+		writeSessionNotFound(w, id)
 		return
 	}
 	key := bridgeDedupeKeyOf(cmd)
@@ -608,6 +656,10 @@ func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, i
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, `{"error":"streaming unsupported"}`, http.StatusInternalServerError)
+		return
+	}
+	if b.sessionAbsent(id, "") {
+		writeSessionNotFound(w, id)
 		return
 	}
 	ch, cancel := b.hub.subscribe(id)
