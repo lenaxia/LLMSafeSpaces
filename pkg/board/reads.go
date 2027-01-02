@@ -1542,6 +1542,8 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	s.healthDefaultModel(ctx, h)
-	h.Backpressure = healthBackpressureOf([]*BoardPressure{s.BoardPressureFor(workspaceID)})
+	wsPressure := []*BoardPressure{s.BoardPressureFor(workspaceID)}
+	h.Backpressure = healthBackpressureOf(wsPressure)
+	h.Pressure = healthPressureOf(wsPressure, time.Now())
 	return h, nil
 }

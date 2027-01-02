@@ -132,6 +132,10 @@ type boardSubMatcherDB interface {
 	// DistinctFlipEntities lists the distinct epic/project entities
 	// carrying edges (the boot latch reconciliation's perimeter).
 	DistinctFlipEntities(ctx context.Context) ([]board.FlipEntity, error)
+	// ManagerLaneEdges resolves a workspace's manager lane — every
+	// project and epic edge in the non-archived projects targeting it
+	// (the pressure notice's audience, 2027-01-02).
+	ManagerLaneEdges(ctx context.Context, workspaceID string) ([]board.SubscriptionEdge, error)
 }
 
 // boardSubMatcherCache is the TTL cache the pool-backed seam rides
@@ -286,6 +290,10 @@ func (d *boardSubMatcherPoolDB) DistinctFlipEntities(ctx context.Context) ([]boa
 	return d.store.DistinctFlipEntities(ctx)
 }
 
+func (d *boardSubMatcherPoolDB) ManagerLaneEdges(ctx context.Context, workspaceID string) ([]board.SubscriptionEdge, error) {
+	return d.store.ManagerLaneEdges(ctx, workspaceID)
+}
+
 // boardSubscriptionMatcher is the wake source.
 type boardSubscriptionMatcher struct {
 	next    board.EventPublisher // the wrapped installed leg (bus-first or v1)
@@ -397,7 +405,11 @@ const (
 	wakeNone         wakeClassKind = ""
 	wakeException    wakeClassKind = "exception"    // failed, question, gaps, generation_unhealthy, session_hung
 	wakeTerminal     wakeClassKind = "terminal"     // done, completed
-	wakeInterference wakeClassKind = "interference" // paused/resumed/archived/unarchived; backpressure_started/cleared (project-local advisories)
+	wakeInterference wakeClassKind = "interference" // paused/resumed/archived/unarchived
+	// wakeManagerLane (2027-01-02): the pressure notice — delivered to
+	// the workspace's manager lane (every project AND epic edge in the
+	// workspace's projects), filter-immune, one wake per subscriber.
+	wakeManagerLane wakeClassKind = "manager_lane"
 )
 
 // boardWakeClass is one committed row's matcher classification.
@@ -425,6 +437,9 @@ type boardWakeClass struct {
 	// question is the EPIC's. Empty = the event row's own entity.
 	askKind     string
 	askEntityID string
+	// workspaceHint is the pressure notice's workspace (the manager
+	// lane's key; empty = the project's scope).
+	workspaceHint string
 }
 
 // boardSubEventNames maps the lifecycle actions onto the closed
@@ -483,8 +498,13 @@ var boardSubCanonicalFrom = map[string]string{
 // Interference (rare): pause/resume/archive performed by another
 // session — the entity's own lifecycle events at the entity's own
 // edge (self-suppression keeps your own lifecycle writes silent).
-// The project's backpressure_started / backpressure_cleared advisories
-// (2026-12-27) ride the same local, filterable delivery.
+// Manager lane (2027-01-02): the pressure notice (pressure_notice —
+// started / continuing / lifted) reaches every project AND epic edge in
+// the workspace's projects, filter-immune, one wake per subscriber. The
+// per-project backpressure_started / backpressure_cleared rows stay the
+// audit record and are acked unread (the notice supersedes them — the
+// 2026-12-27 project-local, filterable delivery missed an orchestrator
+// that watched its epics for ~5 hours).
 //
 // Excluded by design (progress — the recorded rationale): stage_changed
 // generally, in_review entries (the auto-reviewer owns them; the worker
@@ -749,26 +769,44 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		cls.class = wakeException
 		return cls
 	case board.ActionBackpressureStarted, board.ActionBackpressureCleared:
+		// The per-project debounced transition rows (pressure_state.go,
+		// 2026-12-27) are the audit record; since 2027-01-02 the wake
+		// rides the pressure_notice row below (ONE per episode edge,
+		// manager lane). Acked unread — never a double wake.
+		return boardWakeClass{}
+	case board.ActionPressureNotice:
 		if evt.ItemKind != "project" {
 			return boardWakeClass{}
 		}
-		// The board backpressure state's debounced transitions
-		// (pressure_state.go, 2026-12-27): one row per project targeting
-		// the pressured workspace, written by the engine (system actor —
-		// never self-suppressed). LOCAL to the project's own watchers
-		// and filterable (the interference class's delivery shape): an
-		// advisory about the scheduler, not a story exception — it must
-		// not storm every epic/story watcher, and a done-only watch may
-		// narrow it away. The detail line carries the numbers.
-		// The wake renders the bare event ("project prj-… backpressure_
-		// started") — a state announcement, not a stage transition.
-		if evt.Action == board.ActionBackpressureStarted {
+		// The pressure gate's manager-lane notice (pressure_notice.go,
+		// 2027-01-02 — a 96% disk gate refused every claim mint for ~5h
+		// and the orchestrator, watching its epics, was never told). The
+		// engine writes ONE row per (workspace, episode, phase[, repeat])
+		// under the anchor project; the matcher resolves the WORKSPACE's
+		// manager lane (every project and epic edge in its projects),
+		// filter-immune. The wake renders the bare event; the detail
+		// carries the numbers, the reopen threshold, and the top space
+		// consumers.
+		var row struct {
+			Phase       string `json:"phase"`
+			WorkspaceID string `json:"workspace_id"`
+		}
+		if err := json.Unmarshal(evt.Payload, &row); err != nil {
+			return boardWakeClass{}
+		}
+		switch row.Phase {
+		case board.PressureNoticeStarted:
 			cls.event = board.SubEventBackpressureStarted
-		} else {
+		case board.PressureNoticeContinuing:
+			cls.event = board.SubEventBackpressureContinuing
+		case board.PressureNoticeLifted:
 			cls.event = board.SubEventBackpressureCleared
+		default:
+			return boardWakeClass{}
 		}
 		cls.to = cls.event
-		cls.class = wakeInterference
+		cls.class = wakeManagerLane
+		cls.workspaceHint = row.WorkspaceID
 		return cls
 	case board.ActionUserWaitRewake:
 		if evt.ItemKind != "task" {
@@ -856,6 +894,10 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 	cls := classifyBoardEvent(evt)
 	if cls.kind == "" {
 		return // ack unread: unknown action or item kind — zero matcher cost
+	}
+	if cls.class == wakeManagerLane {
+		m.handleManagerLane(ctx, evt, cls)
+		return
 	}
 	edges, err := m.db.EdgesForEntity(ctx, cls.entityID, cls.epicHint)
 	if err != nil {
@@ -987,6 +1029,57 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 	if cls.kind == board.SubEntityProject && cls.statusTo != "" {
 		_ = m.latches.SetProjectStatus(ctx, scope.workspaceID, cls.entityID, cls.statusTo)
 	}
+}
+
+// handleManagerLane delivers a pressure notice to the workspace's
+// manager lane: every project and epic edge in the workspace's
+// projects, ONE wake per subscriber (deduped here; the outbox key
+// dedupes a redelivery), filter-immune (a gate refusing every claim
+// mint is not narrowable away).
+func (m *boardSubscriptionMatcher) handleManagerLane(ctx context.Context, evt board.Event, cls boardWakeClass) {
+	scope, err := m.db.ScopeForProject(ctx, evt.ProjectID)
+	if err != nil {
+		boardSubHandleFailures.Add(1)
+		m.logger.Warn("board sub matcher: scope unresolved — this pressure notice's wake is dropped",
+			"eventID", evt.ID, "project", evt.ProjectID, "error", err.Error())
+		return
+	}
+	ws := cls.workspaceHint
+	if ws == "" {
+		ws = scope.workspaceID
+	}
+	edges, err := m.db.ManagerLaneEdges(ctx, ws)
+	if err != nil {
+		boardSubHandleFailures.Add(1)
+		m.logger.Warn("board sub matcher: manager-lane consult failed — this pressure notice's wake is dropped",
+			"eventID", evt.ID, "workspace", ws, "error", err.Error())
+		return
+	}
+	seen := map[string]bool{}
+	lane := make([]board.SubscriptionEdge, 0, len(edges))
+	for _, e := range edges {
+		if seen[e.Subscriber] {
+			continue
+		}
+		seen[e.Subscriber] = true
+		lane = append(lane, e)
+	}
+	if len(lane) == 0 {
+		m.logger.Info("board sub matcher: pressure notice has no manager-lane subscriber (the engine's log line and board_health carry it)",
+			"eventID", evt.ID, "workspace", ws)
+		return
+	}
+	in := wakeMintInput{
+		eventID:  evt.ID,
+		event:    cls.event,
+		kind:     cls.kind,
+		entityID: cls.entityID,
+		shortID:  m.shortIDFor(ctx, cls.kind, cls.entityID),
+		to:       cls.to,
+		actor:    parseBoardWakeActor(evt.Actor),
+		detail:   wakeDetailOf(evt.Payload),
+	}
+	m.mintFanOut(ctx, scope, evt, lane, in, true)
 }
 
 // latchedFrom renders a lifecycle wake's from: the entity's latched

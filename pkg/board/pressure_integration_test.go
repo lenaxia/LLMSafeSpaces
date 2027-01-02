@@ -393,3 +393,103 @@ func (s *BoardSuite) TestPin_BPE_PersonaClaimHeldUnderPressure() {
 	}
 	s.True(lapse, "after the clear the lapse is the ordinary persona_lapse reclaim")
 }
+
+// pressureNotices counts the manager-lane notice rows for a workspace
+// and phase (2027-01-02 — ONE row per episode edge, never per project).
+func (s *BoardSuite) pressureNotices(ws, phase string) int {
+	var n int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE action=$1 AND payload->>'workspace_id'=$2 AND payload->>'phase'=$3`,
+		board.ActionPressureNotice, ws, phase).Scan(&n))
+	return n
+}
+
+// BP-F (2027-01-02, cluster thread 149): the gate deferring writes ONE
+// started notice (not one per project), the top-level pressure block of
+// both board_health perimeters shows it, and the lift writes ONE lifted
+// notice. The manager lane resolves project AND epic edges in the
+// workspace's projects (the orchestrator watched its epics), never
+// story edges, never another workspace's.
+func (s *BoardSuite) TestPin_BPF_PressureNoticeAndHealthBlock() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p1 := s.seedProject(ws, 2)
+	p2 := s.seedProject(ws, 2)
+	e1 := s.seedEpic(p1, board.EpicActive)
+	t1 := s.seedTask(e1, "vip story", nil, true)
+	otherWS := s.seedWorkspace()
+	other := s.seedProject(otherWS, 2)
+
+	st := s.subStore()
+	for _, in := range []board.SubscribeInput{
+		{EntityKind: board.SubEntityEpic, EntityID: e1.ID, Subscriber: "ses-orch", Events: []string{board.SubEventCompleted}},
+		{EntityKind: board.SubEntityProject, EntityID: p2.ID, Subscriber: "ses-proj"},
+		{EntityKind: board.SubEntityTask, EntityID: t1.ID, Subscriber: "ses-story"},
+		{EntityKind: board.SubEntityProject, EntityID: other.ID, Subscriber: "ses-other"},
+	} {
+		_, err := st.Subscribe(ctx, in)
+		s.Require().NoError(err)
+	}
+	lane, err := st.ManagerLaneEdges(ctx, ws)
+	s.Require().NoError(err)
+	subs := map[string]bool{}
+	for _, e := range lane {
+		subs[e.Subscriber] = true
+	}
+	s.Equal(map[string]bool{"ses-orch": true, "ses-proj": true}, subs,
+		"the manager lane: epic + project edges in the workspace's projects only")
+
+	svc := board.NewService(s.pool, s.pressureCfg())
+	var mu sync.Mutex
+	var published []board.Event
+	svc.SetEventPublisher(func(evt board.Event) {
+		mu.Lock()
+		published = append(published, evt)
+		mu.Unlock()
+	})
+
+	s.pressurize(svc, ws)
+	s.Equal(1, s.pressureNotices(ws, board.PressureNoticeStarted), "ONE started notice per episode, not one per project")
+	s.Require().NoError(svc.ReportResourcePressure(ctx, ws, incidentPressure()))
+	s.Equal(1, s.pressureNotices(ws, board.PressureNoticeStarted), "debounced — never one per sample")
+	mu.Lock()
+	var notices int
+	for _, e := range published {
+		if e.Action == board.ActionPressureNotice {
+			notices++
+			s.Equal("project", e.ItemKind)
+			s.Contains(string(e.Payload), `"phase":"started"`)
+			s.Contains(string(e.Payload), "BOARD PRESSURE GATE DEFERRING")
+			s.Contains(string(e.Payload), "Reopens when:")
+		}
+	}
+	mu.Unlock()
+	s.Equal(1, notices, "published post-commit — the subscription matcher's feed")
+
+	for _, h := range []func() (*board.Health, error){
+		func() (*board.Health, error) { return svc.BoardHealthInWorkspace(ctx, ws) },
+		func() (*board.Health, error) { return svc.BoardHealth(ctx, testUser) },
+	} {
+		health, err := h()
+		s.Require().NoError(err)
+		s.Require().NotNil(health.Pressure, "board_health's top-level pressure block")
+		s.True(health.Pressure.Active)
+		s.True(health.Pressure.Deferring)
+		s.Equal(ws, health.Pressure.WorkspaceID)
+		s.Require().NotNil(health.Pressure.Since)
+		s.Require().NotNil(health.Pressure.CPUPct)
+		s.InDelta(100.0, *health.Pressure.CPUPct, 1e-9)
+		s.Require().NotNil(health.Pressure.MemoryPct)
+		s.InDelta(99.0, *health.Pressure.MemoryPct, 1e-9)
+		s.Len(health.Pressure.Reasons, 2)
+		s.Equal(board.PressureGated, health.Pressure.Gated)
+		s.Contains(health.Pressure.DeferringWorkspaces, ws)
+	}
+
+	s.relieve(svc, ws)
+	s.Equal(1, s.pressureNotices(ws, board.PressureNoticeLifted), "ONE lift notice")
+	health, err := svc.BoardHealthInWorkspace(ctx, ws)
+	s.Require().NoError(err)
+	s.False(health.Pressure.Deferring)
+	s.Nil(health.Pressure.Since)
+}

@@ -274,6 +274,13 @@ func TestPatternDocs_ContentPins_BoardCatalog(t *testing.T) {
 		"not its substitute",             // filing is the design conversation's output
 		"board_update_story",             // the patch-from-findings move
 		"REPLACES the full criteria set", // the replace-semantics lesson, restated
+		// Board pressure and admission (2027-01-02, cluster thread 149):
+		// where the gate shows, the manager-lane notices, what to do.
+		"top-level **`pressure`** block", // board_health's headline
+		"backpressure_continuing",        // the 30-min repeat
+		"**or an epic**",                 // the manager lane includes epic watches
+		"**top space consumers**",        // the notice says where the space went
+		"reopens by itself",              // no re-arming after the lift
 	} {
 		assert.Contains(t, full, want, "board catalog: canonical fragment %q must stay", want)
 	}

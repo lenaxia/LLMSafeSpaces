@@ -597,6 +597,15 @@ type Health struct {
 	// guard's reasons, and what is gated. Always present on both health
 	// perimeters (active=false with an empty list is the healthy shape).
 	Backpressure *HealthBackpressure `json:"backpressure,omitempty"`
+	// Pressure is the TOP-LEVEL pressure gate headline (2027-01-02: a
+	// 96% disk gate refused every claim mint for ~5h while the only
+	// surface was a field inside a board_list response): is the
+	// workspace pressure gate deferring claim mints right now, since
+	// when, each resource's percentage, the reasons, what is gated,
+	// the reopen threshold, and the top space consumers. Always present
+	// on both health perimeters (active=false, deferring=false is the
+	// healthy shape).
+	Pressure *HealthPressure `json:"pressure,omitempty"`
 	// VerdictLoops is the refused-verdict loop signal (tsk-salted-hurdle-
 	// covers, verdict_refusal.go): every in_review story with >= 2
 	// refused verdict transitions (applied=false) since it entered review
@@ -613,6 +622,42 @@ type HealthBackpressure struct {
 	// Workspaces lists every perimeter workspace with something to say
 	// (a live sample or a tracked episode); active rows first.
 	Workspaces []BoardPressure `json:"workspaces"`
+}
+
+// HealthPressure is board_health's top-level pressure block — the
+// headline of the perimeter's most relevant gated workspace (the
+// longest-deferring one; every gated workspace is listed in
+// DeferringWorkspaces).
+type HealthPressure struct {
+	// Active is the DEBOUNCED backpressure state of the headline
+	// workspace (start/clear dwell over the guard).
+	Active bool `json:"active"`
+	// Deferring is the pressure gate's verdict: claim mints into the
+	// headline workspace are being refused right now (the raw guard OR
+	// the debounced state — exactly what admissionDeferred answers).
+	Deferring bool `json:"deferring"`
+	// Since is when the gate began deferring continuously.
+	Since *time.Time `json:"since,omitempty"`
+	// DeferringSeconds is the gate's continuous deferral age.
+	DeferringSeconds *int64 `json:"deferring_seconds,omitempty"`
+	WorkspaceID      string `json:"workspace_id,omitempty"`
+	// CPUPct / MemoryPct / DiskPct are each resource's utilization
+	// percentage (0..100) from the latest sample.
+	CPUPct    *float64 `json:"cpu_pct,omitempty"`
+	MemoryPct *float64 `json:"memory_pct,omitempty"`
+	DiskPct   *float64 `json:"disk_pct,omitempty"`
+	Reasons   []string `json:"reasons"`
+	// Gated says what the deferring gate refuses (PressureGated).
+	Gated string `json:"gated,omitempty"`
+	// ReopenWhen states the reopen threshold per deferring dimension.
+	ReopenWhen []string `json:"reopen_when,omitempty"`
+	// TopConsumers are the top space consumers on the workspace volume
+	// (bounded — PressureTopConsumersMax).
+	TopConsumers        []DiskConsumer `json:"top_consumers,omitempty"`
+	TopConsumersPartial bool           `json:"top_consumers_partial,omitempty"`
+	// DeferringWorkspaces lists every perimeter workspace whose gate is
+	// deferring (the headline is the first).
+	DeferringWorkspaces []string `json:"deferring_workspaces"`
 }
 
 // HealthTruthPlane is the truth_plane health line. Degraded is true
@@ -933,9 +978,35 @@ type PressureSample struct {
 	MemSourceUnavailable bool `json:"mem_source_unavailable,omitempty"`
 	// MemSource / MemSourceReason name the reporter's memory source
 	// (local_cgroup | control_socket) and, while unavailable, why.
-	MemSource       string    `json:"mem_source,omitempty"`
-	MemSourceReason string    `json:"mem_source_reason,omitempty"`
-	At              time.Time `json:"at"`
+	MemSource       string `json:"mem_source,omitempty"`
+	MemSourceReason string `json:"mem_source_reason,omitempty"`
+	// CPUReopenBelow / MemReopenBelow / DiskReopenBelow are the
+	// reporter's hysteresis EXIT marks (fractions 0..1): a latched
+	// dimension clears only below its mark. They ride the sample so the
+	// engine's pressure notice can state the reopen threshold instead of
+	// guessing it (2027-01-02: "say what to do"). Zero on older
+	// reporters — the notice then names the band without a number.
+	CPUReopenBelow  float64 `json:"cpu_reopen_below,omitempty"`
+	MemReopenBelow  float64 `json:"mem_reopen_below,omitempty"`
+	DiskReopenBelow float64 `json:"disk_reopen_below,omitempty"`
+	// DiskTopConsumers are the largest entries directly under /workspace
+	// and /tmp ON THE WORKSPACE VOLUME (agentd measures them only while
+	// disk usage is at/above the disk exit mark, cached, with an entry
+	// and time budget — disk_consumers.go). Bounded reporter-side AND
+	// clamped engine-side (PressureTopConsumersMax). DiskTopPartial says
+	// the walk hit its budget (the sizes are lower bounds); DiskTopAt is
+	// when the measurement finished.
+	DiskTopConsumers []DiskConsumer `json:"disk_top_consumers,omitempty"`
+	DiskTopPartial   bool           `json:"disk_top_partial,omitempty"`
+	DiskTopAt        *time.Time     `json:"disk_top_at,omitempty"`
+	At               time.Time      `json:"at"`
+}
+
+// DiskConsumer is one top space consumer on the workspace volume (a
+// path directly under /workspace or /tmp, and its allocated bytes).
+type DiskConsumer struct {
+	Path  string `json:"path"`
+	Bytes uint64 `json:"bytes"`
 }
 
 // MemoryBlind reports the fail-loud state (the reporter cannot see the

@@ -599,6 +599,29 @@ spec:
               indeterminate" API log line's sampleError and
               session_index_reconcile_deferred_rows.
 
+        {{- /* 2027-01-02 (cluster thread 149): a 96% disk gate deferred
+              EVERY board claim mint into one workspace for ~5h and the only
+              surface was a board_list field. The gauge is the gate's
+              continuous deferral age (absent while the gate is open), so
+              the threshold IS the 10-minute hold — no `for` needed, and a
+              lift drops the series (the alert resolves). max by
+              workspace_id: each API replica keeps its own pressure hub. */}}
+        - alert: LLMSafeSpacesBoardPressureGateDeferring
+          expr: |
+            max by (workspace_id) (board_pressure_gate_deferring_seconds{job=~"{{ $apiJob }}"}) > 600
+          labels:
+            severity: warning
+            component: board
+          annotations:
+            summary: "Board pressure gate deferring claim mints for more than 10 minutes"
+            description: >-
+              The board's pressure gate for workspace {{ `{{ $labels.workspace_id }}` }} has
+              refused every new claim mint (story claims, re-claims, reviewer spawns) for
+              {{ `{{ $value | humanizeDuration }}` }}. board_health's pressure block names the
+              resource, the reopen threshold and the top space consumers; the workspace's
+              manager lane received a board notice (repeated every 30m). Relieve the named
+              resource; admission reopens by itself below the threshold.
+
     - name: llmsafespaces.controller
       rules:
         # #863: page-on-any. The counter increments once per failure

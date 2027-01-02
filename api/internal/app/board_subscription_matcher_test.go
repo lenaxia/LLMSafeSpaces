@@ -48,6 +48,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +81,7 @@ type fakeMatcherDB struct {
 	flips       []board.FlipEntity
 
 	consults        int // EdgesForEntity calls (pin d: one indexed miss)
+	laneConsults    int // ManagerLaneEdges calls (the pressure notice's consult)
 	flipReads       int // EpicFlipState reads (the async drainer's observation point)
 	entityDeletes   map[string]int
 	subscriberDrops map[string]int
@@ -214,6 +216,40 @@ func (d *fakeMatcherDB) ScopeForProject(ctx context.Context, projectID string) (
 
 func (d *fakeMatcherDB) DistinctFlipEntities(ctx context.Context) ([]board.FlipEntity, error) {
 	return d.flips, nil
+}
+
+// ManagerLaneEdges mirrors the store's manager-lane read: every project
+// edge on a non-archived project scoped to the workspace, and every
+// epic edge on an epic inside one (story edges excluded).
+func (d *fakeMatcherDB) ManagerLaneEdges(ctx context.Context, workspaceID string) ([]board.SubscriptionEdge, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.laneConsults++
+	inWorkspace := func(projectID string) bool {
+		sc, ok := d.scopes[projectID]
+		return ok && sc.workspaceID == workspaceID && d.projects[projectID] != board.ProjectArchived
+	}
+	ids := make([]string, 0, len(d.edges))
+	for id := range d.edges {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := []board.SubscriptionEdge{}
+	for _, id := range ids {
+		for _, e := range d.edges[id] {
+			switch e.EntityKind {
+			case board.SubEntityProject:
+				if inWorkspace(e.EntityID) {
+					out = append(out, e)
+				}
+			case board.SubEntityEpic:
+				if inWorkspace(d.epicProject[e.EntityID]) {
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (d *fakeMatcherDB) addEdge(kind, entityID, subscriber string, events []string) {

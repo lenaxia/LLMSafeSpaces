@@ -83,7 +83,22 @@ const (
 	// a story failed, and the clear is announced too).
 	SubEventBackpressureStarted = "backpressure_started"
 	SubEventBackpressureCleared = "backpressure_cleared"
+	// SubEventBackpressureContinuing (2027-01-02): the pressure
+	// notice's repeat — the gate is STILL deferring (at most one per
+	// PressureNoticeRepeat). Since the 2027-01-02 fix the three
+	// backpressure wakes ride the pressure_notice event
+	// (pressure_notice.go) to the workspace's MANAGER LANE — every
+	// project AND epic edge in the workspace's projects — and are
+	// filter-immune there: a gate that refuses every claim mint is not
+	// an advisory a done-only epic watch may narrow away.
+	SubEventBackpressureContinuing = "backpressure_continuing"
 )
+
+// SubscriptionBackpressureEvent reports whether an event name is one
+// of the pressure notice's wakes (filter-immune on the manager lane).
+func SubscriptionBackpressureEvent(name string) bool {
+	return name == SubEventBackpressureStarted || name == SubEventBackpressureContinuing || name == SubEventBackpressureCleared
+}
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
 // terminal arms (the matcher's wake-then-unsubscribe discipline; a failed
@@ -120,8 +135,8 @@ func SubscriptionExceptionEvent(name string) bool {
 // events for the kind.
 var subscriptionEventVocabulary = map[string][]string{
 	SubEntityTask:    {SubEventFailed, SubEventQuestion, SubEventDone, SubEventGenerationUnhealthy, SubEventSessionHung},
-	SubEntityEpic:    {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
-	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventBackpressureStarted, SubEventBackpressureCleared},
+	SubEntityEpic:    {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventBackpressureStarted, SubEventBackpressureContinuing, SubEventBackpressureCleared},
+	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventBackpressureStarted, SubEventBackpressureContinuing, SubEventBackpressureCleared},
 }
 
 // SubscriptionEventVocabulary renders the closed vocabulary for one
@@ -695,6 +710,37 @@ func (s *SubscriptionStore) EdgesForEntity(ctx context.Context, entityID, epicHi
 		         (SELECT t.project_id FROM tasks t WHERE t.id = $1::uuid),
 		         (SELECT e.project_id FROM epics e WHERE e.id = $1::uuid)))`,
 		entityID, epicHint)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck // read-only sweep
+	out := []SubscriptionEdge{}
+	for rows.Next() {
+		var e SubscriptionEdge
+		if err := rows.Scan(&e.EntityID, &e.EntityKind, &e.Subscriber, &e.Events); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ManagerLaneEdges resolves a workspace's MANAGER LANE for the pressure
+// notice (pressure_notice.go, 2027-01-02): every project edge on a
+// non-archived project targeting the workspace AND every epic edge on
+// an epic inside one — the orchestrator's watch shape ("subscribe_board
+// on each epic (or project)"). Story edges are deliberately excluded
+// (a story watch is about that story, and workers' own edges live
+// there). One indexed read; the matcher dedupes per subscriber.
+func (s *SubscriptionStore) ManagerLaneEdges(ctx context.Context, workspaceID string) ([]SubscriptionEdge, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT bs.entity_id, bs.entity_kind, bs.subscriber, bs.events
+		FROM board_subscriptions bs
+		JOIN projects p ON p.id = bs.project_id
+		WHERE p.target_workspace_id = $1::uuid
+		  AND p.status <> 'archived'
+		  AND bs.entity_kind IN ('project', 'epic')
+		ORDER BY bs.created_at, bs.id`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
