@@ -200,12 +200,11 @@ func TestSuppressionPhraseAndCanonicalDestinations(t *testing.T) {
 	assert.Equal(t, "ses_m", notice.Subscriber)
 	assertNoNotice(t, f.deliver.ch, f.debounce*3, "")
 
-	// Episode 3 — the LEGACY session_id spelling targets ses_m: the
-	// other subscriber wakes.
+	// Episode 3 — a send targeting ses_m: the other subscriber wakes.
 	f.n.handleFrame(toolEndFrame("ses_w", 25, "bash", `{"command":"ls"}`, abiv1.ToolStatus_TOOL_STATUS_COMPLETED))
 	f.n.handleFrame(seqStatusFrame("ses_w", 30, abiv1.SessionStatus_SESSION_STATUS_BUSY))
 	f.n.handleFrame(toolEndFrame("ses_w", 31, "send_message",
-		`{"session_id":"ses_m","message":"legacy alias"}`, abiv1.ToolStatus_TOOL_STATUS_COMPLETED))
+		`{"destination":"ses_m","message":"to ses_m"}`, abiv1.ToolStatus_TOOL_STATUS_COMPLETED))
 	f.n.handleFrame(seqStatusFrame("ses_w", 32, abiv1.SessionStatus_SESSION_STATUS_IDLE))
 	notice = waitForNotice(t, f.deliver.ch)
 	assert.Equal(t, "ses_other", notice.Subscriber)
@@ -258,10 +257,10 @@ func TestSuppressionTrackerUnit(t *testing.T) {
 	tr2.observeMutation("", 5)
 	assert.False(t, tr2.suppresses("b", "s"))
 
-	// sendMessageDestination: destination wins, session_id is the
-	// fallback, garbage yields "".
+	// sendMessageDestination: destination only (the retired session_id
+	// spelling is ignored), garbage yields "".
 	assert.Equal(t, "ses_x", sendMessageDestination([]byte(`{"destination":"ses_x","message":"m"}`)))
-	assert.Equal(t, "ses_legacy", sendMessageDestination([]byte(`{"session_id":"ses_legacy"}`)))
+	assert.Equal(t, "", sendMessageDestination([]byte(`{"session_id":"ses_legacy"}`)))
 	assert.Equal(t, "", sendMessageDestination([]byte(`not json`)))
 	assert.Equal(t, "", sendMessageDestination(nil))
 }

@@ -592,7 +592,7 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 // so workspace pods ran without quota and could DoS the node.
 //
 // Behavior (explicit workspace limits, design
-// NNNN_2026-12-27_explicit-workspace-limits — there is NO derived limit):
+// 0083_2026-12-27_explicit-workspace-limits — there is NO derived limit):
 //   - requests = spec.resources.{cpu,memory} (the GUARANTEED values).
 //     Missing/unparseable falls back to the CRD's kubebuilder defaults
 //     (500m CPU, 512Mi memory) so a minimal kubectl CR still schedules.

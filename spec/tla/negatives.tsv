@@ -26,6 +26,11 @@ NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
 NEG_NestedAcquire         BoardSweepConcurrency  EverySweepCompletes
 NEG_NoAcquireTimeout      BoardSweepConcurrency  ApiRouteServed
 NEG_BusyBeltInSweepTx     BoardSweepConcurrency  SweepTerminates
+NEG_NoRowLock             TriggerFiring        AtMostOncePerSlot
+NEG_RunUnguarded          TriggerFiring        TerminalAbsorbing
+NEG_DisableRace           TriggerFiring        NoFireWhenDisabled
+NEG_FireAfterCommit       TriggerFiring        CronTickAccounted
+NEG_NoSweep               TriggerFiring        RunEventuallyTerminal
 NEG_DestroyBeforeRewrap   KeyRotation          EveryDEKDecryptable
 NEG_BlindWriteRewrap      KeyRotation          CASNoLostUpdate
 NEG_BlindRotateWrite      KeyRotation          NoLostUpdate

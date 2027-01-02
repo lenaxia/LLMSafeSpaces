@@ -11,7 +11,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -96,8 +95,7 @@ func TestControlClient_ProtocolErrors(t *testing.T) {
 // error (dial refused), not a panic — the sidecar must keep serving its
 // own muxes while the supervisor is down.
 func TestControlClient_TransportFailure(t *testing.T) {
-	port := freeTCPPort(t)
-	cc := newControlClient(fmt.Sprintf("127.0.0.1:%d", port))
+	cc := newControlClient(refusedTCPAddr(t))
 	cc.timeout = 500 * time.Millisecond
 	_, cerr := cc.Hello(context.Background())
 	require.NotNil(t, cerr)

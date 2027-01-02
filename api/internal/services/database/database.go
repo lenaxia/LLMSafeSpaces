@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/config"
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/logger"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/database/dbcred"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database/pgarray"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -31,29 +31,21 @@ type Service struct {
 }
 
 func New(cfg *config.Config, log *logger.Logger) (*Service, error) {
-	connString := fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		cfg.Database.Host,
-		cfg.Database.Port,
-		cfg.Database.User,
-		cfg.Database.Password,
-		cfg.Database.Database,
-		cfg.Database.SSLMode,
-	)
-
-	// Open via stdlib.OpenDB so we can attach a pgx QueryTracer at the
-	// driver layer. Every query — including those issued by the secrets
-	// pgxpool — flows through the same tracer and emits
-	// llmsafespaces_db_query_duration_seconds and
-	// llmsafespaces_db_errors_total. Switching from sql.Open("pgx", …)
-	// to OpenDB is required: the registered driver path has no hook for
-	// per-connection configuration.
-	connConfig, err := pgx.ParseConfig(connString)
+	// The DSN carries no password: dbcred supplies it per NEW connection
+	// (re-reading the mounted file, one retry on 28P01), so a rotated
+	// credential is picked up without a restart.
+	connConfig, err := pgx.ParseConfig(dbcred.ConnString(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse database connection string: %w", err)
 	}
+	// Open via the connector (not sql.Open("pgx", …)) so we can attach a
+	// pgx QueryTracer at the driver layer. Every query — including those
+	// issued by the secrets pgxpool — flows through the same tracer and
+	// emits llmsafespaces_db_query_duration_seconds and
+	// llmsafespaces_db_errors_total; the registered driver path has no
+	// hook for per-connection configuration.
 	connConfig.Tracer = newQueryTracer()
-	db := stdlib.OpenDB(*connConfig)
+	db := dbcred.FromConfig(cfg, log, dbcred.WithPool("sql")).OpenDB(*connConfig)
 
 	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
