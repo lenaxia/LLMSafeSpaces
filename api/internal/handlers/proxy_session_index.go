@@ -240,7 +240,7 @@ func (h *ProxyHandler) reapSessionIfGone(c *gin.Context, workspaceID, sessionID 
 			if row.InternalID != sessionID {
 				continue
 			}
-			if sessionindex.DefaultReapGuard(row) || marks[sessionID] {
+			if (sessionindex.DefaultReapGuard(row) || marks[sessionID]) && !h.orchestratorID(ctx, workspaceID).protects(sessionID) {
 				// ID1: the reap is a registry state transition — the
 				// definitive by-id verdict leaves a durable tombstone.
 				if delErr := h.sessionIndex.Reap(ctx, workspaceID, sessionID); delErr != nil {
@@ -394,7 +394,15 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 	// scenario for them — #1901 item b). Every admitted row still
 	// faces the #1850 by-ID probe below.
 	marks := h.carrierOriginMarks(ctx, workspaceID)
+	orchID := h.orchestratorID(ctx, workspaceID)
 	reap := func(row types.SessionListItem) bool {
+		if orchID.protects(row.InternalID) {
+			// tsk-junior-henna-wounds: the ghost reap never removes the
+			// workspace orchestrator's row; a definitive loss is the
+			// orchestrator converge pass's to heal.
+			sessionindex.ReconcileOutcome("kept_orchestrator")
+			return false
+		}
 		return sessionindex.DefaultReapGuard(row) || marks[row.InternalID]
 	}
 	remove, keptForOperator, next := sessionindex.PlanReconciliation(rows, lister, prev, reconcileMissThreshold, reap)

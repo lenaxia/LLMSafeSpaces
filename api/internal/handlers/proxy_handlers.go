@@ -800,10 +800,21 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 	// Workspace resolution (404/503/ceiling) — cluster-consistent since
 	// the #828 final batch; the pre-final skip was a batch-2 omission
 	// surfaced when its coincidental guard-503 pin disappeared.
+	decision, ok := RemovalDecision(c)
+	if !ok {
+		return
+	}
 	if _, ok := h.resolveWorkspaceForAdapter(c, workspaceID); !ok {
 		return
 	}
 	defer h.releaseConnection(workspaceID)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator is never
+	// deleted without a decision (successor= moves the role first,
+	// replace=fresh provisions a new one first; otherwise a typed 409).
+	if !h.GuardOrchestratorRemoval(c, workspaceID, sid, decision) {
+		return
+	}
 
 	// Delegate the write (Act in the authority regime, #1372 S1; the
 	// adapter flag-off), then run the post-delete side effects
