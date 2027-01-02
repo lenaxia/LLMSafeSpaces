@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, idleSuspendMaxDeferral time.Duration) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, boardPresenceV2Disabled bool, legacyLimits workspace.LegacyLimitsBackfillConfig, idleSuspendMaxDeferral time.Duration, sandboxNetwork workspace.SandboxNetworkConfig) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -161,6 +161,8 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		WorkspaceTerminationGraceSeconds: workspaceTerminationGrace,
 		ExplicitLimitsReady:              explicitLimitsReady,
 		LegacyLimitsCaps:                 legacyLimits.Caps,
+		// tsk-mild-uniform-reviews: workspace network sandbox gate + DNS.
+		SandboxNetwork: sandboxNetwork,
 	}).SetupWithManager(mgr); err != nil {
 		logger.Error(err, "unable to create Workspace controller")
 		return err
