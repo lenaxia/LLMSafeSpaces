@@ -917,7 +917,7 @@ jobs:
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
         run: |
           set -o pipefail
-          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/ | tee /tmp/permission-tier.log
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome|TestIntegrationHarness_WaitMCPConnected' ./pkg/agent/opencode/ | tee /tmp/permission-tier.log
           for leg in TestPermissionTier_LiveShellOutputCarveOut TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo; do
             if ! grep -q -- "--- PASS: ${leg} " /tmp/permission-tier.log; then
               echo "::error title=positive-capability leg did not run::${leg} did not PASS (skipped or absent) — see the log above"

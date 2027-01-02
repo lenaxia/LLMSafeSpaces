@@ -436,6 +436,69 @@ func StartIntegrationServer(t *testing.T, port int, configJSON string) *opencode
 	return startOpencodeServerWithConfig(t, port, configJSON)
 }
 
+// WaitMCPConnected blocks, bounded, until every MCP server the booted
+// child has configured reports "connected" on its generation's status
+// route (GET /mcp on 1.x, GET /api/mcp on 2.x), and fails the test
+// loudly when the bound runs out (#2621).
+//
+// Why legs need it: opencode connects its MCP servers asynchronously
+// AFTER the health/info route turns ready. A turn that starts before
+// the connect lands finds no llmsafespaces tool ("No tool named
+// \"llmsafespaces_…\" is currently available"), the model's call
+// resolves to a tool error, and the turn completes WITHOUT ever
+// reaching the MCP server. Under 100ms loopback lag the connect
+// handshake (several round trips, plus the 2.x older-protocol pool
+// fallback) outlives the session create, so every leg that prompted
+// right after boot saw an empty tool-call record. Production closes
+// the same race at the session-create boundary (the Adapter's #1312
+// waitForMCPServers); the loopback seam client these legs drive has
+// no such wait, so the harness supplies it with the SAME poll and
+// predicates (pollMCPReady → mcpReadyV1/mcpReadyV2) — but strict: a
+// leg that asserts on a tool call cannot proceed degraded, and a
+// missing status route on the pinned binary is a harness failure.
+func (s *opencodeServer) WaitMCPConnected(timeout time.Duration) {
+	s.t.Helper()
+	if err := waitMCPConnectedStrict(s.ResolvedLoopbackClient(), timeout, harnessMCPPollSpacing); err != nil {
+		s.t.Fatalf("%v — a turn started now would find no MCP tools", err)
+	}
+}
+
+// harnessMCPPollSpacing is the strict harness wait's poll spacing.
+const harnessMCPPollSpacing = 200 * time.Millisecond
+
+// waitMCPConnectedStrict is WaitMCPConnected's verdict, split out so
+// its unhappy shapes are pinned without a real binary
+// (integration_harness_mcpwait_test.go). It returns nil only once one
+// poll of the generation-correct status route reports every server
+// connected (pollMCPReady → mcpReadyV1/V2, the production predicates).
+// Every other shape keeps polling until the bound and then returns an
+// error carrying the last poll's verdict — INCLUDING a 404: unlike the
+// production wait (waitForMCPServers proceeds on a 404, best-effort),
+// a leg that asserts on a tool call cannot proceed when the pinned
+// binary has no status route, so the strict wait never treats an
+// absent route as ready.
+func waitMCPConnectedStrict(c *Client, timeout, spacing time.Duration) error {
+	v2 := c.isV2Server(context.Background())
+	probe := &Adapter{}
+	deadline := time.Now().Add(timeout)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpPollTimeout)
+		ready, err := probe.pollMCPReady(ctx, c, v2)
+		cancel()
+		if err == nil && ready {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			last := "servers not yet connected"
+			if err != nil {
+				last = err.Error()
+			}
+			return fmt.Errorf("opencode MCP servers not connected within %s (last poll: %s)", timeout, last)
+		}
+		time.Sleep(spacing)
+	}
+}
+
 // IntegrationBaseURL returns the booted server's loopback base URL.
 func (s *opencodeServer) IntegrationBaseURL() string { return s.baseURL }
 

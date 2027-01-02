@@ -202,6 +202,10 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
 	agentdServerGeneration.Store(srv.ResolvedGeneration())
 
+	// The signal the legs' tool-call reads depend on (#2621): the MCP
+	// server CONNECTED, not merely the harness healthy. See bootOriginE2E.
+	srv.WaitMCPConnected(mcpConnectBound)
+
 	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword,
 		opencode.WithServerGeneration(agentdServerGeneration.Load())), toolResults, provider
 }
@@ -575,4 +579,43 @@ func TestOriginE2E1836_DeleteBulkSelfGuard(t *testing.T) {
 	defer mu.Unlock()
 	assert.Equal(t, []string{otherID}, asks,
 		"the platform half is never asked to delete the caller's own session — the injection half works through the real plugin")
+}
+
+// TestOriginE2E2621_SlowMCPConnectStillReachesHandler pins the #2621
+// fix: the boot synchronizes on opencode's MCP connect, not on health.
+// The MCP handler holds its initialize answer for 3s, so the connect
+// deterministically outlives the boot and both session creates (what
+// 100ms ± 50ms loopback lag did to every leg in the flake lane). With
+// the harness's WaitMCPConnected removed, the turn starts first, the
+// model's call resolves to "No tool named \"llmsafespaces_…\" is
+// currently available", the turn completes without reaching the
+// handler, and the record below is empty — the CI signature.
+func TestOriginE2E2621_SlowMCPConnectStillReachesHandler(t *testing.T) {
+	mcpInitializeDelay.Store(int64(3 * time.Second))
+	t.Cleanup(func() { mcpInitializeDelay.Store(0) })
+
+	client, toolResults, provider := bootOriginE2E1627(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+
+	callerID := createWithBootstrapRetry(t, client, "e22621-caller")
+
+	provider.mu.Lock()
+	provider.tool = "llmsafespaces_session_metadata"
+	provider.args = `{}`
+	provider.mu.Unlock()
+
+	_, err := client.SessionSend(ctx, callerID, "how am I doing", "", nil)
+	require.NoError(t, err, "the caller's turn must complete")
+
+	require.NotEmpty(t, *toolResults, "the model's tool call must reach the MCP handler once the connect has landed")
+	require.False(t, strings.HasPrefix((*toolResults)[0], "ERROR: "), "session_metadata failed inside the real dispatch: %s", (*toolResults)[0])
+	var result struct {
+		Sessions []struct {
+			SessionID string `json:"session_id"`
+		} `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte((*toolResults)[0]), &result))
+	require.Len(t, result.Sessions, 1)
+	assert.Equal(t, callerID, result.Sessions[0].SessionID)
 }
