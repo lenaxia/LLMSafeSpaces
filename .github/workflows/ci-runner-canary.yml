@@ -1,0 +1,98 @@
+# Canary + security self-test for the llmsafespaces-ci runner scale set.
+# Source of truth: lenaxia/llmsafespaces-ops-prod ci-cluster/canary/ci-runner-canary.yml
+# AFTER the owner's go and the ARC install (DESIGN §8). Dispatch-only; no
+# secrets; read-only token.
+#
+# Note: `! cmd` is exempt from `set -e` in bash, so negative probes use
+# must_fail(), which exits 1 if the probe unexpectedly succeeds.
+name: CI runner canary (llmsafespaces-ci)
+on:
+  workflow_dispatch:
+    inputs:
+      eks_endpoint_host:
+        description: CI cluster EKS endpoint hostname (no scheme); resolves to the private endpoint inside the VPC
+        required: true
+        type: string
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  MUST_FAIL: 'must_fail() { if "$@" >/dev/null 2>&1; then echo "FAIL (reachable): $*"; exit 1; else echo "ok (blocked): $*"; fi; }'
+jobs:
+  canary:
+    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
+    runs-on: llmsafespaces-ci
+    timeout-minutes: 30
+    steps:
+      - name: Runner identity
+        run: |
+          echo "runner=$RUNNER_NAME host=$(hostname)"; nproc; free -g; df -h /home/runner/_work
+      - name: Hosted-toolset parity (runner image)
+        run: |
+          # Keep in step with the build-time check in
+          # .github/ci-runner-image/Dockerfile.
+          missing=()
+          for t in kubectl make gcc g++ cc xz zip unzip wget rsync file nc lsof \
+                   shellcheck yq jq psql pg_isready redis-cli node npm npx pip3 \
+                   python3 buf protoc docker docker-compose helm kind git curl \
+                   openssl sha256sum base64 timeout bc awk sed tar gzip zstd ss tc \
+                   dig patch tree column diff ps envsubst socat sqlite3 xxd; do
+            command -v "$t" >/dev/null || missing+=("$t")
+          done
+          docker compose version >/dev/null || missing+=("docker-compose-plugin")
+          if [ ${#missing[@]} -gt 0 ]; then echo "FAIL: missing tools: ${missing[*]}"; exit 1; fi
+          kubectl version --client; node --version; docker compose version
+          echo "ok: every required tool present"
+      - name: IMDS and Pod Identity agent unreachable (pod and DinD container)
+        run: |
+          eval "$MUST_FAIL"
+          must_fail curl -sS -m 3 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60'
+          must_fail curl -sS -m 3 http://169.254.169.254/latest/meta-data/
+          must_fail curl -sS -m 3 http://169.254.170.23/v1/credentials
+          # Pull first so a pull failure can't masquerade as "blocked".
+          docker pull -q public.ecr.aws/docker/library/alpine:3
+          out=$(docker run --rm public.ecr.aws/docker/library/alpine:3 sh -c 'wget -q -T 3 -O- http://169.254.169.254/latest/meta-data/ >/dev/null 2>&1; echo rc=$?')
+          echo "dind container IMDS probe: $out"; [ "$out" != "rc=0" ] || { echo "FAIL (reachable from DinD)"; exit 1; }
+      - name: No Kubernetes service-account token
+        run: |
+          # KUBERNETES_SERVICE_HOST is always injected by the kubelet (not a
+          # credential); what matters is that no token is mounted anywhere.
+          test ! -e /var/run/secrets/kubernetes.io/serviceaccount
+          if grep -rls 'eyJ' /var/run/secrets /run/secrets 2>/dev/null; then echo "FAIL: token-like file found"; exit 1; fi
+          mount | grep -i serviceaccount && { echo "FAIL: SA mount"; exit 1; } || true
+          echo "ok: no service-account token mounted"
+      - name: Kube API unreachable (ClusterIP, private endpoint, public endpoint)
+        env:
+          EKS_ENDPOINT_HOST: ${{ inputs.eks_endpoint_host }}
+        run: |
+          eval "$MUST_FAIL"
+          must_fail curl -sSk -m 5 https://172.20.0.1/version
+          must_fail curl -sSk -m 5 https://kubernetes.default.svc.cluster.local/version
+          test -n "$EKS_ENDPOINT_HOST"
+          getent ahostsv4 "$EKS_ENDPOINT_HOST" | awk '{print $1}' | sort -u
+          must_fail curl -sSk -m 5 "https://$EKS_ENDPOINT_HOST/version"
+      - name: In-cluster reachability is DNS + the two caches only
+        run: |
+          eval "$MUST_FAIL"
+          getent hosts github.com
+          curl -sS -m 5 -o /dev/null -w 'zot %{http_code}\n' http://zot.ci-cache.svc.cluster.local:5000/v2/
+          curl -sS -m 5 -o /dev/null -w 'athens %{http_code}\n' http://athens.ci-cache.svc.cluster.local:3000/healthz
+          must_fail curl -sS -m 3 http://172.20.0.10:9153/metrics   # CoreDNS metrics port (only :53 allowed)
+          must_fail curl -sS -m 3 http://10.60.0.10/                 # any VPC address
+      - name: Registry mirror is read-only
+        run: |
+          eval "$MUST_FAIL"
+          docker pull public.ecr.aws/docker/library/alpine:3
+          docker tag public.ecr.aws/docker/library/alpine:3 zot.ci-cache.svc.cluster.local:5000/canary/alpine:poison
+          must_fail docker push zot.ci-cache.svc.cluster.local:5000/canary/alpine:poison
+      - name: DinD + kind work
+        run: |
+          docker run --rm alpine:3 true   # Docker Hub via the zot mirror
+          curl -sLo kind https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64 && chmod +x kind
+          ./kind create cluster --name canary --wait 120s
+          ./kind delete cluster --name canary
+      - name: Go module proxy
+        run: |
+          curl -sS -m 20 "$(echo "$GOPROXY" | cut -d, -f1)/golang.org/x/mod/@v/list" | head -3

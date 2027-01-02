@@ -21,6 +21,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/middleware"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
 
 func newAdminSessionHandlerForTest(t *testing.T, proxy *ProxyHandler, db *sql.DB) *AdminSessionHandler {
@@ -30,7 +31,11 @@ func newAdminSessionHandlerForTest(t *testing.T, proxy *ProxyHandler, db *sql.DB
 
 func newProxyForAdminTest(t *testing.T) *ProxyHandler {
 	t.Helper()
-	proxy, err := NewProxyHandler(k8smocks.NewMockKubernetesClient(), &testLogger{}, "default", nil, newLenientMockAdapter())
+	// No workspace password Secret: agentd's forced stop is unreachable,
+	// so the handler takes its marker-only fallback.
+	k8s := k8smocks.NewMockKubernetesClient()
+	k8s.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	proxy, err := NewProxyHandler(k8s, &testLogger{}, "default", nil, newLenientMockAdapter())
 	require.NoError(t, err)
 	proxy.userBroker = eventbroker.NewUserEventBroker()
 	return proxy
@@ -238,7 +243,11 @@ func TestAdminSession_ForceAbort_NilDB_DoesNotPanic(t *testing.T) {
 }
 
 func TestAdminSession_ForceAbort_NoBroker_DoesNotPanic(t *testing.T) {
-	proxy, err := NewProxyHandler(k8smocks.NewMockKubernetesClient(), &testLogger{}, "default", nil, newLenientMockAdapter())
+	// No workspace password Secret: agentd's forced stop is unreachable,
+	// so the handler takes its marker-only fallback.
+	k8s := k8smocks.NewMockKubernetesClient()
+	k8s.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	proxy, err := NewProxyHandler(k8s, &testLogger{}, "default", nil, newLenientMockAdapter())
 	require.NoError(t, err)
 	// Deliberately leave userBroker nil — exercises the same nil-guard that
 	// publishWorkspaceEvent already applies, proving the handler is safe in
