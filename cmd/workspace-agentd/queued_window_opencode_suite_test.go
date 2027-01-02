@@ -5,21 +5,19 @@ package main
 
 // queued_window_opencode_suite_test.go — the QUEUED WINDOW suite's
 // opencode leg (tsk-insular-kitchen-masks). The opencode harness's
-// queued window is the SERVER-SIDE sequential shape: the V1 message
-// POST (`/session/:id/message`, the #1313 route) is processed one
-// message at a time per session — while a turn runs, the POST is held
+// queued window is the SERVER-SIDE sequential shape: the inbox prompt
+// POST (`/api/session/:id/prompt`) is processed one message at a time
+// per session — while a turn runs, the POST is held
 // server-side (the delivery is server-queued), the message is IN the
 // store during the window (opencode persists before the turn — the
-// #987 verifier's premise), and the pinned harness's KEYED upsert (S2,
-// #1315: the entry-derived messageID is the store ID, upsert on
-// collision) makes every re-drive idempotent at the write. The
+// #987 verifier's premise), and the inbox's KEYED upsert (S2, #1315:
+// the entry-derived id is the store ID, upsert on collision) makes every re-drive idempotent at the write. The
 // platform's view of the window is the SAME harness-agnostic delivery
 // ledger both legs serve: the row sits LEDGERED (queued — the
 // admission POST is held in flight) until the boundary delivers, then
 // ADMITTED, then the delivered terminal state.
 //
-// The fake models the pinned 1.18.x wire: the V1 route holds its
-// response while busy, records the keyed message at acceptance (the
+// The fake holds the prompt route's response while busy, records the keyed message at acceptance (the
 // store truth), never duplicates a messageID (the upsert), and
 // releases held deliveries at the boundary in arrival order.
 
@@ -47,8 +45,8 @@ type ocQueuedStore struct {
 	seen  map[string]string
 }
 
-// ocQueuedFakeServer is the busy opencode server: the V1 message POST
-// is HELD while busy (the server-side queue) and released at the
+// ocQueuedFakeServer is the busy opencode server: the prompt POST is
+// HELD while busy (the server-side queue) and released at the
 // boundary in arrival order; the message is recorded (keyed upsert) at
 // acceptance — the store truth during the window.
 type ocQueuedFakeServer struct {
@@ -69,22 +67,17 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 		},
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/message") || r.Method != http.MethodPost {
+	mux.HandleFunc("/api/session/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/prompt") || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return
 		}
 		var body struct {
-			MessageID string `json:"messageID"`
-			Parts     []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
+			MessageID string `json:"id"`
+			Text      string `json:"text"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		text := ""
-		if len(body.Parts) > 0 {
-			text = body.Parts[0].Text
-		}
+		text := body.Text
 		f.store.mu.Lock()
 		if _, dup := f.store.seen[body.MessageID]; !dup {
 			f.store.seen[body.MessageID] = text
@@ -99,7 +92,7 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 		held := f.held
 		f.mu.Unlock()
 		<-held
-		_, _ = fmt.Fprintf(w, `{"info":{"id":%q}}`, body.MessageID)
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q}}`, body.MessageID)
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)

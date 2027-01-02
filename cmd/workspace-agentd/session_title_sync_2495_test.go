@@ -48,7 +48,7 @@ func TestPin_2495_OpencodeStoreReader_SeedsTitle_V2Arm(t *testing.T) {
 	})
 
 	client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)

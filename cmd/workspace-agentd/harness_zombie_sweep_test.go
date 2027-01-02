@@ -24,10 +24,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +38,6 @@ import (
 
 	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
-	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -765,7 +762,6 @@ func TestZombieSweepProductionBounds(t *testing.T) {
 	assert.Equal(t, 100, zombieSweepPageBudget, "page budget: 100 pages/session/sweep")
 	assert.Equal(t, 10*time.Minute, zombieSweepSweepBudget, "whole-sweep deadline: 10m")
 	assert.Equal(t, 8<<20, zombieSweepBodyCap, "decoded page cap: 8 MiB")
-	assert.Equal(t, 500, zombieSweepSessionListStart, "enumeration start: 500 rows")
 	assert.Equal(t, 10000, zombieSweepSessionListCap, "enumeration cap: 10k rows")
 	assert.Equal(t, 250, zombieSweepWriteBudget, "writes per sweep: 250")
 	assert.Equal(t, time.Minute, zombieSweepTriggerDebounce, "trigger debounce: 1m (crashloop bound)")
@@ -893,90 +889,6 @@ func TestZombieSweepWriteBudgetBounds(t *testing.T) {
 }
 
 func fmtPartID(i int) string { return fmt.Sprintf("prt_many_%d", i) }
-
-// TestZombieSweepLivePod runs the LANDED sweep once against the LIVE
-// harness on this pod — the live-backlog repair evidence (the PR body's
-// before/after counts). Never runs in CI: it needs a live workspace
-// pod with the real harness and the real password file. Run with:
-//
-//	LLMSAFESPACES_ZOMBIE_SWEEP_LIVE=1 \
-//	  go test ./cmd/workspace-agentd/ -run TestZombieSweepLivePod -count=1 -v
-//
-// The count helper walks the same pages the sweep walks (all sessions,
-// no registry filter) counting running tool parts older than the sweep
-// age belt — the audit query's semantics over the harness API.
-func TestZombieSweepLivePod(t *testing.T) {
-	if os.Getenv("LLMSAFESPACES_ZOMBIE_SWEEP_LIVE") != "1" {
-		t.Skip("live-pod evidence run only: set LLMSAFESPACES_ZOMBIE_SWEEP_LIVE=1 (needs a live workspace pod)")
-	}
-	pw, err := readAgentPasswordFromPath(agentd.PasswordPath)
-	require.NoError(t, err, "read the workspace password")
-	// A generous request budget for the live walk (the production loop
-	// rides the shared 5s client; the evidence run must not skip heavy
-	// sessions on a slow page).
-	s := &harnessZombieSweeper{
-		client:  &OpenCodeClient{password: pw, client: &http.Client{Timeout: 60 * time.Second}},
-		newSeam: zombieSweepNewSeam,
-		now:     time.Now,
-	}
-	ctx := context.Background()
-	before := countAgedRunningParts(t, ctx, s)
-	t.Logf("live zombie backlog BEFORE: %d aged running tool parts", before)
-
-	require.True(t, s.sweepOnce(ctx, "live-evidence"), "the live sweep reached the harness")
-
-	after := countAgedRunningParts(t, ctx, s)
-	t.Logf("live zombie backlog AFTER: %d aged running tool parts (registry-busy sessions' parts are skipped by contract)", after)
-	if before > 0 {
-		assert.Less(t, after, before,
-			"the landed sweep repaired the live backlog (the remainder is the registry-busy sessions' parts — never touched by contract)")
-	}
-}
-
-// countAgedRunningParts counts running tool parts older than the sweep
-// age belt across ALL sessions (no registry filter — the audit's
-// semantics, not the sweep's).
-func countAgedRunningParts(t *testing.T, ctx context.Context, s *harnessZombieSweeper) int {
-	t.Helper()
-	sessions, err := s.listAllSessions(ctx)
-	require.NoError(t, err)
-	now := time.Now()
-	total := 0
-	for _, sess := range sessions {
-		cursor := ""
-		for page := 0; page < zombieSweepPageBudget; page++ {
-			path := "/session/" + sess.ID + "/message?limit=" + strconv.Itoa(zombieSweepPageSize)
-			if cursor != "" {
-				path += "&before=" + cursor
-			}
-			resp, err := s.client.doRequest(ctx, path)
-			require.NoError(t, err)
-			if resp.StatusCode >= 400 {
-				_ = resp.Body.Close()
-				t.Fatalf("GET %s: status %d", path, resp.StatusCode)
-			}
-			var msgs []zombieSweepMessage
-			decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msgs)
-			next := resp.Header.Get("X-Next-Cursor")
-			_ = resp.Body.Close()
-			require.NoError(t, decodeErr)
-			for mi := range msgs {
-				for pi := range msgs[mi].Parts {
-					p := &msgs[mi].Parts[pi]
-					if p.Type == "tool" && p.State != nil && p.State.Status == "running" &&
-						now.Sub(unixMilli(p.State.Time.Start)) >= zombieSweepMinAge {
-						total++
-					}
-				}
-			}
-			if next == "" {
-				break
-			}
-			cursor = next
-		}
-	}
-	return total
-}
 
 // joinZombieSweeper waits (bounded — a wedged loop is a test error,
 // never a hang) for the sweeper's loop goroutine to exit after cancel.

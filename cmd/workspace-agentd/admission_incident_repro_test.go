@@ -4,18 +4,17 @@
 package main
 
 // admission_incident_repro_test.go — the #1315 incident repro (epic-71 /
-// 0a): the ses_f73747f8 signature, miniature and deterministic. A
-// synchronous V1 turn that hangs past the admitter ctx must yield
+// 0a): the ses_f73747f8 signature, miniature and deterministic. An
+// admission POST that hangs past the admitter ctx must yield
 // exactly ONE harness user message for the entry's lifetime — the store
 // evidence short-circuit plus the keyed upsert close the re-admission
 // loop that appended 16 transcript copies (~180s apart, attempts never
 // incremented) on 2026-09-10.
 //
 // Fidelity notes (Rule 7, validated):
-//   - The harness fake reproduces the G1-probed opencode 1.18.15
-//     semantics: it validates the msg-prefixed messageID, records it as
-//     the user message's store ID, and never responds until released
-//     (the hung external_directory ask turn).
+//   - The harness fake records the keyed inbox id (msg-prefixed) as the
+//     user message's store ID and never responds until released (the
+//     hung admission).
 //   - The StoreReader reads the SAME recorded store — production's
 //     MessagePresence pages the harness transcript; here the coupling is
 //     direct.
@@ -60,9 +59,9 @@ func newHungHarness(t *testing.T) *hungHarness {
 	t.Helper()
 	h := &hungHarness{release: make(chan struct{})}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == fmt.Sprintf("/session/%s/message", "ses_incident") {
+		if r.URL.Path == fmt.Sprintf("/api/session/%s/prompt", "ses_incident") {
 			var body struct {
-				MessageID string `json:"messageID"`
+				MessageID string `json:"id"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			h.mu.Lock()

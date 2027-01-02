@@ -68,7 +68,7 @@ import (
 
 // bootReplayBounds bounds the ONE sweep pass. The harness deadline
 // covers a not-yet-up child (the supervisor spawns opencode after this
-// wiring — the ocAskGeneration probe's own convergence posture); the
+// wiring); the
 // per-session read budget is the evidence walk's own ctx discipline; a
 // give-up is LOUD (the gap is logged, never silent).
 const (
@@ -422,9 +422,7 @@ func waitBootReplayHarness(ctx context.Context, client *OpenCodeClient) error {
 var sleepBootReplay = time.Sleep
 
 // bootReplayReader builds the sweep's transcript reader over the boot
-// client — the same store-truth seam the reseed reads (the
-// construction-pinned generation arm: one bounded /api/info probe that
-// latches; the boot pass is not a hot path).
+// client — the same store-truth seam the reseed reads.
 func bootReplayReader(client *OpenCodeClient) opencodeStoreReader {
-	return opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	return opencodeStoreReader{client: client}
 }

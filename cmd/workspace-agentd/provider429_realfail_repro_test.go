@@ -130,17 +130,14 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 	origAddr := agentAddrAtomic.Load()
 	t.Cleanup(func() { agentAddrAtomic.Store(origAddr) })
 	agentAddrAtomic.Store(spawn.BaseURL)
-	// The process's server-generation latch (server_generation.go — the
-	// boot /api/info body-read's verdict the seam constructions read):
-	// the resolve2xGen precedent. The spawned harness IS the 2.x server
-	// the probes above resolved, so the latch carries the same verdict
-	// the documented levers (the interrupter's seam client) dispatch on.
+	// The spawned harness IS the 2.x server: its /api/info must answer
+	// the 2.x verdict (the boot refusal's probe, server_generation.go).
 
 	oc := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 15 * time.Second}}
-	gen := newOCAskGeneration(oc)
-	ctxGen, genCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer genCancel()
-	require.True(t, gen.v2(ctxGen), "the spawned harness's /api/info must resolve the 2.x verdict the store arms dispatch on")
+	require.Eventually(t, func() bool {
+		v2, _ := probeServerGeneration(context.Background(), oc)
+		return v2
+	}, 30*time.Second, 250*time.Millisecond, "the spawned harness's /api/info must resolve the 2.x verdict")
 
 	ad := opencode.NewAdapter(
 		func(context.Context, string) (string, error) { return spawn.Password, nil },
@@ -153,8 +150,8 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		PlatformDir:     t.TempDir(),
 		Parser:          noEventsParser{},
 		Passwords:       []string{"pw"},
-		Admitter:        opencodeAdmitter{password: spawn.Password, client: oc, gen: gen},
-		Store:           opencodeStoreReader{client: oc, gen: gen},
+		Admitter:        opencodeAdmitter{password: spawn.Password, client: oc},
+		Store:           opencodeStoreReader{client: oc},
 		AdmitterTimeout: 90 * time.Second,
 		FastCursor:      true,
 	})

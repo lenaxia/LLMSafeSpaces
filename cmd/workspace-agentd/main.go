@@ -325,7 +325,7 @@ func main() {
 	// #2534 follow-up: remove any stale {"type":"key","key":""}
 	// credential opencode's PVC-backed store kept across the restart
 	// (boot_credential_sweep.go). Async and bounded — it waits for the
-	// 2.x latch and the credential routes itself; the boot replay below
+	// credential routes itself; the boot replay below
 	// waits for it briefly so the first LLM call sees the clean store.
 	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
 	if stateAuthority != nil {

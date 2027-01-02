@@ -27,11 +27,10 @@ import (
 // the file-side mirror of PushCredentials' live-store delete), so the
 // file never outlives a superseded key for a slug the batch carries.
 //
-// 1.x needs nothing here: its PUT /auth writes this same file. Called
-// only from the opencode arm of newCredentialStager (pi has no opencode
+// Called only from the opencode arm of newCredentialStager (pi has no opencode
 // auth store).
-func syncAuthStoreFileAfterStage(home string, staged []sec.LLMProviderData, serverV2 bool) error {
-	if !serverV2 || len(staged) == 0 {
+func syncAuthStoreFileAfterStage(home string, staged []sec.LLMProviderData) error {
+	if len(staged) == 0 {
 		return nil
 	}
 	return writeStagedProvidersToAuthStoreW(io.Discard, preBootAuthJSONPath(home), staged)

@@ -21,7 +21,7 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
 
-// #1311 store evidence: opencodeStoreReader.MessagePresence pages the V1
+// #1311 store evidence: opencodeStoreReader.MessagePresence pages the
 // message list; absence is proven only by cursor exhaustion, never by a
 // page-budget overrun or transport error.
 
@@ -35,26 +35,28 @@ func messagePresenceStub(t *testing.T, pages [][]string, failAfter int) *httptes
 			return
 		}
 		page := 0
-		if before := r.URL.Query().Get("before"); before != "" {
-			page, _ = strconv.Atoi(before)
+		if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+			page, _ = strconv.Atoi(cursor)
 		}
+		w.Header().Set("Content-Type", "application/json")
 		if page >= len(pages) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`{"data":[],"cursor":{"next":null}}`))
 			return
 		}
-		body := "["
+		body := `{"data":[`
 		for i, id := range pages[page] {
 			if i > 0 {
 				body += ","
 			}
-			body += fmt.Sprintf(`{"info":{"id":%q}}`, id)
+			body += fmt.Sprintf(`{"id":%q,"type":"user"}`, id)
 		}
-		body += "]"
+		body += `],"cursor":{"next":`
 		if page+1 < len(pages) {
-			w.Header().Set("X-Next-Cursor", strconv.Itoa(page+1))
+			body += strconv.Quote(strconv.Itoa(page + 1))
+		} else {
+			body += "null"
 		}
-		w.Header().Set("Content-Type", "application/json")
+		body += "}}"
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)

@@ -71,7 +71,7 @@ func TestSessionStates_LiveBusyRegistryFailureIsConservative(t *testing.T) {
 	h.failReg.Store(true)
 
 	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err, "a registry outage must not fail the store read (the settle retries next pass)")
 	require.Len(t, seeds, 1)
@@ -84,7 +84,7 @@ func TestSessionStates_LiveBusyPerSessionMapping(t *testing.T) {
 	h := newLiveBusyRegistryServer(t, "ses_1", `{"data":{"ses_1":{"type":"running"}}}`)
 
 	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)
 	require.Len(t, seeds, 1)
@@ -97,7 +97,7 @@ func TestSessionStates_LiveBusyAbsentOrNonBusyIsFalse(t *testing.T) {
 	h := newLiveBusyRegistryServer(t, "ses_1", `{"data":{}}`)
 
 	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)
 	assert.False(t, seeds["ses_1"].LiveBusy,

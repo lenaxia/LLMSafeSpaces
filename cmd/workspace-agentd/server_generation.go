@@ -5,10 +5,9 @@ package main
 
 // server_generation.go — the agentd process's boot generation check.
 // opencode 1.x support was removed (owner decision 2026-12-31): every
-// harness-facing arm speaks the 2.x HttpApi unconditionally (the
-// generation verdict is a constant — OpenCodeClient.serverGenerationV2,
-// ocAskGeneration), and a 1.x binary is REFUSED at boot with a clear,
-// FATAL error instead of the old silent V1 fallback.
+// harness-facing arm speaks the 2.x HttpApi unconditionally, and a 1.x
+// binary is REFUSED at boot with a clear, FATAL error instead of the old
+// silent V1 fallback.
 //
 // The discipline is the ONE bounded /api/info read
 // (probeServerGeneration): 200-JSON carrying a "version" string ⇒

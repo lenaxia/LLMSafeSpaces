@@ -218,15 +218,11 @@ func TestProbeServerGeneration_5xxIsNotAVerdict(t *testing.T) {
 	require.False(t, definitive, "a 503 is the harness boot window — never a generation verdict")
 }
 
-// TestServerGeneration_IsConstant2x — the latch is a constant: an
-// unprobed client and the fold's ask-surface verdict read 2.x, and the
-// production seam construction takes the 2.x route with no wire probe.
+// TestServerGeneration_IsConstant2x — there is no latch: the production
+// seam construction takes the 2.x route with no wire probe.
 func TestServerGeneration_IsConstant2x(t *testing.T) {
 	backend := &fakeGenerationBackend{infoBody: htmlShell}
 	withGenerationBackend(t, backend)
-	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 2 * time.Second}}
-	require.True(t, client.serverGenerationV2())
-	require.True(t, newOCAskGeneration(client).v2(context.Background()))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

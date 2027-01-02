@@ -105,13 +105,13 @@ func registeredSessions(list *[]string) []string {
 // cold, and the first surface read rendered the raw id + id_deprecated.
 func TestOpencodeActor_CreateSession_RegistersAtMint(t *testing.T) {
 	f := newFake2xAgent(t)
-	_, gen := resolve2xGen(t)
+	new2xClient(t)
 	srv, registered := registerCapturePlatform(t)
 	setupPodSessionEnv(t, srv)
 	t.Setenv("WORKSPACE_ID", "ws-mint")
 	store := withShortIDStore(t)
 
-	actor := opencodeActor{password: fake2xPassword, gen: gen}
+	actor := opencodeActor{password: fake2xPassword}
 	res, err := actor.Act(context.Background(), "", &abiv1.ActionRequest{
 		Action: &abiv1.ActionRequest_CreateSession{CreateSession: &abiv1.CreateSessionAction{Title: "user chat"}},
 	})

@@ -192,11 +192,10 @@ func TestPin_2469_RealBinaryLivestreamRendersMidTurn(t *testing.T) {
 	// pin's charter is the livestream chain, and a half-wired board
 	// singleton in a test binary is out of its scope (their own suites
 	// pin them).
-	askGen := newOCAskGeneration(client)
 	authority, err := sessionstate.New(sessionstate.Config{
 		PlatformDir: t.TempDir(),
 		Parser:      &opencode.ABITranslator{},
-		Admitter:    opencodeAdmitter{password: spawn.Password, client: client, gen: askGen},
+		Admitter:    opencodeAdmitter{password: spawn.Password, client: client},
 		Passwords:   []string{spawn.Password},
 		Logger:      zap.NewNop(),
 	})

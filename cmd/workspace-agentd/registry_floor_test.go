@@ -313,12 +313,12 @@ func TestCachedState_RegistryFloorStalenessGraceBounded(t *testing.T) {
 		"an unrefreshably-stale registry must stop flooring (no phantom busy)")
 }
 
-// TestOpenCodeClient_GetSessionStatuses pins the client seam itself:
+// TestOpenCodeClient_GetSessionActiveMap pins the client seam itself:
 // the 2.x presence-only active map (GET /api/session/active) renders in
 // the registry's shape (present = "busy", absent = idle), and a
 // transport-honest error on non-200 (never an empty-but-successful
 // registry).
-func TestOpenCodeClient_GetSessionStatuses(t *testing.T) {
+func TestOpenCodeClient_GetSessionActiveMap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/session/active" {
 			w.WriteHeader(http.StatusNotFound)
@@ -332,7 +332,7 @@ func TestOpenCodeClient_GetSessionStatuses(t *testing.T) {
 	setAgentAddr(server.URL)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
 
-	got, err := client.GetSessionStatuses(context.Background())
+	got, err := client.GetSessionActiveMap(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"s1": "busy"}, got)
 
@@ -341,7 +341,7 @@ func TestOpenCodeClient_GetSessionStatuses(t *testing.T) {
 	}))
 	t.Cleanup(failServer.Close)
 	setAgentAddr(failServer.URL)
-	_, err = client.GetSessionStatuses(context.Background())
+	_, err = client.GetSessionActiveMap(context.Background())
 	require.Error(t, err, "a non-200 registry read must fail loudly, never decode as empty")
 }
 

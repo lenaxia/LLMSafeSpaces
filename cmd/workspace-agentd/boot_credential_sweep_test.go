@@ -99,10 +99,9 @@ func (f *fakeOpencodeCredentialStore) has(id string) bool {
 	return ok
 }
 
-func fastSweepConfig(t *testing.T, srvURL string, isV2 func() bool) bootCredentialSweepConfig {
+func fastSweepConfig(t *testing.T, srvURL string) bootCredentialSweepConfig {
 	t.Helper()
 	return bootCredentialSweepConfig{
-		isV2: isV2,
 		sweeper: func() bootCredentialSweeper {
 			return opencode.NewClient(srvURL, "pw", zaptest.NewLogger(t))
 		},
@@ -112,8 +111,6 @@ func fastSweepConfig(t *testing.T, srvURL string, isV2 func() bool) bootCredenti
 		lg:             zaptest.NewLogger(t),
 	}
 }
-
-func always(v bool) func() bool { return func() bool { return v } }
 
 // TestBootCredentialSweep_RemovesStaleEmptyKeyBedrock is the born-red
 // pin for the live 091fa3f6 shape: opencode comes up with the stale
@@ -128,7 +125,7 @@ func TestBootCredentialSweep_RemovesStaleEmptyKeyBedrock(t *testing.T) {
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL, always(true)))
+	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL))
 
 	assert.True(t, out.Swept)
 	assert.Equal(t, []string{"amazon-bedrock"}, out.Removed)
@@ -146,7 +143,7 @@ func TestBootCredentialSweep_CleanStore(t *testing.T) {
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL, always(true)))
+	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL))
 	assert.True(t, out.Swept)
 	assert.Empty(t, out.Removed)
 	store.mu.Lock()
@@ -167,7 +164,7 @@ func TestBootCredentialSweep_DeleteFailureNotFatal(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL, always(true)))
+	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL))
 	assert.Less(t, time.Since(start), 5*time.Second, "the sweep must stop at its bound")
 	assert.False(t, out.Swept)
 	require.Error(t, out.LastErr)
@@ -183,26 +180,20 @@ func TestBootCredentialSweep_DeleteNotFoundIsSuccess(t *testing.T) {
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL, always(true)))
+	out := runBootCredentialSweep(context.Background(), fastSweepConfig(t, srv.URL))
 	assert.True(t, out.Swept)
 	assert.NoError(t, out.LastErr)
 	assert.Equal(t, 1, out.Attempts)
 }
 
-// opencode's boot window: the generation latch resolves late and the
-// first lists 503. The sweep waits it out and then removes the row.
+// opencode's boot window: the first lists 503. The sweep waits it out and then removes the row.
 func TestBootCredentialSweep_WaitsForOpencodeUp(t *testing.T) {
 	store := newFakeOpencodeCredentialStore(map[string]string{"amazon-bedrock": `{"type":"key","key":""}`})
 	store.listFailures = 3
 	srv := httptest.NewServer(store)
 	defer srv.Close()
 
-	var latch atomic.Bool
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		latch.Store(true)
-	}()
-	cfg := fastSweepConfig(t, srv.URL, latch.Load)
+	cfg := fastSweepConfig(t, srv.URL)
 	cfg.bound = 3 * time.Second
 	out := runBootCredentialSweep(context.Background(), cfg)
 	assert.True(t, out.Swept)
@@ -210,25 +201,11 @@ func TestBootCredentialSweep_WaitsForOpencodeUp(t *testing.T) {
 	assert.GreaterOrEqual(t, out.Attempts, 4)
 }
 
-// A 1.x (or never-resolved) generation sends no HTTP at all.
-func TestBootCredentialSweep_NotV2SendsNothing(t *testing.T) {
-	store := newFakeOpencodeCredentialStore(map[string]string{"amazon-bedrock": `{"type":"key","key":""}`})
-	srv := httptest.NewServer(store)
-	defer srv.Close()
-
-	cfg := fastSweepConfig(t, srv.URL, always(false))
-	cfg.bound = 50 * time.Millisecond
-	out := runBootCredentialSweep(context.Background(), cfg)
-	assert.True(t, out.NotV2)
-	assert.False(t, out.Swept)
-	assert.Zero(t, store.requests.Load())
-}
-
 // A canceled boot context ends the sweep promptly.
 func TestBootCredentialSweep_ContextCancelEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	cfg := fastSweepConfig(t, "http://127.0.0.1:1", always(false))
+	cfg := fastSweepConfig(t, "http://127.0.0.1:1")
 	cfg.bound = time.Hour
 	done := make(chan struct{})
 	go func() { runBootCredentialSweep(ctx, cfg); close(done) }()
@@ -306,7 +283,7 @@ func TestBootCredentialSweep_SerializedWithCredentialPush(t *testing.T) {
 	defer srv.Close()
 
 	opencodeCredentialWriteMu.Lock()
-	cfg := fastSweepConfig(t, srv.URL, always(true))
+	cfg := fastSweepConfig(t, srv.URL)
 	cfg.bound = 5 * time.Second
 	done := make(chan bootCredentialSweepOutcome, 1)
 	go func() { done <- runBootCredentialSweep(context.Background(), cfg) }()
