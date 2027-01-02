@@ -37,7 +37,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 )
 
 // pinERPlatform is the fake platform API the register-arm pins drive: the
@@ -126,11 +125,9 @@ func pinERSetup(t *testing.T) *pinERPlatform {
 	shortIDWarmMinPullInterval = time.Millisecond
 	t.Cleanup(func() { shortIDWarmMinPullInterval = oldFloor })
 
-	// Silence the production warn for the pin's own output (the loud-once
-	// warn still fires — the counter assertion pins it).
-	oldLog := log
-	log = zap.NewNop()
-	t.Cleanup(func() { log = oldLog })
+	// The package-global log is deliberately NOT swapped: goroutines other
+	// tests leak (boot turn replay, workspace refresh) read it, and the
+	// swap raced them under -race.
 
 	return platform
 }
