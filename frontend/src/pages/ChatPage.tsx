@@ -4,9 +4,6 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tansta
 import { workspacesApi, type AbortPrecondition, type AbortResult } from "../api/workspaces";
 import { useConfirmDialog } from "../hooks/useConfirmDialog";
 import { ApiClientError } from "../api/client";
-import { ORCHESTRATOR_NEEDS_DECISION } from "../lib/orchestrator";
-import { OrchestratorRemovalDialog } from "../components/layout/OrchestratorRemovalDialog";
-import type { SessionListItem } from "../api/types";
 import { fileNoticeText } from "../api/fileNotices";
 import { workspaceWorkflowApi } from "../api/workflows";
 import { useWorkspaceStatus } from "../hooks/useWorkspaces";
@@ -188,8 +185,6 @@ export function ChatPage() {
   const { workspaceId, sessionId } = useParams();
   const navigate = useNavigate();
   const { confirm: confirmDelete, dialog: confirmDialog } = useConfirmDialog();
-  // The API's 409 orchestrator_delete_needs_decision, as a dialog.
-  const [orchRemoval, setOrchRemoval] = useState(false);
   const [localMessages, setLocalMessages] = useState<Message[]>([]);
   // sessionErrors holds error messages surfaced by contract ERROR events.
   // Kept separate from localMessages so they survive between send and idle.
@@ -1433,14 +1428,9 @@ export function ChatPage() {
             workspacesApi.deleteSession(workspaceId, sessionId)
               .catch((err: unknown) => {
                 if (err instanceof ApiClientError && err.status === 404) return;
-                if (err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION) {
-                  setOrchRemoval(true);
-                  return "needs-decision" as const;
-                }
                 throw err;
               })
-              .then((outcome) => {
-                if (outcome === "needs-decision") return;
+              .then(() => {
                 queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
                 navigate(`/chat/${workspaceId}`);
               })
@@ -1826,27 +1816,6 @@ export function ChatPage() {
         }}
       />
       {confirmDialog}
-      {orchRemoval && workspaceId && sessionId && (
-        <OrchestratorRemovalDialog
-          open
-          onOpenChange={(o) => { if (!o) setOrchRemoval(false); }}
-          action="delete"
-          sessionId={sessionId}
-          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", workspaceId])?.sessions ?? []}
-          onDecide={(decision) => {
-            setOrchRemoval(false);
-            workspacesApi.deleteSession(workspaceId, sessionId, decision)
-              .then(() => {
-                queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
-                queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] });
-                navigate(`/chat/${workspaceId}`);
-              })
-              .catch(() => {
-                try { window.alert("Failed to delete the orchestrator session."); } catch { /* blocked */ }
-              });
-          }}
-        />
-      )}
     </div>
   );
 }

@@ -68,22 +68,6 @@ export interface SessionQuota {
   reason?: string;
 }
 
-// Session anti-entropy S5: GET /workspaces/:id/sessions/orphaned — the
-// history-bearing rows the reconcile pass confirmed gone at the harness
-// (probe-confirmed on N passes; excluded from the top-level quota).
-export interface OrphanedSessions {
-  sessions: SessionListItem[];
-  count: number;
-}
-
-// POST /workspaces/:id/sessions/orphaned/purge. Mirrors
-// handlers.PurgeOrphanedResponse.
-export interface PurgeOrphanedResult {
-  purged: string[];
-  skipped: { id: string; reason: "not_orphaned" | "live" | "probe_indeterminate" | "delete_failed" }[];
-  remaining: number;
-}
-
 export interface SessionAlert {
   id: string;
   workspaceId: string;
@@ -181,15 +165,6 @@ export const workspacesApi = {
       })),
   // S8: both session caps with their live counts (session list strip).
   getSessionQuota: (id: string) => api.get<SessionQuota>(`/workspaces/${id}/session-quota`),
-  // S5: the orphaned rows (the sidebar's "Orphaned (n)" group) and their
-  // purge (no ids: every orphaned row).
-  getOrphanedSessions: (id: string) =>
-    api.get<OrphanedSessions>(`/workspaces/${id}/sessions/orphaned`),
-  purgeOrphanedSessions: (id: string, sessionIds?: string[]) =>
-    api.post<PurgeOrphanedResult>(
-      `/workspaces/${id}/sessions/orphaned/purge`,
-      sessionIds && sessionIds.length > 0 ? { sessionIds } : undefined,
-    ),
   // D6 (#998): persisted hung-session alerts (24h retention server-side).
   getAlerts: (id: string) =>
     api.get<{ alerts: SessionAlert[] }>(`/workspaces/${id}/alerts`).then((r) => r.alerts ?? []),
@@ -211,19 +186,14 @@ export const workspacesApi = {
     api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/seen`),
   // #1627: archive (true) / unarchive (false). Archived sessions are
   // read-only (sends 409 session_archived); history stays viewable.
-  setSessionArchived: (workspaceId: string, sessionId: string, archived: boolean, decision?: OrchestratorDecision) =>
-    api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/archived${orchestratorDecisionQuery(decision)}`, { archived }),
+  setSessionArchived: (workspaceId: string, sessionId: string, archived: boolean) =>
+    api.put<void>(`/workspaces/${workspaceId}/sessions/${sessionId}/archived`, { archived }),
   renameWorkspace: (workspaceId: string, name: string) =>
     api.put<void>(`/workspaces/${workspaceId}`, { name }),
   deleteWorkspace: (workspaceId: string) =>
     api.delete<void>(`/workspaces/${workspaceId}`),
-  deleteSession: (workspaceId: string, sessionId: string, decision?: OrchestratorDecision) =>
-    api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}${orchestratorDecisionQuery(decision)}`),
-  // The workspace orchestrator pointer: exactly one session per workspace.
-  getOrchestrator: (workspaceId: string) =>
-    api.get<WorkspaceOrchestrator>(`/workspaces/${workspaceId}/orchestrator`),
-  setOrchestrator: (workspaceId: string, sessionId: string) =>
-    api.put<WorkspaceOrchestrator>(`/workspaces/${workspaceId}/orchestrator`, { sessionId }),
+  deleteSession: (workspaceId: string, sessionId: string) =>
+    api.delete<void>(`/workspaces/${workspaceId}/sessions/${sessionId}`),
   // Design 0081 §3A: a stop may carry the view of the turn it targets;
   // the server refuses a stale one with 409 {code:"stale_turn"} instead
   // of stopping whatever turn is in flight now. No precondition = the
@@ -264,23 +234,3 @@ export interface AbortPrecondition {
   // process at once (pi; opencode answers with its normal abort).
   force?: boolean;
 }
-
-/** The workspace orchestrator pointer (GET /workspaces/:id/orchestrator). */
-export interface WorkspaceOrchestrator {
-  sessionId?: string;
-  shortId?: string;
-  /** set | pending (being provisioned) | unset (not yet backfilled) */
-  state: "set" | "pending" | "unset";
-  note?: string;
-  changedAt?: string;
-}
-
-/** Deleting or archiving the orchestrator needs one of these. */
-export type OrchestratorDecision = { successor: string } | { replace: "fresh" };
-
-function orchestratorDecisionQuery(d?: OrchestratorDecision): string {
-  if (!d) return "";
-  if ("successor" in d) return `?successor=${encodeURIComponent(d.successor)}`;
-  return "?replace=fresh";
-}
-

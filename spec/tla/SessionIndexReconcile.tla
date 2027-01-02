@@ -55,20 +55,7 @@
  *   ForeignDeleteOK  the delete path treats a non-harness id as absent
  *                    (idempotent success) instead of failing.
  *   SurfaceKept      a history-bearing row confirmed gone is surfaced to
- *                    the operator (FALSE = metric + Warn only). A surfaced
- *                    row is the "Orphaned (n)" group (GET .../sessions/
- *                    orphaned, session anti-entropy S5): out of the quota
- *                    count (QuotaCounted), purgeable (OperatorPurge).
- *   ProbeKept        a history-bearing row is surfaced only on the by-ID
- *                    probe's definitive gone verdict (FALSE = surfaced on
- *                    the list miss alone: a live list-invisible session is
- *                    listed as orphaned and dropped from the quota; S5
- *                    criterion 3). The code requires the definitive verdict
- *                    on N distinct passes before it surfaces the row; the
- *                    intermediate passes leave the row counted and
- *                    unsurfaced, so surfacing on the first verdict here
- *                    over-approximates the code's behavior. The generic
- *                    ProbeKept knob of AntiEntropy.tla.
+ *                    the operator (FALSE = metric + Warn only).
  *   ReapTombstones   the reconciler's probe-confirmed reap writes a durable
  *                    tombstone (ID1: Registry.Reap is a state transition;
  *                    FALSE = pre-ID1 DeleteSessionTree, a hard delete that
@@ -90,10 +77,8 @@
  * the delete's single commit point, the pass hard-cleans tombstoned rows)
  * is the TombCommit plane shape. ID1 (#2714: the probe-confirmed reap
  * tombstones, ReapedTombstoned) is the generic ReapTombstones knob, TRUE
- * here. S5's orphan gate (ProbeKept, NoLiveOrphaned, the quota count
- * without surfaced rows) is the generic ProbeKept knob, TRUE here. TLC
- * explores exactly the standalone model's state space (357,732 distinct
- * with ID1 and S5; 369,044 before ID1).
+ * here. TLC explores exactly the standalone model's state space (357,732
+ * distinct with ID1; 369,044 before it).
  *
  *   SkipDecided      (new knob, TRUE in MC) a decided row (surfaced and
  *                    kept) never spends the probe budget again; FALSE is
@@ -108,7 +93,7 @@ CONSTANTS
     ProbeBudget,      \* by-ID probes per pass (the bounded pass)
     MaxEnv,           \* bound on environment events (creates, deletes, writes, faults)
     Probe, ProbeDefinitive, Background, Tombstone, ForeignDeleteOK, SurfaceKept,
-    SkipDecided, ReapTombstones, ProbeKept
+    SkipDecided, ReapTombstones
 
 VARIABLES
     h,         \* harness truth per id: "unborn" | "live" | "gone"
@@ -165,14 +150,11 @@ TombNeverLive       == AE!TombNeverLive
 \* silently missing row (the runtime plane reads tombstone = Gone, absent =
 \* Indeterminate). The pre-#1850 list-only reap (~Probe) is excluded.
 ReapedTombstoned    == AE!ReapedTombstoned
-\* SAFETY (S5 criterion 3): a live session is never surfaced as orphaned,
-\* so it is never dropped from the quota count or offered to the purge.
-NoLiveOrphaned      == AE!NoLiveOrphaned
 \* LIVENESS: no ghost survives (every row is live, or a history-bearing
 \* un-tombstoned row: the operator's call).
 EventuallyConverges == AE!EventuallyConverges
-\* LIVENESS: the quota (deleted_at IS NULL AND orphaned_at IS NULL, S5)
-\* eventually counts only live sessions.
+\* LIVENESS: the quota (deleted_at IS NULL) eventually counts only live or
+\* surfaced rows.
 QuotaCountsOnlyReal == AE!QuotaCountsOnlyReal
 \* LIVENESS: a delete reported DONE never leaves a counted row behind.
 DeleteTombstones    == AE!DeleteTombstones

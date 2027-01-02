@@ -117,12 +117,6 @@ export interface SessionListItem {
    * archived.
    */
   archived?: boolean;
-  /**
-   * Set only on GET /workspaces/:id/sessions/orphaned rows (session
-   * anti-entropy S5): when the reconcile pass confirmed the session
-   * gone at the harness.
-   */
-  orphanedAt?: string;
 }
 
 // The platform session contract's Session object (pkg/session

@@ -43,7 +43,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/keyrewrap"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metering"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
-	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/passkey"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/policy"
@@ -437,17 +436,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 
 	// Initialize settings services (backed by the same DB service).
 	dbSvc := svc.Database.(*database.Service)
-
-	// tsk-junior-henna-wounds: the workspace orchestrator pointer. The
-	// proxy wires its harness provisioner and prober; every automatic
-	// delete (DeleteSessionAuthorized) and the board archiver consult the
-	// guard. IsOrchestrator fails closed (an unreadable pointer skips).
-	if dbSvc.DB != nil {
-		orchestratorSvc := orchestrator.New(&orchestrator.Store{DB: dbSvc.DB}, nil, nil)
-		proxyHandler.SetOrchestrator(orchestratorSvc)
-		apiwf.SetProtectedSessionGuard(orchestratorSvc.IsOrchestrator)
-	}
-
 	instanceSettings := settings.NewInstanceService(dbSvc, log)
 	userSettings := settings.NewUserService(dbSvc, log)
 

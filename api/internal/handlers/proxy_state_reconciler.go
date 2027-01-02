@@ -125,18 +125,6 @@ func (h *ProxyHandler) reconcilePass() {
 		}()
 		h.escalateSilentWorkers(watched)
 	}()
-	// tsk-junior-henna-wounds: the workspace orchestrator's converge pass
-	// (backfill, provisioning retries, heal on a definitive loss).
-	// Detached: provisioning waits on the harness. Failure-isolated.
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				h.logger.Error("orchestrator converge panicked (isolated; reconciler continues)",
-					fmt.Errorf("%v", r), "component", "orchestrator")
-			}
-		}()
-		h.convergeOrchestrators(watched)
-	}()
 }
 
 // rearmGatesForLiveSessions re-arms usage gates for Active workspaces

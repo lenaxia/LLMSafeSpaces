@@ -711,13 +711,6 @@ func podPlatformClient() (*opencode.Client, string, string, error) {
 // immediately), "unverified" when the read failed or disagreed (the
 // state still holds; listings may lag up to one cache window).
 func mcpSessionArchive(ctx context.Context, password, sessionID string, archived bool) (string, error) {
-	return mcpSessionArchiveDecision(ctx, password, sessionID, archived, opencode.OrchestratorDecision{})
-}
-
-// mcpSessionArchiveDecision is session_archive carrying the
-// orchestrator decision (successor / replace=fresh) the platform needs
-// to archive the workspace orchestrator (tsk-junior-henna-wounds).
-func mcpSessionArchiveDecision(ctx context.Context, password, sessionID string, archived bool, decision opencode.OrchestratorDecision) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return "", fmt.Errorf("sessionId is required")
@@ -737,7 +730,7 @@ func mcpSessionArchiveDecision(ctx context.Context, password, sessionID string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := client.SessionArchiveWithDecision(ctx, saToken, workspaceID, sessionID, archived, decision); err != nil {
+	if err := client.SessionArchive(ctx, saToken, workspaceID, sessionID, archived); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663: the platform's index lookup 404s the mistyped id;
 			// the pod's live inventory still names the near match. The
@@ -788,12 +781,6 @@ func mcpSessionArchiveDecision(ctx context.Context, password, sessionID string, 
 // is still running, and the tool result would have nowhere to land
 // (the abort_session convention).
 func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession string) (string, error) {
-	return mcpDeleteSessionDecision(ctx, password, sessionID, injectedSession, opencode.OrchestratorDecision{})
-}
-
-// mcpDeleteSessionDecision is delete_session carrying the orchestrator
-// decision (successor / replace=fresh).
-func mcpDeleteSessionDecision(ctx context.Context, password, sessionID, injectedSession string, decision opencode.OrchestratorDecision) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return "", fmt.Errorf("sessionId is required")
@@ -823,7 +810,7 @@ func mcpDeleteSessionDecision(ctx context.Context, password, sessionID, injected
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := client.PlatformSessionDeleteWithDecision(ctx, saToken, workspaceID, sessionID, decision); err != nil {
+	if err := client.PlatformSessionDelete(ctx, saToken, workspaceID, sessionID); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663 near-miss clause, same as archive: the delete is
 			// refused either way — destructive verbs never act on a
@@ -896,10 +883,6 @@ const (
 	sessionBulkErrNotFound     = "not_found"           // resolve miss, platform 404, or (delete) absence
 	sessionBulkErrInternal     = "internal_error"      // transport/5xx — honest, never a fabricated miss
 	sessionBulkErrSelfDelete   = "self_delete_refused" // the caller's own current session (delete bulk)
-	// the workspace orchestrator without a decision (deterministic: a
-	// retry never converges; use delete_session / session_archive with
-	// successor or replace="fresh").
-	sessionBulkErrOrchestrator = "orchestrator_needs_decision"
 )
 
 // sessionBulkItemError is one failed item's error: the class code plus
@@ -1078,10 +1061,6 @@ func mcpSessionArchiveBulk(ctx context.Context, password string, refs []any, arc
 						suggest.clause(resolved))))
 				continue
 			}
-			if isOrchestratorNeedsDecision(werr) {
-				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("archive", werr)))
-				continue
-			}
 			// Transient class: the item's own internal_error row —
 			// never a fabricated miss (a retry converges).
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,
@@ -1164,10 +1143,6 @@ func mcpDeleteSessionBulk(ctx context.Context, password string, refs []any, inje
 				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrNotFound,
 					fmt.Sprintf("failed to delete session: %v%s", werr,
 						suggest.clause(resolved))))
-				continue
-			}
-			if isOrchestratorNeedsDecision(werr) {
-				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("delete", werr)))
 				continue
 			}
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,

@@ -173,8 +173,6 @@ All endpoints are JSON. Authentication is via `Authorization: Bearer <jwt-or-api
 | `PUT` | `/api/v1/workspaces/:id/sessions/:sessionId/title` | Rename a session |
 | `PUT` | `/api/v1/workspaces/:id/sessions/:sessionId/seen` | Mark session as seen |
 | `GET` | `/api/v1/workspaces/:id/sessions/active` | List active session IDs + max capacity |
-| `GET` | `/api/v1/workspaces/:id/sessions/orphaned` | List orphaned sessions (history-bearing, confirmed gone at the harness; excluded from the session quota) |
-| `POST` | `/api/v1/workspaces/:id/sessions/orphaned/purge` | Purge orphaned sessions (optional `sessionIds`; each re-probed, live sessions skipped) |
 
 ### Sessions (proxied to opencode)
 

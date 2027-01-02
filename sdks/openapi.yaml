@@ -787,67 +787,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
-  /workspaces/{id}/orchestrator:
-    get:
-      tags: [workspaces]
-      summary: Get the workspace orchestrator
-      description: >
-        Every workspace has exactly one orchestrator session, recorded as a
-        pointer on the workspace. state is set, pending (being provisioned)
-        or unset (a pre-release workspace not yet backfilled).
-      operationId: getWorkspaceOrchestrator
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-      responses:
-        "200":
-          description: The orchestrator pointer
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WorkspaceOrchestrator"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    put:
-      tags: [workspaces]
-      summary: Move the workspace orchestrator role to a session
-      description: >
-        Compare-and-set. The target must be a top-level session that is not
-        board-, routine- or workflow-owned, not archived and not deleted.
-      operationId: setWorkspaceOrchestrator
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [sessionId]
-              properties:
-                sessionId:
-                  type: string
-                expected:
-                  type: string
-                  description: The current pointer value; the move is refused (409 orchestrator_changed) if it no longer holds
-      responses:
-        "200":
-          description: The new pointer
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WorkspaceOrchestrator"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: The pointer moved meanwhile (code orchestrator_changed, current)
-        "422":
-          description: The session is ineligible (code orchestrator_ineligible, reason)
   /workspaces/{id}/agent-role:
     get:
       tags: [workspaces]
@@ -982,19 +921,6 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
-        - name: successor
-          in: query
-          required: false
-          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
-          schema:
-            type: string
-        - name: replace
-          in: query
-          required: false
-          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
-          schema:
-            type: string
-            enum: [fresh]
       requestBody:
         required: true
         content:
@@ -1013,10 +939,6 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
-        "422":
-          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "503":
@@ -1200,69 +1122,6 @@ paths:
                 $ref: "#/components/schemas/ActiveSessionsResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
-  /workspaces/{id}/sessions/orphaned:
-    get:
-      tags: [sessions]
-      summary: List orphaned sessions (kept-for-operator rows confirmed gone at the harness)
-      description: >
-        Session anti-entropy S5. History-bearing session-index rows whose
-        session the harness no longer has. The reconcile pass never
-        auto-deletes them; it confirms each one with the by-ID probe on
-        N passes (a harness-list miss alone never counts) and then lists
-        it here. Orphaned rows are excluded from the top-level session
-        quota. Each row is re-checked by ID at read time; a session that
-        answers alive is never listed.
-      operationId: listOrphanedSessions
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-      responses:
-        "200":
-          description: The orphaned rows, oldest confirmation first
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrphanedSessionsResponse"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          description: The orphan list read failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-  /workspaces/{id}/sessions/orphaned/purge:
-    post:
-      tags: [sessions]
-      summary: Purge orphaned sessions
-      description: >
-        Session anti-entropy S5. Deletes orphaned rows through the
-        session hard-delete flow (tombstone, index row and descendants,
-        the deleted event). Each row is re-probed first and purged only
-        on the harness's definitive not-found verdict; a live session is
-        skipped (reason live) and is no longer orphaned. No body (or an
-        empty sessionIds) purges every orphaned row.
-      operationId: purgeOrphanedSessions
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PurgeOrphanedRequest"
-      responses:
-        "200":
-          description: The purge result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PurgeOrphanedResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "503":
-          description: Workspace not ready
   /workspaces/{id}/sessions/{sessionId}/title:
     put:
       tags: [sessions]
@@ -1597,19 +1456,6 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
-        - name: successor
-          in: query
-          required: false
-          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
-          schema:
-            type: string
-        - name: replace
-          in: query
-          required: false
-          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
-          schema:
-            type: string
-            enum: [fresh]
       responses:
         "204":
           description: Session deleted (no body)
@@ -1624,10 +1470,6 @@ paths:
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
-        "422":
-          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "502":
@@ -11247,23 +11089,6 @@ components:
       name: Authorization
       description: "lsp_ prefixed API key in Bearer format (e.g. Bearer lsp_abc123...)"
   schemas:
-    WorkspaceOrchestrator:
-      type: object
-      required: [state]
-      properties:
-        sessionId:
-          type: string
-        shortId:
-          type: string
-        state:
-          type: string
-          enum: [set, pending, unset]
-        note:
-          type: string
-          description: How the pointer last moved (designated, provisioned, healed, moved, replaced)
-        changedAt:
-          type: string
-          format: date-time
     UserPrompt:
       type: object
       required: [id, name, content, createdAt, updatedAt]
@@ -12122,56 +11947,6 @@ components:
             stays viewable; unarchiving restores chat instantly).
             ABSENT means not archived — the field is omitempty on the
             wire for backward compatibility.
-        orphanedAt:
-          type: string
-          format: date-time
-          description: >
-            Set only on GET /workspaces/{id}/sessions/orphaned rows
-            (session anti-entropy S5): when the reconcile pass confirmed
-            the session gone at the harness.
-
-    OrphanedSessionsResponse:
-      type: object
-      required: [sessions, count]
-      properties:
-        sessions:
-          type: array
-          items:
-            $ref: "#/components/schemas/SessionListItem"
-        count:
-          type: integer
-
-    PurgeOrphanedRequest:
-      type: object
-      properties:
-        sessionIds:
-          type: array
-          items:
-            type: string
-          description: Sessions to purge (phrase or harness id). Empty purges every orphaned row.
-
-    PurgeOrphanedResponse:
-      type: object
-      required: [purged, skipped, remaining]
-      properties:
-        purged:
-          type: array
-          items:
-            type: string
-        skipped:
-          type: array
-          items:
-            type: object
-            required: [id, reason]
-            properties:
-              id:
-                type: string
-              reason:
-                type: string
-                enum: [not_orphaned, live, probe_indeterminate, delete_failed]
-        remaining:
-          type: integer
-          description: The orphaned count after the purge.
 
     AskNotificationRecord:
       type: object

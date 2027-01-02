@@ -85,7 +85,7 @@ var sessionIndexEvents = promauto.NewCounterVec(prometheus.CounterOpts{
 // LLMSafeSpacesSessionReconcileDeferredOverdue alert's input).
 var reconcileOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "session_index_reconcile_outcomes_total",
-	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, kept_orchestrator, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown, pass_tick, pass_gate, pass_skipped_in_flight, reap_probe_budget_deferred, reap_deferred_overdue).",
+	Help: "Session-index reconciliation dispositions (reaped, reaped_tombstoned, reap_vetoed_live, reap_deferred_probe, kept_for_operator, kept_spawn_window, delete_failed, reaped_carrier, reaped_with_phrase, count_pass_ran, count_rebuilt, count_unchanged, count_walk_error, count_skip_not_present, count_skip_pass_no_list, listing_count_served, listing_count_unchanged, listing_count_walk_error, listing_count_walk_miss, listing_count_retired, listing_count_inflight, listing_count_persist_error, listing_count_cooldown, pass_tick, pass_gate, pass_skipped_in_flight, reap_probe_budget_deferred, reap_deferred_overdue).",
 }, []string{"outcome"})
 
 // ReconcileOutcome records one convergence disposition (handler-side).

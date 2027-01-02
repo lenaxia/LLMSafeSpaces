@@ -1879,13 +1879,6 @@ func (s *Scheduler) deleteRoutineSessionAuthorized(ctx context.Context, logger L
 // effects still run; a failed clean logs and the mark survives (the
 // same DB outage that failed the effects' writes fails the clean too).
 func DeleteSessionAuthorized(ctx context.Context, logger Logger, origins SessionOriginStore, pp apiinterfaces.WorkspacePasswordProvider, prop SessionDeletePropagator, port int, workspaceID, podIP, sessionID, purpose string) bool {
-	if isProtectedSession(ctx, workspaceID, sessionID) {
-		// tsk-junior-henna-wounds: every caller here is an automatic
-		// cleanup (retention caps, superseded attempts, node retries);
-		// none may delete the workspace orchestrator.
-		logger.Info("session delete: skipped — the session is the workspace orchestrator", "sessionId", sessionID, "workspaceID", workspaceID, "purpose", purpose)
-		return false
-	}
 	if pp == nil {
 		logger.Error(fmt.Errorf("no PasswordProvider configured"), "session delete: no password provider configured", "sessionId", sessionID, "purpose", purpose)
 		return false
