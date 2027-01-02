@@ -1121,28 +1121,17 @@ func (o opencodeAdmitter) admitV2(ctx context.Context, sessionID, messageID, tex
 }
 
 // newSessionInterrupter builds the #1342 force-path interrupt: the Act
-// interrupt verb through the opencode actor seam (V1 abort — the only
-// interrupt route on pinned versions ≥ 1.18.10, regression-pinned by
-// the US-69.9 surface). The restart path holds this seam and learns
-// nothing about opencode wire shapes (Rule 12). I7 by construction:
-// the abort mutates turn state only, never ledger/entry state.
+// interrupt verb through the opencode seam (the 2.x interrupt route).
+// The restart path holds this seam and learns nothing about opencode
+// wire shapes (Rule 12).
 func newSessionInterrupter(password string) sessionInterrupter {
-	// #2285 review r2: construct the seam client PER CALL, inside the
-	// closure (the seamV2() discipline, sessionstate_wiring.go's own
-	// note: "Constructed per call so the generation latch converges
-	// (the boot-window value is never frozen here)"). The construction
-	// sites (main.go:374, sidecar_mode.go:228) run during the boot
-	// window — BEFORE the opencode child answers /api/info — so a
-	// client captured at closure-construction time is built with
-	// WithServerGeneration(false): the unresolved V1 verdict is pinned
-	// v2ServerKnown for the process lifetime and Client.Abort keeps
-	// POSTing the deleted V1 abort route (405, probed) even after the
-	// latch resolves to 2.x. Per call, the fresh construction re-reads
-	// the latch and converges with it. The #1342 force-path interrupt
-	// (the session-aware restart's force leg, the relay kill, the
-	// wedge restart) gains the 2.x interrupt route on every 2.4.5 pod.
-	// I7 by construction: the interrupt mutates turn state only,
-	// never ledger/entry state.
+	// #2285 review r2: the seam client is constructed PER CALL, inside
+	// the closure: the construction sites (main.go, sidecar_mode.go) run
+	// before the opencode child answers, and a per-call client carries
+	// no boot-window state. Client.Abort is the 2.x interrupt route. The
+	// #1342 force-path interrupt (the session-aware restart's force leg,
+	// the relay kill, the wedge restart) rides it. I7 by construction:
+	// the interrupt mutates turn state only, never ledger/entry state.
 	return func(ctx context.Context, sessionID string) error {
 		return seamClientWithPassword(password).Abort(ctx, sessionID)
 	}
