@@ -487,3 +487,148 @@ false
 false
 {{- end -}}
 {{- end -}}
+
+{{/*
+Workspace network sandbox (tsk-mild-uniform-reviews).
+
+llmsafespaces.sandbox.denyV4 / denyV6: the address ranges a workspace pod
+must never reach, as a JSON array (callers: `include ... | fromJsonArray`).
+IPv4 = networkPolicy.blockedEgressCIDRs + the IPv4 entries of every
+networkPolicy.clusterCIDRs list; IPv6 = networkPolicy.blockedEgressCIDRsV6 +
+the IPv6 entries. Used as the except: lists of the 0.0.0.0/0 and ::/0
+internet rules and as the Cilium deny's toCIDRSet.
+*/}}
+{{- define "llmsafespaces.sandbox.clusterCIDRs" -}}
+{{- $c := default (dict) .Values.networkPolicy.clusterCIDRs -}}
+{{- $all := list -}}
+{{- range $k := list "vpc" "node" "pod" "service" "kubeAPIServer" -}}
+{{- range (index $c $k | default list) -}}
+{{- $all = append $all (toString .) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $all -}}
+{{- end -}}
+
+{{- define "llmsafespaces.sandbox.denyV4" -}}
+{{- $out := list -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRs | default list) -}}
+{{- if not (contains ":" .) -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- range (include "llmsafespaces.sandbox.clusterCIDRs" . | fromJsonArray) -}}
+{{- if not (contains ":" .) -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- toJson (uniq $out) -}}
+{{- end -}}
+
+{{- define "llmsafespaces.sandbox.denyV6" -}}
+{{- $out := list -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRsV6 | default list) -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRs | default list) -}}
+{{- if contains ":" . -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- range (include "llmsafespaces.sandbox.clusterCIDRs" . | fromJsonArray) -}}
+{{- if contains ":" . -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- toJson (uniq $out) -}}
+{{- end -}}
+
+{{/*
+llmsafespaces.sandbox.validate: render-time guards. Fails the render when
+  - networkPolicy.profile=production and networkPolicy.enabled is false, or
+    any networkPolicy.clusterCIDRs list is empty;
+  - networkPolicy.workspaceEgress.enabled=false without either the Cilium
+    deny (networkPolicy.cilium.enabled) or a declared replacement
+    (networkPolicy.workspaceEgress.externalPolicies) — the configuration
+    that left prod workspaces with no egress policy (2026-12).
+Emits nothing.
+*/}}
+{{- define "llmsafespaces.sandbox.validate" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $profile := default "" $np.profile -}}
+{{- if not (has $profile (list "" "production")) -}}
+{{- fail (printf "networkPolicy.profile must be \"\" or \"production\", got %q" $profile) -}}
+{{- end -}}
+{{- if eq $profile "production" -}}
+{{- if not $np.enabled -}}
+{{- fail "networkPolicy.profile=production requires networkPolicy.enabled=true (workspace pods would run with no network sandbox)" -}}
+{{- end -}}
+{{- $c := default (dict) $np.clusterCIDRs -}}
+{{- range $k := list "vpc" "node" "pod" "service" -}}
+{{- if not (index $c $k) -}}
+{{- fail (printf "networkPolicy.profile=production requires networkPolicy.clusterCIDRs.%s (the workspace egress deny must name the cluster's own ranges)" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $we := default (dict) $np.workspaceEgress -}}
+{{- $weEnabled := true -}}
+{{- if hasKey $we "enabled" -}}{{- $weEnabled = $we.enabled -}}{{- end -}}
+{{- $cilium := default (dict) $np.cilium -}}
+{{- if and $np.enabled (not $weEnabled) (not $cilium.enabled) (not $we.externalPolicies) -}}
+{{- fail "networkPolicy.workspaceEgress.enabled=false needs a replacement: set networkPolicy.cilium.enabled=true (the chart then always renders the non-widening internal deny) or declare the replacement policy in networkPolicy.workspaceEgress.externalPolicies — otherwise workspace pods have NO egress policy" -}}
+{{- end -}}
+{{- range ($we.externalPolicies | default list) -}}
+{{- if not (and .kind .name (has .kind (list "NetworkPolicy" "CiliumNetworkPolicy"))) -}}
+{{- fail (printf "networkPolicy.workspaceEgress.externalPolicies entries need kind (NetworkPolicy or CiliumNetworkPolicy) and name, got %v" .) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $cilium.enabled $np.extraEgressCIDRs -}}
+{{- fail "networkPolicy.extraEgressCIDRs cannot be combined with networkPolicy.cilium.enabled: the Cilium internal deny wins over every allow, so the extra internal CIDRs would be silently unreachable. Reach in-cluster destinations by pod (networkPolicy.cilium.internalDeny.allowedNamespaces)" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+llmsafespaces.sandbox.requiredPolicies: the "Kind/name" list the
+controller must find in the workspace namespace before it creates a
+workspace pod (--required-sandbox-policies). Comma-joined; empty when
+networkPolicy.enabled is false.
+*/}}
+{{- define "llmsafespaces.sandbox.requiredPolicies" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $out := list -}}
+{{- if $np.enabled -}}
+{{- $fn := include "llmsafespaces.fullname" . -}}
+{{- $out = append $out (printf "NetworkPolicy/%s-workspace-default-deny-ingress" $fn) -}}
+{{- $we := default (dict) $np.workspaceEgress -}}
+{{- $weEnabled := true -}}
+{{- if hasKey $we "enabled" -}}{{- $weEnabled = $we.enabled -}}{{- end -}}
+{{- if $weEnabled -}}
+{{- $out = append $out (printf "NetworkPolicy/%s-workspace-egress" $fn) -}}
+{{- end -}}
+{{- if (default (dict) $np.cilium).enabled -}}
+{{- $out = append $out (printf "CiliumNetworkPolicy/%s-workspace-internal-deny" $fn) -}}
+{{- end -}}
+{{- range ($we.externalPolicies | default list) -}}
+{{- $out = append $out (printf "%s/%s" .kind .name) -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.fullname" -}}
+{{- printf "%s-workspace-dns" (include "llmsafespaces.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.selectorLabels" -}}
+{{ include "llmsafespaces.selectorLabels" . }}
+app.kubernetes.io/component: workspace-dns
+{{- end -}}
+
+{{/*
+llmsafespaces.workspaceDNS.clusterDNSOpen: "true" when workspace pods may
+still send DNS to the cluster DNS (kube-dns): the dedicated resolver is
+off, or the legacyClusterDNSEgress rollout lever is set.
+*/}}
+{{- define "llmsafespaces.workspaceDNS.clusterDNSOpen" -}}
+{{- if or (not .Values.workspaceDNS.enabled) .Values.workspaceDNS.legacyClusterDNSEgress -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.selectorFlag" -}}
+{{- $m := include "llmsafespaces.workspaceDNS.selectorLabels" . | fromYaml -}}
+{{- $out := list -}}
+{{- range $k, $v := $m -}}
+{{- $out = append $out (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
