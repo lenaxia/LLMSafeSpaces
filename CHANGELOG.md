@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `codebuild-ecr` image-factory provider's two required settings are
+  now documented and enforced by the chart** (tsk-fragrant-radar-drills,
+  thread 149). Prod turned the provider on without either. With
+  `imageFactory.provider=codebuild-ecr`, the chart now appends the ECR
+  repository's parent path (e.g.
+  `<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/`) to
+  `webhooks.allowedImageRegistries`, skipping it if it is already listed.
+  Before this, the workspace webhook refused every built image. The render
+  now fails if the chart-created API ServiceAccount has no
+  `eks.amazonaws.com/role-arn` annotation, because without it every AWS call
+  fails. It also fails on a missing or non-ECR `repository`. Other providers
+  render unchanged. Both settings are documented in the provider README, the
+  chart values and `docs/operator/image-factory.md`.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added
@@ -120,20 +136,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
 
 ### Fixed
-
-- **The `codebuild-ecr` image-factory provider's two required settings are
-  now documented and enforced by the chart** (tsk-fragrant-radar-drills,
-  thread 149). Prod turned the provider on without either. With
-  `imageFactory.provider=codebuild-ecr`, the chart now appends the ECR
-  repository's parent path (e.g.
-  `<acct>.dkr.ecr.<region>.amazonaws.com/llmsafespaces/`) to
-  `webhooks.allowedImageRegistries`, skipping it if it is already listed.
-  Before this, the workspace webhook refused every built image. The render
-  now fails if the chart-created API ServiceAccount has no
-  `eks.amazonaws.com/role-arn` annotation, because without it every AWS call
-  fails. It also fails on a missing or non-ECR `repository`. Other providers
-  render unchanged. Both settings are documented in the provider README, the
-  chart values and `docs/operator/image-factory.md`.
 
 - A workflow run whose API replica dies mid-run is no longer stuck
   `running` forever (coverage audit L4). A stuck run blocked every later run
