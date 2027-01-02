@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.85] - 2027-01-02
+
 ### Added
 
 - **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
@@ -99,9 +101,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Triggers: PRs touching Dockerfiles, `runtimes/**`, the runner image or the scan; nightly; and `workflow_dispatch`.
   - Nightly alert: a nightly failure opens or updates the **Nightly malware scan failed** issue (label `security`). That job holds only `issues: write`.
   - Tests: `local/malware_scan_manifest_test.go` keeps the manifest in sync with the Dockerfiles, and `tests/ghaworkflows/malware_scan_test.go` pins the workflow. The alert step is executed against a fake `gh`.
-  - mise authentication: the image-build step maps the job's read-only `GITHUB_TOKEN`, and `scan.sh` passes it to every build only as the BuildKit secret `github_token` (`--secret id=github_token,env=GITHUB_TOKEN`). This covers mise's GitHub API calls in `runtimes/base`, which hit the unauthenticated per-IP rate limit on hosted runners. It is never an ARG/ENV and never printed.
+  - mise authentication: the image-build step maps the job's read-only `GITHUB_TOKEN`, and `scan.sh` passes it to every build only as the BuildKit secret `github_token` (`--secret id=github_token,env=GITHUB_TOKEN`). This covers mise's GitHub API calls in `runtimes/base`, which hit the unauthenticated per-IP rate limit on hosted runners. It is never an ARG/ENV and never printed. #2826's pin, `tests/ghaworkflows/mise_github_token_test.go`, now covers this build as well: a `manifestBuilds` rule treats `scan.sh build-images` as a build of every Dockerfile in `images.tsv`, and `malware-scan-run.yml` is on its list of lanes that must be detected.
   - Docs, including how to respond to a detection: `docs/security/malware-scan.md`.
 - **GuardDuty-risk audit: automated version bumps must pass the scan.** ci.yml's new `malware-scan` job calls the same reusable scan. It scans when the resolved download set changed against main, so the CI runs that `pi-version-bump.yml` / `opencode-version-bump.yml` dispatch on their branches cover a bump. The pi 1.8.0 → 1.10.0 bump (#2351) merged with no CI at all. `Required: CI` needs the new job, and `scripts/pin-bump-gate.sh` now fails an `OPENCODE_VERSION`/`PI_VERSION` bump unless `malware-scan` succeeded. The bump PR bodies name the check. `tests/ghaworkflows/malware_scan_test.go` pins all of this, and checks that neither bump workflow can auto-merge. `local/malware_scan_downloads_changed_test.go` runs the change detection (`scan.sh downloads-changed`) over scratch git repos with the real manifest and Dockerfiles. Both bump workflows' own pin-edit steps, and any other download pin change, must trigger the scan. An unrelated change must not. An unresolvable base must count as changed. `tests/ghaworkflows/malware_scan_test.go` pins that ci.yml's job gates every scan step on that verdict.
+- **CI: mise's GitHub API calls in image builds are authenticated.** The self-hosted runners share two NAT egress IPs, so they share GitHub's 60 requests/hour unauthenticated API limit. kind lanes failed in "Build and load images" when `mise install` (python, node, rust) in `runtimes/base/Dockerfile` got `403 Forbidden: API rate limit exceeded`. The mise step now takes the workflow's read-only `GITHUB_TOKEN` as the BuildKit secret `github_token` (`RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false`). It is never an ARG/ENV and never in a layer, and attestation verification stays on. Every CI build of the image passes the secret: ci.yml and base-image.yml (`secrets:`), the kind "Build and load images" steps in posture-gate, pi-e2e, e2e-nightly, us-70-delivery-pool and e2e-attachments-single-container, and the scripts behind workspace-lifecycle, us2-kind and s5-overlay (`--secret id=github_token,env=GITHUB_TOKEN`). Workflow permissions stay `contents: read`. Without the secret (forks, local builds) the build is unauthenticated, as before. `tests/ghaworkflows/mise_github_token_test.go` and `local/runtime_dockerfiles_test.go` pin both sides.
+- **Workspace network sandbox: internal ranges are denied, DNS-rebind names refused** (tsk-mild-uniform-reviews, GuardDuty P0 2027-01). Workspace internet egress stays unfiltered.
+  - The workspace egress NetworkPolicy now subtracts `0.0.0.0/8` and the new `networkPolicy.clusterCIDRs` (VPC, node, pod, service, kube API) from `0.0.0.0/0`, adds `::/0` minus ULA (incl. the IPv6 IMDS `fd00:ec2::254`), link-local, loopback and multicast, and skips ports 53/853 on the internet rule.
+  - `networkPolicy.cilium.enabled` renders the CiliumNetworkPolicy `<release>-workspace-internal-deny`: `egressDeny` rules (which override every allow) for the host, remote nodes, the kube-apiserver, health/unmanaged endpoints, the internal CIDRs, every non-platform pod and DNS to the world. It renders even with `workspaceEgress.enabled=false`.
+  - Disabling the egress NetworkPolicy without `networkPolicy.cilium.enabled` or a declared `workspaceEgress.externalPolicies` fails the render. `networkPolicy.profile: production` requires the cluster CIDRs.
+  - New workspace DNS resolver (`workspaceDNS`, a dedicated CoreDNS, default on). Workspace pods get `dnsPolicy: None` pointing at it, and it answers REFUSED for names carrying a private/link-local/CGNAT address (`169.254.169.254.nip.io`, `a9fea9fe.nip.io`).
+  - Controller: `--required-sandbox-policies` holds workspace pods in Creating (condition `PodBuildFailed`, retried every 30 s) until every sandbox policy and the resolver exist. Per-workspace egress policies send DNS to the resolver.
+  - Upgrade note: pods created before the upgrade still use kube-dns. Set `workspaceDNS.legacyClusterDNSEgress: true` for the first release, recycle the workspaces, then remove it.
+  - Tests: `helm/networkpolicy_sandbox_test.go` (per-IP evaluation of every internal target, the rebind patterns), `controller/internal/workspace/sandbox_network_test.go`, and the kind + Cilium e2e `scripts/workspace-egress-sandbox-e2e.sh` (four policy modes, positive controls first).
+  - Docs: `docs/operator/networking.md` "Workspace network sandbox".
+
 - **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
 - **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.
@@ -123,6 +136,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
 
 ### Fixed
+
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. If a PR is recorded but the board cannot read its merge state, the resume **fails closed** with `409 merge_state_unknown`. That happens when no PR host is installed, which is production today (`WithPRDriftSource` is unset), or when the host returns an error. In both cases the story stays paused, the refusal names the PR and which record matched, and a `resume_held_pr` event records it with `merge_state`. Close the story as done, or re-run it on purpose. In production, story 28's path (a PR-waited story whose lease lapsed under a pause) is now held, not dispatched.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has **no PR record**, and when every recorded PR is open. A live held claim, epic resume and project resume are unchanged. The cost of failing closed: until a PR host is wired, **every** resume of a pooled story with a PR record holds, open PRs included. `rerun: true` is the way through.
+  - New TLA model `spec/tla/ResumeDispatch.tla`: `MC_ResumeDispatch` (with a host, 2,704 states) and `MC_ResumeDispatchNoHost` (no host, 3,136 states). Two counterexample regressions: `NEG_ResumeNoMergedCheck` (the check removed) and `NEG_ResumeNoHostFailOpen` (an unreadable merge state lets the resume through). Both reproduce story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`:
+    - a merged PR holds the story, and `rerun` dispatches it;
+    - no record resumes as today, and an open PR resumes;
+    - a host error holds fail-closed, and `rerun` overrides it;
+    - a merged PR outranks an unanswerable one;
+    - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
+    - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
 
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3

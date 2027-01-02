@@ -58,6 +58,8 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"invitations handler (static)", []string{"api/internal/handlers/invitations.go"}, "true"},
 		{"run-scope router pin", []string{"api/internal/server/router_run_scope_integration_test.go"}, "true"},
 		{"pre-existing prefix", []string{"pkg/board/engine.go"}, "true"},
+		// Audit L4: TestIntegration_OrphanedRunningRunIsRecovered lives here.
+		{"workflow reconciler (L4 orphan sweep)", []string{"api/internal/workflows/engine.go"}, "true"},
 		// S9 / gap 8: the keyrewrap CAS suite runs in this lane.
 		{"keyrewrap service", []string{"api/internal/services/keyrewrap/service.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},

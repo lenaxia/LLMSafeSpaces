@@ -357,9 +357,10 @@ func boardManagerTools() []mcpTool {
 		},
 		{
 			Name:        "board_resume_story",
-			Description: "Resume a paused story: clears the flag and delivers the RESUME directive — the held session continues if its lease survived; a lapsed one re-enters the FIFO pool (a fresh worker claims it). Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "Resume a paused story: clears the flag and delivers the RESUME directive — the held session continues if its lease survived; a lapsed one re-enters the FIFO pool (a fresh worker claims it). A story that would re-enter the pool whose RECORDED PR (its pr:N tag, its salvage pointer's PR, or its latest pr_merged/ci_green event-wait) is already merged refuses 409 already_merged, and one whose merge state the board cannot read (no PR host installed, or a host error) refuses 409 merge_state_unknown; either way it STAYS paused — no worker re-does work that landed: close it as done, or pass rerun:true to dispatch a fresh worker anyway. A story with no PR record resumes exactly as before. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"storyId": map[string]any{"type": "string", "description": "Story short id (phrase form tsk-crimson-finch-blooms, legacy tsk-XXXXXXXX forms still resolve, or UUID)"},
+				"rerun":   map[string]any{"type": "boolean", "description": "Explicit re-run: dispatch even when the story's recorded PR is merged or its merge state is unknown (default false — such a story stays paused)"},
 			}, "required": []string{"storyId"}},
 		},
 		{

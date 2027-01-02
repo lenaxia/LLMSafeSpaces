@@ -6213,9 +6213,31 @@ paths:
         Clears the flag and delivers the RESUME directive — the held
         session continues if its lease survived; a lapsed one re-enters
         the FIFO pool (a fresh worker claims it).
+
+        Merged-PR hold: a story that would re-enter the pool whose
+        recorded PR (its `pr:N` tag, its salvage pointer's PR, or its
+        latest `pr_merged`/`ci_green` event-wait) is already merged
+        refuses 409 `already_merged` and stays paused. One whose
+        recorded PR's merge state cannot be read (no PR host installed,
+        or a host error) fails closed: 409 `merge_state_unknown`, also
+        paused. Close it as done, or resume with `rerun: true` to
+        dispatch a fresh worker anyway. A story with no PR record
+        resumes exactly as before.
       operationId: resumeBoardTask
       parameters:
         - $ref: "#/components/parameters/BoardTaskId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                rerun:
+                  type: boolean
+                  description: Explicit re-run past the merged-PR hold (already_merged or merge_state_unknown; default false).
       responses:
         "200":
           description: Resumed story

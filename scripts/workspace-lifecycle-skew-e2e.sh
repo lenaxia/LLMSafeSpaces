@@ -217,7 +217,11 @@ docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=wslcin
   -f cmd/workspace-agentd/Dockerfile -t "$REG/llmsafespaces/agentd:ci" .
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=wslcint \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
-docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=wslcint \
+# github_token secret: authenticates mise's GitHub API calls (shared CI
+# NAT egress exhausts the unauthenticated quota); empty/unset GITHUB_TOKEN
+# builds unauthenticated, as before. Never an ARG/ENV — secret mount only.
+docker build --network host --secret id=github_token,env=GITHUB_TOKEN \
+  --build-arg VERSION=ci --build-arg COMMIT_SHA=wslcint \
   -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
 # The chart-MANDATORY delivery artifacts (design 0053 §4.5/§5.4 — no baked
 # fallback; the controller-deployment template fails render without them:

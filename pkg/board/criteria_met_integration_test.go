@@ -230,7 +230,7 @@ func (s *BoardSuite) TestCriteriaMet_1946_PausedRowRefuses() {
 	s.Equal(0, len(s.criteriaMetEvents(p.ID)), "no audit rows for the refused write")
 
 	// Resume re-arms the grant — the reviewer continues its loop.
-	_, err = svc.ResumeTask(ctx, s.owner(), task.ID, "", "")
+	_, err = svc.ResumeTask(ctx, s.owner(), task.ID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	out, err := svc.SetCriteriaMet(ctx, s.agent("rev-session", *token), "", c.ShortID, board.CriteriaCheck{Index: 0, Met: true}, "")
 	s.Require().NoError(err)
