@@ -22,7 +22,7 @@ dind	us-70-delivery-pool.yml	Pinned to lenaxia-dind-runner (ops-prod #2385 privi
 dind	us2-kind-integration.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
 dind	workspace-lifecycle-integration.yml	Heavy kind leg on vars.CI_RUNNER (DinD ARC set) for trusted actors; needs Docker for kind.
 kind	ci-runner-canary.yml	Proves kind works inside the ARC DinD daemon (the heavy kind legs depend on it); throwaway cluster, deleted in the same step.
-kind	ci.yml	sdk-canary creates a CRD-only kind cluster (llmsafespaces-canary, no controller) for the SDK canary scenarios; deleted at job end. It downloads the kind binary unpinned (new-binaries; see the registry).
+kind	ci.yml	sdk-canary creates a CRD-only kind cluster (llmsafespaces-canary, no controller) for the SDK canary scenarios; deleted at job end. Its kind binary is the runner image's pin, sha256-verified before use (#2828, tests/ghaworkflows/kind_pin_test.go).
 kind	e2e-attachments-single-container.yml	Full-system e2e needs a real cluster; kind nodes mount only what local/kind-cluster.yaml declares; deleted at job end.
 kind	e2e-nightly.yml	Nightly full-system e2e on kind (local/kind-cluster-nightly.yaml); deleted at job end.
 kind	pi-e2e.yml	pi harness e2e on kind (local/kind-cluster-nightly.yaml); deleted at job end.
