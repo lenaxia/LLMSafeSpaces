@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variant (the runner Dockerfile's `home` stage) with Go, Temurin 21,
   promtool, golangci-lint, gitleaks, hurl, maven, the envtest assets,
   postgresql-16 and redis-server baked in, and no Docker tooling.
+- **Postgres/Redis without Docker for the PG suites**: a
+  `.github/actions/local-services` composite action runs PostgreSQL 16 and
+  redis-server as plain runner-user processes; board-generation-suite and
+  pkg-secrets-integration use it instead of `services:` (still GitHub-hosted
+  until the CI_RUNNER flip). The envtest cache now hits (it cached a directory
+  setup-envtest never wrote), and flake-nightly fetches opencode with
+  `gh release download` and the job token, cached per version.
 
 ## [0.44.85] - 2027-01-02
 
