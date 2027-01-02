@@ -27,6 +27,13 @@ on:
       # kind run validates the runtime behavior of a new/changed step —
       # the #2348 Assert 6 leg landed with exactly that discipline).
       - .github/workflows/posture-gate.yml
+      # Tests-only fast lane (docs/ci/workflow-costs.md): Go tests,
+      # testdata and prose never reach the images or the chart this gate
+      # installs. Negations must stay last (the last matching pattern
+      # wins).
+      - '!**/*_test.go'
+      - '!**/testdata/**'
+      - '!**/*.md'
 
 env:
   CLUSTER_NAME: llmsafespaces-posture

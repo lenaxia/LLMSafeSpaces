@@ -47,6 +47,7 @@ import (
 	"expvar"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -96,8 +97,13 @@ func boardWorkersLegacyPath() string {
 // sees sidecar appends without restarts — the cross-process bridge the
 // incident froze).
 type boardWorkerRegistry struct {
-	mu      sync.RWMutex
-	ids     map[string]bool
+	mu  sync.RWMutex
+	ids map[string]bool
+	// tasks maps a worker session to the board task short id it was
+	// spawned for (the tool-network audit's task_id field). Advisory:
+	// the file is agent-writable, so the audit's authoritative key is
+	// the session id, never this value.
+	tasks   map[string]string
 	path    string
 	lastMod time.Time // the hydrate-on-demand mtime gate
 	known   bool      // the primary path has been seen (absent ⇒ legacy grace)
@@ -117,11 +123,15 @@ func (r *boardWorkerRegistry) hydrateFileLocked(path string) bool {
 	for sc.Scan() {
 		var rec struct {
 			SessionID string `json:"session_id"`
+			Task      string `json:"task_short_id"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.SessionID == "" {
 			continue
 		}
 		r.ids[rec.SessionID] = true
+		if t := boardWorkerTaskRef(rec.Task); t != "" {
+			r.tasks[rec.SessionID] = t
+		}
 	}
 	if st, err := f.Stat(); err == nil {
 		r.lastMod = st.ModTime()
@@ -134,7 +144,7 @@ func (r *boardWorkerRegistry) hydrateFileLocked(path string) bool {
 // artifact carry pre-existing entries over (the frozen file never
 // wins over a live one). Absent everywhere = empty.
 func newBoardWorkerRegistry(path string) *boardWorkerRegistry {
-	r := &boardWorkerRegistry{ids: map[string]bool{}, path: path}
+	r := &boardWorkerRegistry{ids: map[string]bool{}, tasks: map[string]string{}, path: path}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.known = r.hydrateFileLocked(path)
@@ -151,16 +161,24 @@ func newBoardWorkerRegistry(path string) *boardWorkerRegistry {
 // this process; the file carries restarts. LOUD on failure (#2100's
 // defect class): a failed append WARNs and increments the failure
 // expvar — never the silent EROFS again.
-func (r *boardWorkerRegistry) record(sessionID string) {
+func (r *boardWorkerRegistry) record(sessionID string) { r.recordTask(sessionID, "") }
+
+// recordTask is record carrying the board task short id the worker was
+// spawned for ("" when unknown; a malformed value is dropped).
+func (r *boardWorkerRegistry) recordTask(sessionID, task string) {
 	if strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	task = boardWorkerTaskRef(task)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.ids[sessionID] {
+	if r.ids[sessionID] && (task == "" || r.tasks[sessionID] == task) {
 		return
 	}
 	r.ids[sessionID] = true
+	if task != "" {
+		r.tasks[sessionID] = task
+	}
 	fail := func(what string, err error) {
 		boardWorkersWriteFailures.Add(1)
 		if log != nil {
@@ -178,7 +196,11 @@ func (r *boardWorkerRegistry) record(sessionID string) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	b, _ := json.Marshal(map[string]string{"session_id": sessionID})
+	rec := map[string]string{"session_id": sessionID}
+	if task != "" {
+		rec["task_short_id"] = task
+	}
+	b, _ := json.Marshal(rec)
 	if _, err := f.Write(append(b, '\n')); err != nil {
 		fail("write", err)
 		return
@@ -218,6 +240,57 @@ func (r *boardWorkerRegistry) isWorker(sessionID string) bool {
 	}
 	r.hydrateFileLocked(path) // mtime moved: merge the appends in
 	return r.ids[sessionID]
+}
+
+// taskFor returns the board task short id a worker session was spawned
+// for ("" for non-workers and workers recorded without one). Unknown
+// ids re-hydrate on mtime movement, as isWorker does (the sidecar's
+// appends).
+func (r *boardWorkerRegistry) taskFor(sessionID string) string {
+	if r == nil || sessionID == "" {
+		return ""
+	}
+	r.mu.RLock()
+	t, known := r.tasks[sessionID], r.ids[sessionID]
+	path := r.path
+	r.mu.RUnlock()
+	if t != "" || known {
+		return t
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st.ModTime().After(r.lastMod) {
+		r.hydrateFileLocked(path)
+	}
+	return r.tasks[sessionID]
+}
+
+// boardWorkerTaskRefRE is the board task short id (phrase "tsk-a-b-c" or the
+// legacy "tsk-XXXXXXXX") or a task UUID (the spawner's fallback title).
+var boardWorkerTaskRefRE = regexp.MustCompile(`^(tsk-[a-z0-9]+(-[a-z0-9]+){0,4}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+
+// boardWorkerTaskRef validates a task reference ("" when malformed).
+func boardWorkerTaskRef(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if !boardWorkerTaskRefRE.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// boardTaskFromWorkerTitle reads the task short id off a board worker
+// session's creation title, which the spawner composes as
+// "<short id> <story title>" (board_spawner.go boardWorkerSessionTitle).
+func boardTaskFromWorkerTitle(title string) string {
+	f := strings.Fields(title)
+	if len(f) == 0 {
+		return ""
+	}
+	return boardWorkerTaskRef(f[0])
 }
 
 // ids snapshots the registry's known worker session ids (the #2420
