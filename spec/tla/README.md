@@ -7,7 +7,7 @@ turns, the image factory and the workspace phase machine), written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 8 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
+| `SprintBoard.tla` | 1,402,083 distinct (`MC_SprintBoard`) + 177,188 (`MC_SprintBoardRequeue`, the requeue liveness leg) | 17 safety invariants + 12 transition-safety properties + 1 liveness property, plus `RequeuedEventuallyRepicked` on the requeue leg; 12 counterexample regressions (`NEG_EventWait*.cfg`, `NEG_LapseOverridesBusy.cfg`, `NEG_NoClaimToken.cfg`, `NEG_NoSlotCheck.cfg`, `NEG_NoResumeReconcile.cfg`, `NEG_BlindSourceAdmits.cfg`, `NEG_RequeueNeverRepicked.cfg`, `NEG_RefusedVerdictStrike.cfg`, `NEG_ReviewerEventWaitReaped.cfg`, `NEG_PhantomReapStrikesEventWaiter.cfg`, `NEG_ReviewerReapStrikesEventWaiter.cfg`) that must keep failing |
 | `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 8 safety invariants + 4 liveness properties |
 | `FailureAccounting.tla` | 4,704 distinct | 4 safety invariants + 1 transition property + 1 liveness property (one claim episode, one failure count; no verdict from an absent registry); 1 counterexample regression (`NEG_AnsweredStrike`) that must keep failing |
@@ -50,6 +50,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_AE_ConfigDelivery.cfg AE_ConfigDelive
 java -cp tla2tools.jar tlc2.TLC -config MC_WorkspaceLifecycle.cfg WorkspaceLifecycle       # also its 5 NEG_*.cfg (EXPECTED to fail; negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionIndexReconcile.cfg SessionIndexReconcile     # also NEG_ListOnlyReap, NEG_ProbeIndeterminateForever, NEG_SidebarOnlyTrigger, NEG_DeleteWithoutTombstone
 java -cp tla2tools.jar tlc2.TLC -config NEG_EventWaitNoHold.cfg SprintBoard                    # EXPECTED to fail (negatives.tsv; also NEG_ReviewerEventWaitReaped)
+java -cp tla2tools.jar tlc2.TLC -config NEG_LapseOverridesBusy.cfg SprintBoard                 # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_BoardSweepConcurrency.cfg BoardSweepConcurrency
 java -cp tla2tools.jar tlc2.TLC -config NEG_NestedAcquire.cfg BoardSweepConcurrency            # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_TriggerFiring.cfg TriggerFiring
@@ -800,6 +801,45 @@ only the reap arms and the lease sweep; IC-PW's no-strike release changes
 only a reap's `failures` arithmetic, and a released row re-enters through
 the gated mints. Locally `MC_SprintBoard` takes 1,304 s with `-workers
 auto` (16 cores), inside its 1,800 s `timeouts.tsv` budget.
+
+### Counterexample regressions (SprintBoard): the guards the lane keeps load-bearing
+
+The born-red mutation tables above (M1–M11) were run on scratch copies and
+never committed, so CI could not tell when a guard stopped mattering (coverage
+audit 2026-12-28, gap 1). Four of those defenses are now **lane-enforced**:
+each is a `CONSTANT` of `SprintBoard.tla`, `TRUE` in `MC_SprintBoard.cfg`
+(with every one TRUE the state space is unchanged: `MC_SprintBoard` explores the same 1,402,083 distinct states), and one `NEG_*.cfg` sets
+exactly one of them `FALSE` and must keep failing on its pinned property
+(`negatives.tsv`; traces in the NEG table under ImageBuildLifecycle below).
+
+| Constant (model site) | NEG config → pinned property | Invariant / property it keeps load-bearing | Go code site (the defense) |
+|---|---|---|---|
+| `SessionActivityVeto` (`Cleared`'s and `Wedge`'s `~working[s]` conjunct) | `NEG_LapseOverridesBusy` → `NoWedgeWhileWorking` | IC-WL1: a row never leaves in_progress for failed while its session is working | `pkg/board/session_activity.go:208` (`vetoWedgeOnSessionActivity`: an active session turns `ladderWedge` into `ladderDefer` at `:221`, or the stuck_turn escalation); invoked from the v3 and v2 ladders at `pkg/board/reconciler.go:1111` and `:1116`; the active classification is `ClassifySessionActivity`, `session_activity.go:130` |
+| `FreshClaimToken` (`MintToken(w)`, used by `EngineClaim`, `Reclaim`, `ReviewerClaim`) | `NEG_NoClaimToken` → `ClaimExclusivity` | live claim tokens are globally unique, so a token-authorized write lands on exactly one claim | the mints: `pkg/board/engine.go:368` and `:645` (`claim_token=gen_random_uuid()`), `pkg/board/persona.go:340` (the persona re-claim mint, fresh token `$2`); the writes the token authorizes, e.g. `pkg/board/criteria_met.go:105`, `pkg/board/generation_health.go:404`, the spawn-stamp re-check `pkg/board/engine.go:977` |
+| `SlotGate` (`EngineClaim`'s and `Reclaim`'s `slotInUse < WorkerSlots`) | `NEG_NoSlotCheck` → `NoClaimWhenFull` | IC-SG1: no story-claim mint is enabled while the project's slots are full | the drive's gate: `pkg/board/engine.go:47-50` (`eligibleProjectsSQL`, `… ) < p.worker_slots`) and its twin at `engine.go:258`; the non-drive mints: `pkg/board/slots.go:179` (`storyClaimGateBlockedSQL`) via `storyClaimGateTx`, `slots.go:193` |
+| `ResumeReap` (`Resume`'s `reaped` set) | `NEG_NoResumeReconcile` → `ResumeUnstarves` | IC-SG2: a suspended board with dispatchable work and reapable slots eventually mints a live claim | `pkg/board/resume_reconcile.go:168` (`rcResumeReconcile`) and `pkg/board/phantom_reap.go:108` (`rcPhantomReaps`), run each sweep at `pkg/board/reconciler.go:331` and `:298` |
+
+Notes on the mapping:
+
+- **`NEG_LapseOverridesBusy` removes the veto at both model sites.** The
+  production veto is one post-decision rewrite: it vetoes the wedge verdict
+  and renews the lease in place (`ladderDefer`). The model splits that into
+  `Cleared` (the sweep's clear) and `Wedge` (the verdict), and the one flag
+  gates both. Removing only `Cleared`'s conjunct is born-red M7, which
+  violates `ActiveClaimNeverTaken`, not `NoWedgeWhileWorking`: `Tick` never
+  moves a stage, so a Tick-only mutation cannot fail a row. The pre-#2554
+  incident (#2553) failed the row, which is `Wedge`'s conjunct (M6). The
+  plain `MC_SprintBoard` run also reddens if either conjunct is deleted
+  outright (M6 → `NoWedgeWhileWorking`, M7 → `ActiveClaimNeverTaken`).
+- **`NEG_NoClaimToken` models "no per-claim token" as a holder-keyed claim.**
+  With `FreshClaimToken = FALSE` a mint writes the holder's id as the token.
+  Two live claims of one worker (an implementer claim on one story and a
+  reviewer claim on another) then share one identity, and a write
+  authorized by that identity cannot tell them apart. The token counter still
+  advances so that `StateConstraint` bounds the space the same way.
+- **`NEG_NoResumeReconcile` is a liveness counterexample** (TLC exit 13).
+  The resume reconcile is the only reap the property may rely on: `Tick` is
+  deliberately unfair (see `ResumeUnstarves`).
 
 ### The coverage profile (65,861 distinct states before the backpressure extension, TLC complete)
 
@@ -1663,6 +1703,10 @@ property it pins).
 | `NEG_UnguardedPublish` | `PublishOnlyOnSuccess` | as `NEG_Unguarded`, invariant only | … → ArchPush ×2 → Merge → SendCallback → Deliver(b1,"succeeded") → Verify (published) → **Deliver(b1,"succeeded")** again: the row re-opens to `verifying` while its image ref is live | same |
 | `NEG_EventWaitNoHold` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `EventWaitHold = FALSE` — the pre-2026-12-27 ladder (an event-wait a full ladder citizen) | EngineClaim → Tick → Tick (lease due) → **DeclareEventWait** (deadline 3) → **Wedge**: the row is failed while its wait is active | a worker that declared what it waits on is not stuck (`event_wait_hold.go`; the tsk-suave-textile-paints stuck_turn pages) |
 | `NEG_EventWaitUnbounded` | `EventWaitExpiryEscalates` | SprintBoard: `EventWaitBounded = FALSE` — the hold ignores `EventWaitMax` | EngineClaim → DeclareEventWait (deadline 1) → Tick → Tick: the wait expired, the lease is due, and no expiry escalation is enabled | the condition grammar has no deadline; without the max-wait bound a never-firing event holds the lease forever, silently |
+| `NEG_LapseOverridesBusy` | `NoWedgeWhileWorking` | SprintBoard: `SessionActivityVeto = FALSE` — the pre-#2554 ladder (the lapse overrides the busy evidence) | EngineClaim → **WorkerActivity** (the session is working) → Tick → Tick (lease due) → **Wedge**: the row is failed mid-turn | a mid-turn worker is alive; the board progress clock says nothing about it (#2553, `session_activity.go`) |
+| `NEG_NoClaimToken` | `ClaimExclusivity` | SprintBoard: `FreshClaimToken = FALSE` — the claim is keyed by its holder, no `gen_random_uuid()` token | story 1 claimed → reviewed → Approve → EngineClaim(2) → ToReview(2) → EngineClaim(3) → **ReviewerClaim(2)**: the implementer claim on 3 and the reviewer claim on 2 both carry token 1 | every claim-scoped write is authorized by a per-claim token (`engine.go:368,645`) |
+| `NEG_NoSlotCheck` | `NoClaimWhenFull` | SprintBoard: `SlotGate = FALSE` — the `in_use < worker_slots` predicate dropped from the story mints | story 1 claimed → reviewed → Approve → **EngineClaim**: story 2 holds the one slot and a mint for story 3 is still enabled | worker_slots is a claim-time hard gate (#2339; the 2026-12-15 oversubscription) |
+| `NEG_NoResumeReconcile` | `ResumeUnstarves` | SprintBoard: `ResumeReap = FALSE` — Resume reaps nothing | story 1 done → EngineClaim(2) → SuspendExternal → **RefreshKill** (lease survives, slot held) → **Resume** (nothing reaped) → Tick → stuttering: no live claim is ever minted while story 3 is ready | a refresh-killed session's 24h lease outlives it; only the reap frees its slot (the 2026-12-15 8-hour starvation) |
 | `NEG_BlindSourceAdmits` | `NoMintWhileMemoryBlind` | SprintBoard: `BlindSourceDefers = FALSE` — the pre-2026-12-28 shape: a reporter that cannot read the workspace's memory reads as an open guard | **MemSourceLost** → EngineClaim enabled: a mint into a workspace whose memory the board cannot see | the 0.44.80 sidecar canary: the sidecar read its own cgroup (or pushed nothing) and the board admitted unbounded spawns (the OOM busy-forever class, #2596); `mem_source_unavailable` defers (`PressureSample.MemoryDeferred`) |
 | `NEG_PhantomReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `PhantomLossNoStrike = FALSE` — the pre-2026-12-30 phantom reap charges a strike for a waiting claim | EngineClaim → **DeclareEventWait** (deadline 1) → RefreshKill (the session gone) → **PhantomReap**: failures 0 → 1 while the wait is active | losing a session while waiting by design is not a failed attempt (`phantom_reap.go`; the tsk-thematic-cathedral-squeals chain) |
 | `NEG_ReviewerReapStrikesEventWaiter` | `NoStrikeForReapWhileWaitingOnEvent` | SprintBoard: `ReviewerLossNoStrike = FALSE` — the reviewer's dead-session reap charges a strike for a waiting claim | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer: ci_green) → RefreshKill → **ReviewerReap**: failures 0 → 1 | the incident: a reviewer on CI whose session the retainer deleted mid-wait |
