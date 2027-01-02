@@ -293,7 +293,8 @@ func envOf(pod *corev1.Pod, container string) []corev1.EnvVar {
 // --- drift guard: the deletion-path inventory -------------------------------
 
 // classifiedDeletionPaths is the #761 drain matrix as a source inventory:
-// every (file, enclosing function) that calls deletePodByName, with the
+// every (file, enclosing function) that calls deletePodByName or its
+// error-returning form deletePodByNameErr (LC1), with the
 // ruling that makes its drain classification deliberate. A new call site
 // in a NEW or renamed function fails TestUpgrade_DeletionPathInventory
 // until it is classified HERE; a call added INSIDE an already-classified
@@ -311,6 +312,11 @@ var classifiedDeletionPaths = map[string]map[string]string{
 	"phase_suspend.go": {
 		"suspendFromPreActive": "pre-Active: no user turns possible",
 		"handleSuspending":     "#1507 owner ruling: grace-only (40s), never waits — Spec.Suspend, org D20, idle, timeout",
+		// LC1 (B-G4): Suspended means no pod; a pod present under a
+		// Suspended CR survived a lost delete or was recreated
+		// out-of-band — the workspace already completed its suspend
+		// (and its #1507 grace), so there is no turn to drain.
+		"deleteOrphanPodUnderSuspended": "LC1 orphan sweep: CR already Suspended — the suspend's #1507 grace already ran; no drain",
 	},
 	"health.go": {
 		"restartAgentPod": "dead agentd cannot be drained (#761 by-design exemption)",
@@ -350,20 +356,25 @@ func TestUpgrade_DeletionPathInventory(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
+			// The deletePodByName wrapper delegates to deletePodByNameErr;
+			// it is the primitive, not a call site.
+			if fn.Name.Name == "deletePodByName" {
+				continue
+			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
 				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "deletePodByName" {
+				if !ok || (sel.Sel.Name != "deletePodByName" && sel.Sel.Name != "deletePodByNameErr") {
 					return true
 				}
 				key := base + ":" + fn.Name.Name
 				seen[key] = true
 				classification, known := classifiedDeletionPaths[base][fn.Name.Name]
 				require.True(t, known,
-					"%s calls deletePodByName but is NOT in the classified deletion-path inventory (upgrade_rollout_kill_test.go).\n"+
+					"%s calls deletePodByName/deletePodByNameErr but is NOT in the classified deletion-path inventory (upgrade_rollout_kill_test.go).\n"+
 						"Adding a controller-initiated pod deletion is a drain-design decision (#761/#1507/#1724): classify it in classifiedDeletionPaths with its ruling, or route it through the drain.", key)
 				require.NotEmpty(t, classification)
 				return true

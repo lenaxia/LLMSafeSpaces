@@ -172,8 +172,12 @@ func (m *mockDB) ResolveSessionAlertsForSession(context.Context, string, string)
 func (m *mockDB) ResolveStaleSessionAlerts(context.Context, string, time.Time) (int64, error) {
 	return 0, nil
 }
-func (m *mockDB) DeleteSessionIndex(context.Context, string) error        { return nil }
-func (m *mockDB) DeleteSessionTree(context.Context, string, string) error { return nil }
+func (m *mockDB) DeleteSessionIndex(context.Context, string) error          { return nil }
+func (m *mockDB) DeleteSessionTree(context.Context, string, string) error   { return nil }
+func (m *mockDB) TombstoneSessionRow(context.Context, string, string) error { return nil }
+func (m *mockDB) EnsureSessionPhrase(context.Context, string, string) (string, error) {
+	return "", nil
+}
 func (m *mockDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
@@ -565,7 +569,7 @@ func TestOptionalAuthMiddleware_SuspendedUser_TreatedAsAnon(t *testing.T) {
 
 // Design 0066 (#1691): the new DatabaseService registration/resolution
 // surface — no-op stubs for this fixture.
-func (m *mockDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+func (m *mockDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	return "", nil
 }
 

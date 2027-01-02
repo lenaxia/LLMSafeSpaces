@@ -7,9 +7,14 @@ interface Props {
   onRetry: (id: string) => void;
   onDismiss: (id: string) => void;
   isMobile: boolean;
+  /** A turn is running (the Stop button is shown). */
+  streaming?: boolean;
+  /** Stop the turn AND discard the queue — the explicit alternative to
+   *  Stop, which keeps queued messages (tsk-basic-abbey-rambles). */
+  onStopAndDiscard?: () => void;
 }
 
-export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) {
+export function QueueSection({ messages, onRetry, onDismiss, isMobile, streaming = false, onStopAndDiscard }: Props) {
   const [open, setOpen] = useState(!isMobile);
   const count = messages.length;
 
@@ -35,6 +40,18 @@ export function QueueSection({ messages, onRetry, onDismiss, isMobile }: Props) 
           <span>No queued messages</span>
         )}
       </button>
+      {streaming && onStopAndDiscard && count > 0 && (
+        <div data-testid="queue-stop-choice" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-1.5 text-xs text-muted-foreground">
+          <span>Stop keeps queued messages — they run after the turn stops.</span>
+          <button
+            type="button"
+            className="font-medium underline hover:no-underline"
+            onClick={onStopAndDiscard}
+          >
+            Stop and discard queued messages
+          </button>
+        </div>
+      )}
       <div
         className={cn(
           "overflow-hidden transition-all duration-200",

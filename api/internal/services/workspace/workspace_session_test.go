@@ -142,7 +142,6 @@ func TestRenameSession_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "New Name").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.RenameSession(context.Background(), "user-1", "ws-1", "s1", "New Name")
 	assert.NoError(t, err)
@@ -194,7 +193,6 @@ func TestMarkSessionSeen_DelegatesToSessionIndex(t *testing.T) {
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
 	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 
 	err := f.svc.MarkSessionSeen(context.Background(), "user-1", "ws-1", "s1")
 	assert.NoError(t, err)
@@ -287,10 +285,19 @@ func TestSetSessionArchived_NotIndexed_NotFoundPropagates(t *testing.T) {
 	assert.Equal(t, 404, apiErr.StatusCode())
 }
 
-// Register: design 0066 registration seam (dispatched so wiring pins
-// can assert on it).
-func (m *mockSessionIndex) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
-	return m.Called(ctx, workspaceID, sessionID, harnessType).String(0)
+// Create / Observe / Reap: the ID1 registry seams (dispatched so wiring
+// pins can assert on them).
+func (m *mockSessionIndex) Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID, birth)
+	return args.String(0), args.Error(1)
+}
+
+func (m *mockSessionIndex) Observe(ctx context.Context, workspaceID, sessionID string) string {
+	return m.Called(ctx, workspaceID, sessionID).String(0)
+}
+
+func (m *mockSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
 
 // ResolveShortID: the #1817 piece-3 read-only seam (no mint in this mock).
@@ -307,7 +314,6 @@ func TestSessionWrites_TombstonedSessionIsNotFound(t *testing.T) {
 	f.db.On("GetWorkspace", mock.Anything, "ws-1").Return(&types.WorkspaceMetadata{
 		ID: "ws-1", UserID: "user-1",
 	}, nil)
-	si.On("Register", mock.Anything, "ws-1", "s1", "opencode").Return("").Maybe()
 	si.On("UpdateLastSeen", mock.Anything, "ws-1", "s1").Return(types.ErrSessionTombstoned)
 	si.On("UpsertTitle", mock.Anything, "ws-1", "s1", "late").Return(types.ErrSessionTombstoned)
 

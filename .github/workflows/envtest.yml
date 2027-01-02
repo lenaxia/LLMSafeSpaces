@@ -36,6 +36,9 @@ on:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Superseded PR runs are cancelled; a RUNNING nightly/dispatch run is
 # never cancelled. The nightly schedule gets its OWN group via the
 # event-name key: a *pending* run is replaced by any newer run joining
@@ -49,11 +52,11 @@ concurrency:
 jobs:
   envtest:
     name: CRD defaults + webhook integration (envtest)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: 'go.mod'
           cache: true
@@ -62,7 +65,7 @@ jobs:
         run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20
 
       - name: Download envtest binaries (cached)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/envtest-binaries
@@ -157,6 +160,12 @@ jobs:
 
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
+
+      # LC1 (#2635): a Suspended CR never keeps a pod (pre-Active suspend heal + orphan sweep), and the
+      # workspace ServiceAccount converges its IRSA annotation. Real-apiserver pins; without this step they
+      # ran nowhere in CI (the #1448 unwired-envtest class).
+      - name: Run envtest LC1 suspend-heal / orphan-pod / IRSA-convergence tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestLC1_ -v
 
       # tsk-inky-finch-masks (design 0058 §4.3): relay-only key delivery
       # under rbac.scope=cluster. Applies the chart's rendered RBAC to a
