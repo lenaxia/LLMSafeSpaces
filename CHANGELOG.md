@@ -948,6 +948,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
   502. Other 400s, 5xx answers and transport failures stay indeterminate.
 
+- **Four CI flakes: two from release PR #2700, two from #2705** (tsk-sappy-parsley-snorts), all
+  test-only, no production change:
+  `TestSlotGate_ExpiredLeaseNeverCounted` counted on the suite's 200ms lease
+  keeping the live claims alive, so on a slow runner they lapsed by
+  themselves (in_use 1, expected 2). It now runs with a 1h lease, so only the
+  lease the test expires on purpose can lapse. The slot gate's
+  `lease_expires_at >= now()` boundary is not racy: the gate, the health
+  pass and the sweep all read the same Postgres `now()`. In the
+  `TestResyncFlightE2E` fallback rows, the redial raced a 400ms backoff
+  against the filler ingests. When the redial won, it resumed from the
+  ring, so no snapshot seed and no resync notify happened. The kill switch
+  now holds the redial until the test releases it after the fillers.
+  Two race-suite flakes found on #2705 are fixed the same way.
+  `TestNotifyMetricsWired` read the `sent` counter as soon as the notice
+  reached the channel, but the notifier only increments it after
+  `DeliverSettle` returns, so the test now waits for the count.
+  `TestTerminalWS_ResizeDoesNotRecordActivity` could send its resize before
+  the exec stream had taken the handler's initial 80x24 size; the 1-slot
+  buffer then dropped the resize and the script blocked until the 5s read
+  timeout. The script now writes a ready frame and the client sends the
+  resize only after it.
+
 - **Session index, deleted sessions came back as ghost rows** (session
   anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
   the row together with its `deleted_at` mark, and the only other death mark
