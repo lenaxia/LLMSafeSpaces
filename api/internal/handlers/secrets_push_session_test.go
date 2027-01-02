@@ -161,29 +161,25 @@ func (s *pushPathSessionStore) QueryAudit(_ context.Context, _ string, _ secrets
 // workspace via API-key auth AND that workspace has user-DEK content
 // bound, the live delivery MUST still fire. Under the notify model the
 // API carries no content at all — the pod re-pulls server-KEK and
-// user-DEK entries through the one session-independent builder — so the
-// pin is that the bind dispatches the notify regardless of the caller's
-// session shape.
-func TestHandler_BindNotifiesEvenWithAPIKeyAuthAndOrgCredential(t *testing.T) {
+// user-DEK entries through the one session-independent builder. Since
+// story CF1 the notify is the config plane's, keyed on the route and
+// userID only (server.TestConfigPlane_RealSetBindingsNotifiesOnce pins
+// it for an API-key caller), so here the pin is that the API-key bind
+// succeeds and the handler dispatches nothing itself.
+func TestHandler_BindUnderAPIKeyAuthAndOrgCredential(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var (
 		mu           sync.Mutex
 		notifyCalled bool
-		notifyBody   []byte
-		notifyPath   string
 	)
 	listener, err := net.Listen("tcp", "127.0.0.1:4097")
 	if err != nil {
 		t.Skip("port 4097 not available for test agentd mock")
 	}
 	agentd := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := make([]byte, r.ContentLength)
-		_, _ = r.Body.Read(body)
 		mu.Lock()
 		notifyCalled = true
-		notifyBody = body
-		notifyPath = r.URL.Path
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"applied","appliedRev":"2:a:b","restarted":false}`))
@@ -258,13 +254,7 @@ func TestHandler_BindNotifiesEvenWithAPIKeyAuthAndOrgCredential(t *testing.T) {
 
 	mu.Lock()
 	called := notifyCalled
-	body := notifyBody
-	path := notifyPath
 	mu.Unlock()
 
-	if !called {
-		t.Fatal("agentd MUST be notified on bind even when the caller authenticated via API key (no session); delivery was silently dropped")
-	}
-	assert.Equal(t, "/v1/resync-secrets", path)
-	assert.Empty(t, body, "the notify must carry no batch body — the pod re-pulls everything itself")
+	assert.False(t, called, "SetBindings must not notify agentd itself; the config plane does")
 }

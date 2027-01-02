@@ -200,6 +200,19 @@ func (s *SecretService) ManifestFor(ctx context.Context, ownerUserID, workspaceI
 	return s.workspaceManifestHash(ctx, ownerUserID, bindings, relevantSecrets, servers, handoff, handoffErr), nil
 }
 
+// WorkspaceManifestEntries returns the workspace's decrypt-free
+// manifest entries (credential bindings, the owner's bound user
+// secrets, the effective MCP servers) — the same rows tier ManifestFor
+// hashes. The config plane's typed manifest (story CF1) derives its
+// credential entries from it, so both manifests read one definition.
+func (s *SecretService) WorkspaceManifestEntries(ctx context.Context, ownerUserID, workspaceID string) ([]ManifestEntry, error) {
+	bindings, relevantSecrets, servers, err := s.loadWorkspaceRows(ctx, ownerUserID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return manifestFromRows(bindings, relevantSecrets, servers), nil
+}
+
 // workspaceManifestHash is the single manifest-tier computation shared
 // by ManifestFor and BuildWorkspaceBatch: rows-only when the relay
 // source is nil or the handoff absent/unreadable, rows + the staged

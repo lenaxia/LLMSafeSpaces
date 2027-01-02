@@ -450,6 +450,13 @@ func (s *contractMockServices) GetMetering() interfaces.MeteringService { return
 
 func newContractFixture(t *testing.T) *gin.Engine {
 	t.Helper()
+	return newContractFixtureWith(t, nil)
+}
+
+// newContractFixtureWith is newContractFixture with a RouterConfig
+// mutation applied before NewRouter (e.g. wiring the config plane).
+func newContractFixtureWith(t *testing.T, mutate func(*RouterConfig)) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
 	if err != nil {
@@ -467,7 +474,11 @@ func newContractFixture(t *testing.T) *gin.Engine {
 	// events, message, prompt, abort routes). Pass a zero-value stub
 	// for the same route-presence reason.
 	proxyStub := &handlers.ProxyHandler{}
-	return NewRouter(svc, log, proxyStub, contractRouterConfig())
+	cfg := contractRouterConfig()
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	return NewRouter(svc, log, proxyStub, cfg)
 }
 
 // contractRouterConfig is the every-handler-wired RouterConfig shared by

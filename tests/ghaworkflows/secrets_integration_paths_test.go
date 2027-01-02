@@ -63,6 +63,9 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"workflow reconciler (L4 orphan sweep)", []string{"api/internal/workflows/engine.go"}, "true"},
 		// S9 / gap 8: the keyrewrap CAS suite runs in this lane.
 		{"keyrewrap service", []string{"api/internal/services/keyrewrap/service.go"}, "true"},
+		// Story CF1: the config-plane manifest builder's PG suite.
+		{"config plane builder", []string{"api/internal/services/configplanesvc/builder.go"}, "true"},
+		{"config plane manifest type", []string{"pkg/configplane/manifest.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
 		{"empty diff runs", nil, "true"},

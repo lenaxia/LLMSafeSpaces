@@ -8,7 +8,9 @@ package secrets
 // Owner-scope enforcement for MCP auto-apply rules and bindings at the
 // store/query level. Out-of-scope rows are injected with raw SQL (the
 // shape a pre-fix API, or a direct DB write, could have left behind) and
-// every binding path — seed, backfill, read — must ignore them.
+// every binding path must ignore them. Since story CF1 rule-derived
+// bindings are computed at read time (mcpEffectiveBindingsSQL): there is
+// no seed or backfill to guard, and stored 'auto' rows are never read.
 
 import (
 	"context"
@@ -143,10 +145,11 @@ func (s *MCPStoreIntegrationSuite) TestCreateAutoApply_StoreAcceptsInScope() {
 	s.Equal(5, n)
 }
 
-// TestSeed_IgnoresInjectedOutOfScopeRules: an attacker's user/org server
-// with rules aimed at 'all', the victim user, or the victim org never
-// binds into the victim's new workspaces; legit rules still do.
-func (s *MCPStoreIntegrationSuite) TestSeed_IgnoresInjectedOutOfScopeRules() {
+// TestDerived_IgnoresInjectedOutOfScopeRules: an attacker's user/org
+// server with rules aimed at 'all', the victim user, or the victim org
+// never binds into the victim's workspaces; legit rules do — derived at
+// read time, with no binding row written.
+func (s *MCPStoreIntegrationSuite) TestDerived_IgnoresInjectedOutOfScopeRules() {
 	ctx := context.Background()
 	store := &PgSecretStore{pool: s.pool}
 	f := s.newScopeFixture(ctx)
@@ -168,60 +171,29 @@ func (s *MCPStoreIntegrationSuite) TestSeed_IgnoresInjectedOutOfScopeRules() {
 	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, mine, "user", strp(f.victimUser)))
 	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, ours, "org", strp(f.victimOrg)))
 
-	s.Require().NoError(store.SeedWorkspaceMCPServers(ctx, f.victimWS, f.victimUser, nil))
-	s.Require().NoError(store.SeedWorkspaceMCPServers(ctx, f.victimOrgWS, f.victimUser, strp(f.victimOrg)))
-
 	s.ElementsMatch([]string{"platform", "mine"}, s.boundNames(ctx, f.victimWS))
 	s.ElementsMatch([]string{"platform", "mine", "ours"}, s.boundNames(ctx, f.victimOrgWS))
-	s.Equal(2, s.rawBindingCount(ctx, f.victimWS), "no out-of-scope binding row may be written")
-	s.Equal(3, s.rawBindingCount(ctx, f.victimOrgWS), "no out-of-scope binding row may be written")
-}
+	s.ElementsMatch([]string{"platform"}, s.boundNames(ctx, f.attackerWS),
+		"forged rules on the attacker's own servers bind nowhere, not even to the attacker")
+	for ws, want := range map[string]int{f.victimWS: 2, f.victimOrgWS: 3} {
+		n, err := store.CountWorkspaceMCPServers(ctx, ws)
+		s.Require().NoError(err)
+		s.Equal(want, n, "the quota counts exactly the in-scope derived set")
+	}
+	s.Zero(s.rawBindingCount(ctx, f.victimWS), "derived bindings are never stored")
+	s.Zero(s.rawBindingCount(ctx, f.victimOrgWS), "derived bindings are never stored")
 
-// TestBackfill_IgnoresInjectedOutOfScopeRules: backfill of an attacker's
-// server with forged rules binds nowhere outside the attacker's scope;
-// a legit user rule backfills only the owner's workspaces.
-func (s *MCPStoreIntegrationSuite) TestBackfill_IgnoresInjectedOutOfScopeRules() {
-	ctx := context.Background()
-	store := &PgSecretStore{pool: s.pool}
-	f := s.newScopeFixture(ctx)
-
-	evilUser := s.mkServer(ctx, "user", f.attackerUser, "evil-user")
-	s.injectRule(ctx, evilUser, "all", nil)
-	s.injectRule(ctx, evilUser, "user", strp(f.victimUser))
-	s.injectRule(ctx, evilUser, "org", strp(f.victimOrg))
-	evilOrg := s.mkServer(ctx, "org", f.attackerOrg, "evil-org")
-	s.injectRule(ctx, evilOrg, "all", nil)
-	s.injectRule(ctx, evilOrg, "org", strp(f.victimOrg))
-
-	n, err := store.BackfillMCPServerAutoApply(ctx, evilUser)
-	s.Require().NoError(err)
-	s.Zero(n, "forged user-server rules bind nowhere but the owner's (none here besides 'all'/'org' ignored)")
-	n, err = store.BackfillMCPServerAutoApply(ctx, evilOrg)
-	s.Require().NoError(err)
-	s.Zero(n)
-	s.Zero(s.rawBindingCount(ctx, f.victimWS))
-	s.Zero(s.rawBindingCount(ctx, f.victimOrgWS))
-
-	// Legit: the attacker's own user rule reaches only the attacker's workspace.
+	// A legit rule on the attacker's own server reaches only the attacker.
 	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, evilUser, "user", strp(f.attackerUser)))
-	n, err = store.BackfillMCPServerAutoApply(ctx, evilUser)
-	s.Require().NoError(err)
-	s.Equal(int64(1), n)
-	s.Equal([]string{"evil-user"}, s.boundNames(ctx, f.attackerWS))
-	s.Zero(s.rawBindingCount(ctx, f.victimWS))
-
-	// Legit: an admin 'all' rule backfills every workspace.
-	plat := s.mkServer(ctx, "admin", "_platform", "platform")
-	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, plat, "all", nil))
-	n, err = store.BackfillMCPServerAutoApply(ctx, plat)
-	s.Require().NoError(err)
-	s.GreaterOrEqual(n, int64(3))
-	s.Contains(s.boundNames(ctx, f.victimWS), "platform")
+	s.ElementsMatch([]string{"platform", "evil-user"}, s.boundNames(ctx, f.attackerWS))
+	s.NotContains(s.boundNames(ctx, f.victimWS), "evil-user")
 }
 
 // TestGetWorkspaceMCPServers_FiltersOutOfScopeBindings: an out-of-scope
-// binding already in the table (auto or explicit) is never returned to
-// the injection pipeline, nor counted against the workspace quota.
+// explicit binding already in the table is never returned to the
+// injection pipeline, nor counted against the workspace quota; a stored
+// 'auto' row (no longer written since story CF1) is never read at all —
+// only a rule can make an auto binding.
 func (s *MCPStoreIntegrationSuite) TestGetWorkspaceMCPServers_FiltersOutOfScopeBindings() {
 	ctx := context.Background()
 	store := &PgSecretStore{pool: s.pool}
@@ -241,11 +213,11 @@ func (s *MCPStoreIntegrationSuite) TestGetWorkspaceMCPServers_FiltersOutOfScopeB
 	s.injectBinding(ctx, evilOrg, f.victimOrgWS, "auto")
 	s.injectBinding(ctx, ours, f.victimOrgWS, "auto")
 
-	s.ElementsMatch([]string{"mine", "platform"}, s.boundNames(ctx, f.victimWS))
-	s.ElementsMatch([]string{"ours"}, s.boundNames(ctx, f.victimOrgWS))
+	s.ElementsMatch([]string{"mine"}, s.boundNames(ctx, f.victimWS))
+	s.Empty(s.boundNames(ctx, f.victimOrgWS))
 	cnt, err := store.CountWorkspaceMCPServers(ctx, f.victimWS)
 	s.Require().NoError(err)
-	s.Equal(2, cnt)
+	s.Equal(1, cnt)
 }
 
 // TestPurgeOutOfScopeMCPAutoApply removes out-of-scope rules and bindings,
@@ -321,7 +293,7 @@ func (s *MCPStoreIntegrationSuite) TestPurgeOutOfScopeMCPAutoApply() {
 	s.Require().NoError(err)
 	s.Equal(MCPScopePurgeResult{}, res)
 
-	// The normalized legacy rule now seeds the owner's new workspaces.
-	s.Require().NoError(store.SeedWorkspaceMCPServers(ctx, f.victimWS, f.victimUser, nil))
+	// The normalized legacy rule now binds the owner's workspaces (derived
+	// at read time — no seed step).
 	s.Contains(s.boundNames(ctx, f.victimWS), "legacy")
 }

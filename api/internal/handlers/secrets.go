@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/agentpush"
+	"github.com/lenaxia/llmsafespaces/pkg/configplane"
 	pkgerrors "github.com/lenaxia/llmsafespaces/pkg/errors"
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
@@ -209,9 +210,10 @@ func (h *SecretsHandler) UpdateSecret(c *gin.Context) {
 // US-70.3 (I12: revocation is absence): a plain delete by the owner IS
 // a revoke-all-workspaces. ForceRevokeSecret removes every binding,
 // bumps each affected workspace's stored revision (so the reconcile
-// loop sees the divergence immediately), and the handler notifies every
-// affected live pod. Notify failures are logged, never fatal — the pod
-// converges on its next contact or on boot.
+// loop sees the divergence immediately), and the handler narrows the
+// config plane's notify to the affected workspaces (story CF1). Notify
+// failures are never fatal — the pod converges on its next contact or
+// on boot.
 func (h *SecretsHandler) DeleteSecret(c *gin.Context) {
 	userID, _ := extractAuth(c)
 	if userID == "" {
@@ -226,12 +228,10 @@ func (h *SecretsHandler) DeleteSecret(c *gin.Context) {
 		return
 	}
 
-	for _, workspaceID := range affected {
-		if _, nerr := h.getPusher().Notify(c.Request.Context(), userID, workspaceID); nerr != nil {
-			h.warn("revoke fan-out notify failed; reconcile will converge the workspace",
-				"workspaceID", workspaceID, "secretID", secretID, "error", nerr.Error())
-		}
-	}
+	// Narrow the route's default (every workspace of the caller) to the
+	// workspaces that bound the secret. None affected: Workspaces() is
+	// invalid, so the middleware falls back to the route default.
+	c.Set(configplane.GinScopeKey, configplane.Workspaces(affected...))
 
 	c.Status(http.StatusNoContent)
 }
@@ -357,7 +357,9 @@ func (h *SecretsHandler) SetBindings(c *gin.Context) {
 		}
 	}
 
-	h.notifyAgent(c, userID, workspaceID)
+	// The live-delivery notify is the config plane's (story CF1): the
+	// router's config-writer middleware calls configplane.Changed once
+	// for this route after the 204. The handler no longer notifies.
 
 	c.Status(http.StatusNoContent)
 }
@@ -416,29 +418,6 @@ func (h *SecretsHandler) ReloadSecrets(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, result)
-}
-
-// notifyAgent runs the bind-time live delivery for a workspace: an
-// empty notify so the pod re-pulls its batch through the conditional
-// bootstrap path (US-70.3). Credentials bound during suspend are picked
-// up at the next pod boot via the bootstrap endpoint; the notify only
-// shrinks latency for a running pod.
-//
-// Errors never fail the bind request (I3): correctness is the reconcile
-// loop's job. ErrNoRunningPod is expected during suspend/boot races and
-// logged at info.
-func (h *SecretsHandler) notifyAgent(c *gin.Context, userID, workspaceID string) {
-	_, err := h.getPusher().Notify(c.Request.Context(), userID, workspaceID)
-	if err == nil {
-		return
-	}
-	if errors.Is(err, agentpush.ErrNoRunningPod) {
-		h.info("resync notify skipped: no running pod",
-			"workspaceID", workspaceID)
-		return
-	}
-	h.warn("resync notify to agent failed",
-		"workspaceID", workspaceID, "error", err.Error())
 }
 
 func (h *SecretsHandler) warn(msg string, fields ...interface{}) {

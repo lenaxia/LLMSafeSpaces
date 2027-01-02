@@ -6,9 +6,7 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -293,16 +291,18 @@ func TestHandler_ConcurrentRequests(t *testing.T) {
 	}
 }
 
-// TestHandler_E2E_BindTriggersReloadSecrets verifies that SetBindings
-// notifies the running pod's agentd to re-pull its secrets.
-func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
+// TestHandler_E2E_BindDoesNotNotifyAgentdItself: with a live agentd
+// mock, SetBindings persists the bindings and returns 204 WITHOUT a
+// handler-level resync notify. Story CF1 moved the notify to the config
+// plane (server.TestConfigPlane_RealSetBindingsNotifiesOnce pins the
+// composed handler + middleware; configplanesvc pins the bodyless,
+// Basic-authenticated resync).
+func TestHandler_E2E_BindDoesNotNotifyAgentdItself(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var (
 		mu           sync.Mutex
 		reloadCalled bool
-		reloadBody   []byte
-		reloadAuth   string
 	)
 
 	agentdListener, err := net.Listen("tcp", "127.0.0.1:4097")
@@ -315,11 +315,8 @@ func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		reloadCalled = true
-		reloadBody = body
-		reloadAuth = r.Header.Get("Authorization")
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -389,22 +386,10 @@ func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
 
 	mu.Lock()
 	called := reloadCalled
-	body := reloadBody
-	authHeader := reloadAuth
 	mu.Unlock()
 
-	if !called {
-		t.Fatal("SetBindings did not trigger the resync notify to agentd")
-	}
-	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:pw"))
-	if authHeader != expectedAuth {
-		t.Errorf("reload-secrets dispatch missing Basic credential (#848): got %q, want %q", authHeader, expectedAuth)
-	}
-
-	// US-70.3: the notify carries NO batch body — the pod pulls. The empty
-	// body IS the contract; content correctness lives in the builder tests.
-	if len(body) != 0 {
-		t.Errorf("resync notify must be bodyless (the pod pulls its batch): got %d bytes", len(body))
+	if called {
+		t.Fatal("SetBindings must not notify agentd itself; the config plane's middleware does, once")
 	}
 }
 
@@ -525,11 +510,13 @@ func (r *recordingLogger) warnCount() int {
 	return len(r.warns)
 }
 
-// TestHandler_BindLogsReloadFailure is the regression test for Bug 2 in
-// worklog 0085: pushSecretsToAgent silently swallowed every error from
-// doReload. We now require these to surface in the logger so operators
-// can detect "live push" failures even when the bind itself succeeded.
-func TestHandler_BindLogsReloadFailure(t *testing.T) {
+// TestHandler_BindSucceedsWhenPodUnreachable: with the pod unreachable
+// the bind still returns 204. Story CF1 moved the bind-time notify (and
+// its failure logging, the Bug 2 / worklog 0085 concern) out of the
+// handler into the config plane's fan-out
+// (configplanesvc.TestFanOut_FailuresAreDropped), so the handler itself
+// dispatches nothing and logs nothing about the push.
+func TestHandler_BindSucceedsWhenPodUnreachable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	ctx := context.Background()
@@ -589,8 +576,8 @@ func TestHandler_BindLogsReloadFailure(t *testing.T) {
 	if bw.Code != http.StatusNoContent {
 		t.Fatalf("Bind should still succeed even when push fails, got %d", bw.Code)
 	}
-	if logger.warnCount() == 0 {
-		t.Fatal("Bug 2 regression: SetBindings push failure must surface in logs as Warn")
+	if n := logger.warnCount(); n != 0 {
+		t.Fatalf("the handler must not push (the config plane does), got %d warns", n)
 	}
 }
 

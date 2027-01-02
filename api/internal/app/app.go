@@ -36,6 +36,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/boardsubwake"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/cache"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/canary"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/configplanesvc"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 	emailsvc "github.com/lenaxia/llmsafespaces/api/internal/services/email"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/health"
@@ -97,6 +98,7 @@ type App struct {
 	pendingOrgCleaner     *handlers.PendingOrgCleaner
 	jwtSessionJanitor     *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
 	secretsReconcile      *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
+	configPlane           *configplanesvc.FanOut     // story CF1: the single config-change notify fan-out; Run drains it
 	agentPusher           *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
 	keyRewrapSvc          *keyrewrap.Service         // US-70.4: login-independent user_keys re-wrap reconciler
 	wfReconciler          *apiwf.Reconciler          // Epic 64: workflow run executor
@@ -515,6 +517,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// Wire secret management (Epic 10).
 	var secretsHandler *handlers.SecretsHandler
 	var secretsReconcileSvc *secretsreconcile.Service
+	// Story CF1: the config plane's single notify (every config writer's
+	// configplane.Changed) and its manifest builder. Constructed with the
+	// pusher below; the builder is installed once the prompt and role
+	// stores exist.
+	var configPlaneFanOut *configplanesvc.FanOut
+	var configPlaneSecrets configplanesvc.SecretRows
 	var agentPusherSvc *agentpush.Service
 	// Timezone setting updates push the user's zone to the user's active
 	// workspace pods (the SSE-connect push is the re-delivery path; this
@@ -1030,13 +1038,21 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			_, err := agentPusher.Notify(ctx, userID, workspaceID)
 			return err
 		}
-		if adminMcpHandler != nil {
-			adminMcpHandler.SetSecretPusher(mcpPushAdapter)
-		}
-		if userMcpHandler != nil {
-			userMcpHandler.SetSecretPusher(mcpPushAdapter)
-		}
-		workspaceEnvHandler.SetNotifier(mcpPushAdapter)
+		// Story CF1: ONE notify path for every config writer. The router's
+		// config-writer middleware calls configPlaneFanOut.Changed once per
+		// successful write; the fan-out resolves the scope to Active CRs,
+		// rebuilds each manifest and notifies the pod. The handlers no
+		// longer notify themselves.
+		configPlaneFanOut = configplanesvc.NewFanOut(
+			&k8sConfigPlaneWorkspaces{
+				lister: &k8sWorkspaceListerAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace},
+				getter: &k8sWorkspaceGetterAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace},
+			},
+			configPlanePodNotifier(mcpPushAdapter),
+			nil,
+			log,
+		)
+		configPlaneSecrets = secretService
 
 		// US-70.3: the level-triggered reconcile loop. Notify shrinks
 		// latency; this loop is the correctness path — every period it
@@ -1224,7 +1240,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		orgMcpHandler.SetSettings(instanceSettings)
 		orgMcpHandler.SetLogger(log)
 		orgMcpHandler.SetAudit(pgOrgStore)
-		orgMcpHandler.SetSecretPusher(mcpPushAdapter)
 
 		// Deferred wiring: now that pgOrgStore is available, install it
 		// on the user AND admin MCP handlers (were nil at construction time).
@@ -1764,6 +1779,18 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		agentRoleHandler = handlers.NewAgentRoleHandler(pgOrgStore, roleSvc, svc.GetAuth(), log)
 		if podBootstrapHandler != nil {
 			podBootstrapHandler.SetPromptService(promptSvc)
+		}
+		// Story CF1: the manifest builder's sources are the bootstrap's
+		// own (secrets rows tier, the allowed-dirs setting, the effective
+		// prompt, the platform + org agent roles).
+		if configPlaneFanOut != nil {
+			configPlaneFanOut.SetBuilder(configplanesvc.NewBuilder(
+				configplanesvc.NewPgStore(secretsPool), 0,
+				configplanesvc.SecretsSource{Rows: configPlaneSecrets},
+				configplanesvc.AllowDirSource{Settings: instanceSettings},
+				configplanesvc.PromptSource{Prompts: promptSvc},
+				configplanesvc.RoleSource{Roles: pgOrgStore},
+			))
 		}
 		if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 			wsSvc.SetPolicyChecker(policySvc)
@@ -2785,6 +2812,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		TerminalHandler:                 terminalHandler,
 		DevPreviewHandler:               devPreviewHandler,
 		PreviewOriginHandler:            previewOriginHandler,
+		ConfigPlane:                     configPlaneNotifier(configPlaneFanOut),
 		AgentReloadHandler:              agentReloadHandler,
 		DiskRecoverHandler:              diskRecoverHandler,
 		FsAuditHandler:                  fsAuditHandler,
@@ -2880,6 +2908,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		pendingOrgCleaner:     pendingOrgCleaner,
 		jwtSessionJanitor:     jwtSessionJanitor,
 		secretsReconcile:      secretsReconcileSvc,
+		configPlane:           configPlaneFanOut,
 		agentPusher:           agentPusherSvc,
 		keyRewrapSvc:          keyRewrapSvc,
 		wfReconciler:          wfReconciler,
@@ -3194,6 +3223,11 @@ func (a *App) Run() error {
 	// logged "published". The re-evaluation sees the mounted broker and
 	// installs the matcher-wrapped chain.
 	a.installBoardEventChainPostStart()
+
+	// Story CF1: drain the config plane's notify queue (stops with a.ctx).
+	if a.configPlane != nil {
+		go a.configPlane.Run(a.ctx)
+	}
 
 	// US-70.3: start the secrets-delivery reconcile loop after the K8s
 	// client and services are up. The immediate first pass heals

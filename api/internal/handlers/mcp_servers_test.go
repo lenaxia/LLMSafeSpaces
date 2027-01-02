@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/configplane"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -42,7 +43,6 @@ type stubMCPStore struct {
 	// autoApplyErr is returned from it (store-level scope rejection).
 	autoApplyCalls []autoApplyCall
 	autoApplyErr   error
-	backfillCalls  int
 	listRuleCalls  int
 	deleteRuleCall int
 }
@@ -125,13 +125,6 @@ func (s *stubMCPStore) DeleteMCPServerAutoApply(_ context.Context, _, _ string, 
 func (s *stubMCPStore) ListMCPServerAutoApply(_ context.Context, _ string) ([]secrets.MCPAutoApplyRule, error) {
 	s.listRuleCalls++
 	return nil, nil
-}
-func (s *stubMCPStore) BackfillMCPServerAutoApply(_ context.Context, _ string) (int64, error) {
-	s.backfillCalls++
-	return 0, nil
-}
-func (s *stubMCPStore) SeedWorkspaceMCPServers(_ context.Context, _, _ string, _ *string) error {
-	return nil
 }
 
 // stubMcpOrgChecker for user-scope gate tests.
@@ -321,6 +314,12 @@ func TestBind_AllowsOwnedServer(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), "bound")
+	// Story CF1: the handler does not notify; it narrows the config
+	// plane's single notify (the router middleware) to the bound
+	// workspace, which only the body names.
+	v, ok := c.Get(configplane.GinScopeKey)
+	require.True(t, ok, "Bind must narrow the config-plane scope")
+	assert.Equal(t, configplane.Workspace("ws-1"), v)
 }
 
 func TestUnbind_RejectsForeignServer(t *testing.T) {
