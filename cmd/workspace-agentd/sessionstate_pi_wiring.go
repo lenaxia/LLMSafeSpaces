@@ -49,6 +49,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,22 @@ type piAuthoritySeam struct {
 	notice429 func(sessionID string, p *abiv1.Part)
 }
 
+// envPiStopEscalate configures the stop escalation's bound in seconds
+// (unset, malformed or non-positive: pi.DefaultStopEscalateAfter).
+const envPiStopEscalate = "LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS"
+
+func piStopEscalateAfter() time.Duration {
+	v := strings.TrimSpace(os.Getenv(envPiStopEscalate))
+	if v == "" {
+		return pi.DefaultStopEscalateAfter
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return pi.DefaultStopEscalateAfter
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // newPiAuthoritySeam builds the seam against the pod's bridge
 // (getAgentAddr() — :4096, the supervise-pi process) with the §D1
 // workspace password. busy may be nil (no live-busy evidence — the
@@ -137,7 +154,11 @@ func newPiAuthoritySeam(password string, busy func(ctx context.Context) map[stri
 					Type:    abiv1.PartType_PART_TYPE_TEXT,
 					Payload: &abiv1.Part_Text{Text: p.Text},
 				})
-			})),
+			}),
+			// The stop escalation's bound (tsk-ember-pelican-supports):
+			// a child that has not completed the abort by then is
+			// killed.
+			pi.WithStopEscalation(piStopEscalateAfter())),
 		busy:       busy,
 		health:     &piStoreHealth{},
 		log:        log,
@@ -575,7 +596,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if a.seam.bootstrapFeed != nil {
 		a.seam.bootstrapFeed(ctx, sessionID)
 	}
-	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, base, opts)
+	msg, disposition, err := a.seam.adapter.SendForDelivery(ctx, "", "", sessionID, base, opts)
 	if err != nil {
 		// Send failed — but the record is written EITHER WAY (the
 		// uniform discipline: a record is evidence the admission RAN,
@@ -586,18 +607,55 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 		// correct). A record that cannot be written degrades to the
 		// windowed text scan (pass 2).
 		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+		if piDeliveryHeldInMemory(disposition) {
+			// pi took the prompt into its queue and the settle wait ran
+			// out: the message is held, not failed.
+			return "", fmt.Errorf("%w (pi %s, then: %v)", sessionstate.ErrAdmissionHeld, disposition, err)
+		}
 		return "", err
 	}
 	// The same record on the settled path (uniform shape, one
 	// discipline): the durable keyed record is what a re-drive
 	// resolves by when the WAL's own markAdmitted append is lost
 	// (agentd death in that window — the metadata arm is additive
-	// evidence; the windowed scan alone remains the fallback).
-	a.recordDeliveryMetadata(sessionID, messageID, base, started)
-	if msg == nil || msg.ID == "" {
-		return "", nil // handled/queued dispositions: admitted without a correlation id
+	// evidence; the windowed scan alone remains the fallback). A
+	// deduped answer issued no prompt, so it writes no record (a held
+	// row re-drives often; its record must keep naming the prompt that
+	// was actually issued).
+	if disposition != pi.DeliveryDeduped && disposition != pi.DeliveryDedupedStarted {
+		a.recordDeliveryMetadata(sessionID, messageID, base, started)
+	}
+	if piDeliveryHeldInMemory(disposition) {
+		// tsk-level-seasoning-seizes: a queued (or bridge-deduped)
+		// prompt is durable only once pi writes its user entry. The
+		// settle that ended the wait may be an ABORT's, with this
+		// message still in pi's queue (the abort-racing-send window),
+		// and a deduped answer proves nothing at all. Admit only on
+		// the entry; otherwise the row stays ledgered (held) and the
+		// outbox keeps its entry.
+		id, rerr := piResolveAdmittedEntry(ctx, a.seam.adapter, a.seam.deliveries, sessionID, messageID, base, since)
+		if rerr == nil && id != "" {
+			return id, nil
+		}
+		if rerr != nil {
+			return "", fmt.Errorf("%w (pi %s; entry check: %v)", sessionstate.ErrAdmissionHeld, disposition, rerr)
+		}
+		return "", fmt.Errorf("%w (pi %s; no user entry yet)", sessionstate.ErrAdmissionHeld, disposition)
+	}
+	if msg == nil || msg.ID == "" || disposition == pi.DeliveryDedupedStarted {
+		// handled: an extension consumed it; deduped-started: the key's
+		// first forward started a run, so the entry was persisted then.
+		// Admitted without a correlation id.
+		return "", nil
 	}
 	return msg.ID, nil
+}
+
+// piDeliveryHeldInMemory reports the dispositions that leave a message
+// only in pi's in-memory queue (or prove nothing, for the bridge's
+// dedupe answer): neither may admit a row without the persisted entry.
+func piDeliveryHeldInMemory(d pi.DeliveryDisposition) bool {
+	return d == pi.DeliveryQueued || d == pi.DeliveryDeduped
 }
 
 // errPiAdmitUnverifiable is the admitter's fail-closed verdict for an
@@ -797,11 +855,20 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	switch act := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
 		// I7 non-destructive: the abort dance mutates turn state only;
-		// ledger/entry state is never touched here.
-		if err := o.seam.adapter.Abort(ctx, "", "", sessionID); err != nil {
+		// ledger/entry state is never touched here. A child that does
+		// not complete the abort within the stop bound — or any child,
+		// on a forced stop — is killed (pi.AbortEscalating; the
+		// transcript file survives and the next send starts a fresh
+		// child). Every interrupt rides this arm: the user's Stop and
+		// Force Stop, a latched stop, the admin force-abort, and the
+		// in-flight stall watchdog's ladder (one kill escalation).
+		outcome, err := o.seam.adapter.AbortEscalating(ctx, "", "", sessionID, act.Interrupt.GetForce())
+		if err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: piInterruptOutcome(outcome),
+		}}}, nil
 	case *abiv1.ActionRequest_SwitchModel:
 		if err := o.seam.adapter.SetSessionModel(ctx, "", "", sessionID, modelRefFromABI(act.SwitchModel.GetModel())); err != nil {
 			return nil, err
@@ -879,6 +946,14 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 	default:
 		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
 	}
+}
+
+// piInterruptOutcome maps the adapter's abort outcome onto the ABI.
+func piInterruptOutcome(o pi.AbortOutcome) abiv1.InterruptOutcome {
+	if o == pi.AbortOutcomeKilled {
+		return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_KILLED
+	}
+	return abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED
 }
 
 // errPiActionUnsupported renders the typed verdict for the frozen-union
@@ -1038,6 +1113,14 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 	// that the authority exists — every bounded retry's wait lands as
 	// a live part frame on the session surface.
 	seam.notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the pi boundary
+	// watcher's fire (and compactSessionPi's idle branch) publishes its
+	// start/completion/failure typed onto the session surface through
+	// the same late-bound posture as the opencode leg's wiring. The
+	// ATOMIC seat (the #2515 review-r1 follow-up): race-clean against
+	// the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a, seam.health
 }
 

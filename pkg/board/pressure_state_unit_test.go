@@ -382,3 +382,58 @@ func TestDecorateTaskPressure_StaleSampleRawTrueIsNotClearing(t *testing.T) {
 	assert.Equal(t, "backpressure", row.WaitingOn)
 	assert.Contains(t, row.Backpressure, "backpressure clearing (active since ")
 }
+
+// --- 2026-12-28: the blind memory source (sidecar cgroup fix) -------------------
+
+// blindSample is a reporter that cannot read the workspace's memory.
+// SpawnDefer is deliberately FALSE: the engine's conservative verdict
+// must not depend on the reporter also setting it (defense in depth —
+// the agentd reporter does set it, for engines predating the field).
+func blindSample() PressureSample {
+	return PressureSample{MemSourceUnavailable: true, MemSource: "control_socket",
+		MemSourceReason: "memory source unavailable: control socket metrics: connection refused", At: time.Now()}
+}
+
+func TestSpawnAdmissionReason_BlindSource(t *testing.T) {
+	p := blindSample()
+	assert.True(t, p.MemoryBlind())
+	assert.True(t, p.MemoryDeferred())
+	assert.False(t, p.SpawnRecovering(), "blind is not the hysteresis band")
+	got := p.SpawnAdmissionReason()
+	assert.Contains(t, got, "memory guard: memory source unavailable (control_socket: ")
+	assert.Contains(t, got, "never read as no pressure")
+}
+
+// The NEG the TLA+ model pins (NEG_BlindSourceAdmits): a blind reporter
+// must DEFER admission — pre-fix, a sample without memory fields read
+// as an open guard and the board admitted unbounded spawns.
+func TestAdmissionDeferred_BlindSourceDefers(t *testing.T) {
+	s := pressureTestService()
+	ctx := context.Background()
+	before := testutil.ToFloat64(pressureMemoryBlindSamples)
+	require.NoError(t, s.ReportResourcePressure(ctx, "ws-blind", blindSample()))
+	assert.Equal(t, before+1, testutil.ToFloat64(pressureMemoryBlindSamples),
+		"board_pressure_memory_source_unavailable_samples_total counts the blind sample")
+
+	d, reason := s.admissionDeferred(ctx, "ws-blind")
+	require.True(t, d, "a blind memory source defers — never 'no pressure'")
+	assert.Contains(t, reason, "memory source unavailable")
+
+	st := s.BoardPressureFor("ws-blind")
+	require.NotNil(t, st)
+	assert.True(t, st.Deferring)
+	assert.True(t, st.MemorySourceUnavailable, "the board state names the blind source")
+	assert.Nil(t, st.Available, "no fabricated memory figures")
+
+	row := &Task{Stage: StageBacklog}
+	s.decorateTaskPressure(row, "ws-blind", true)
+	assert.Equal(t, "memory_guard", row.WaitingOn)
+	assert.Contains(t, row.Backpressure, "memory source unavailable")
+
+	// The source returns with ample headroom: admission reopens.
+	require.NoError(t, s.ReportResourcePressure(ctx, "ws-blind", PressureSample{MemSource: "control_socket",
+		MemAvailBytes: 12 * tGiB, MemLimitBytes: 16 * tGiB, MemFloorBytes: gibU(2.4)}))
+	d, _ = s.admissionDeferred(ctx, "ws-blind")
+	assert.False(t, d, "a seeing reporter with headroom admits again")
+	assert.False(t, s.BoardPressureFor("ws-blind").MemorySourceUnavailable)
+}

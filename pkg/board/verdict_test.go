@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -64,4 +65,26 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// tsk-torrid-pulley-types: the latest applied FAIL (the reason the story
+// was re-queued) leads the block, ahead of the full history.
+func TestRenderVerdictChain_LatestFailLeads(t *testing.T) {
+	chain := []Verdict{
+		{Verdict: VerdictFail, Reviewer: "r1", Applied: true, Findings: []VerdictFinding{{Severity: SeverityMajor, Pointer: "old.go:1"}}},
+		{Verdict: VerdictFail, Reviewer: "r2", Applied: true, Findings: []VerdictFinding{{Severity: SeverityBlocker, Pointer: "new.go:9"}}},
+		{Verdict: VerdictApprove, Reviewer: "r3", Applied: false, Transition: "refused:done_guard"},
+	}
+	got := RenderVerdictChain(chain)
+	head := got[:strings.Index(got, "PRIOR REVIEW VERDICTS")]
+	if !strings.HasPrefix(got, "LATEST REVIEW FAILED (reviewer r2)") || !strings.Contains(head, "blocker: new.go:9") || strings.Contains(head, "old.go:1") {
+		t.Fatalf("the latest applied fail must lead the block, alone:\n%s", got)
+	}
+	if !strings.Contains(got, "old.go:1") {
+		t.Fatalf("the full history still renders:\n%s", got)
+	}
+	approved := RenderVerdictChain([]Verdict{{Verdict: VerdictApprove, Reviewer: "r", Applied: true}})
+	if strings.Contains(approved, "LATEST REVIEW FAILED") {
+		t.Fatalf("no lead block when the latest applied verdict is not a fail:\n%s", approved)
+	}
 }

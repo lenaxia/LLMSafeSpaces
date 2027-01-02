@@ -179,6 +179,8 @@ spec:
               value: {{ dig "enabled" true .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_ATTEMPTSCAP
               value: {{ dig "attemptsCap" 3 .Values.board | quote }}
+            - name: LLMSAFESPACES_BOARD_REVIEWROUNDCAP
+              value: {{ dig "reviewRoundCap" 5 .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_LEASESECONDS
               value: {{ dig "leaseSeconds" 2700 .Values.board | quote }}
             # #2043 two-clock split: the worker-anchored progress clock's

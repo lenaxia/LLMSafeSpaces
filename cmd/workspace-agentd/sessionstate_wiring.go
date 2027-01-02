@@ -693,6 +693,15 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// every bounded retry's wait lands as a live part frame on the
 	// session surface (the pi seam's mirror).
 	notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the busy branch's
+	// detached fire (and the pi boundary watcher's, and both idle
+	// branches) publishes its start/completion/failure typed onto the
+	// session surface through the same late-bound posture (the authority
+	// exists only from here on; compactSession's callers run long after).
+	// The ATOMIC seat (the #2515 review-r1 follow-up): the store is
+	// race-clean against the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a
 }
 
@@ -1322,6 +1331,19 @@ type opencodeActor struct {
 func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
 	switch a := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
+		// Force and the stop escalation (tsk-ember-pelican-supports) are
+		// pi's: there the child serving a session is its own process and
+		// killing it stops that session only. opencode serves EVERY
+		// session from one process, and its abort is handled by its HTTP
+		// server, not by the turn's tool call, so a busy tool never
+		// blocks it. Killing opencode would stop every session in the
+		// workspace; a wedged opencode process is the process-wide
+		// restart's job (the #2045 admission canary, the #2761 stall
+		// watchdog's escalation). Force is therefore answered with the
+		// normal abort, and the outcome says so.
+		done := &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED,
+		}}}
 		// 2.x: the V1 abort route is DELETED (the incident's 405 class) —
 		// the seam's Abort is the ported, pinned dispatch (interrupt on
 		// 2.x, abort on 1.x). Constructed per call so the generation
@@ -1330,7 +1352,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err := o.seamV2().Abort(ctx, sessionID); err != nil {
 				return nil, seamErrToConnect(err)
 			}
-			return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+			return done, nil
 		}
 		// V1 abort: the only interrupt route on pinned versions ≥ 1.18.10
 		// (V2 interrupt was removed upstream — e2e regression-pinned).
@@ -1339,7 +1361,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		if _, err := o.post(ctx, "/session/"+sessionID+"/abort", map[string]any{}, nil); err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return done, nil
 
 	case *abiv1.ActionRequest_SwitchModel:
 		m := a.SwitchModel.GetModel()

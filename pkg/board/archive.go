@@ -133,7 +133,8 @@ func (s *Service) collectArchiveCandidate(n *nudge, taskID, taskShort, projectID
 
 // sessionLiveClaims is the census (§3.2's one query): how many live
 // claims (in_progress ∪ in_review carrying a token) still name the
-// session, in either identity column. The mint-before-stamp window is
+// session, in either identity column — plus re-queued backlog rows
+// that keep it as their implementer (requeue.go's affinity). The mint-before-stamp window is
 // covered by construction: a minted-but-unstamped row claims nobody
 // (assignee NULL), and its spawn is a FRESH session (R9) — never a
 // candidate mid-archive.
@@ -141,9 +142,11 @@ func (s *Service) sessionLiveClaims(ctx context.Context, sessionID string) (int,
 	var n int
 	err := s.q().QueryRow(ctx, `
 		SELECT count(*) FROM tasks
-		WHERE stage IN ('in_progress','in_review')
-		  AND claim_token IS NOT NULL
-		  AND (assignee_session = $1 OR implementer_session = $1)`, sessionID).Scan(&n)
+		WHERE ((stage IN ('in_progress','in_review') AND claim_token IS NOT NULL
+		        AND (assignee_session = $1 OR implementer_session = $1))
+		    -- a re-queued story keeps its implementer for the next claim's
+		    -- affinity (requeue.go): that session is not done with yet
+		    OR (stage = 'backlog' AND requeued_at IS NOT NULL AND implementer_session = $1))`, sessionID).Scan(&n)
 	return n, err
 }
 

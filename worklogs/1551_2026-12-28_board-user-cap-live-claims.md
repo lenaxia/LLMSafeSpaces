@@ -28,7 +28,7 @@ Workspace aacdc929 (owner e8116c27) dispatched nothing on v0.44.79. Every unstar
 
 ## Decision: review-bounce and pending-exit re-claims keep bypassing the cap
 
-The cap gates admission of new work (the drive's mint and task_start). A bounce re-claim continues a story that was already admitted, and refusing it would strand a reviewed story with its implementer idle. These re-claims are counted once minted, so the drive admits nothing new until the census drops below the cap. The census can briefly exceed the cap (10 of 8 was observed), but admission never pushes it higher. This is documented at `claimCapCensusSQL`.
+The cap gates admission of new work (the drive's mint and task_start). A bounce re-claim continues a story that was already admitted, and refusing it would strand a reviewed story with its implementer idle. These re-claims are counted once minted, so the drive admits nothing new until the census drops below the cap. The census can exceed the cap (10 of 8 was observed). Admission can also overshoot transiently: the cap is consult-then-mint and serialized only per workspace, so admissions for one owner in two workspaces, or task_start racing the drive, can both pass it. This race predates this change. Both points are documented at `claimCapCensusSQL`.
 
 ## Assumptions and validation
 

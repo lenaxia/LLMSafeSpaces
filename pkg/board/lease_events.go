@@ -150,6 +150,12 @@ const (
 	// reaper arm WITHOUT a strike (verdict_refusal.go) — the reviewer
 	// did its job; the refusal is never billed to the story.
 	ReclaimReasonVerdictAnswered = "verdict_answered"
+	// tsk-thematic-cathedral-squeals: a claim whose session is gone was
+	// released by the phantom reap or the chain check WHILE its declared
+	// event-wait was active (event_wait_hold.go activeEventWaitSQL) — the
+	// holder idled by design and lost its session; released WITHOUT a
+	// strike, the story re-queued.
+	ReclaimReasonSessionLostWhileWaiting = "session_lost_while_waiting"
 )
 
 // LeaseEvent is one ladder decision, projected post-commit. The bus

@@ -539,6 +539,9 @@ func (s *controlSocketServer) metrics(id *int64) controlResponse {
 			"memory_max_bytes":     m.MemoryMaxBytes,
 			"cpu_usage_usec":       m.CPUUsageUsec,
 			"cpu_throttled_usec":   m.CPUThrottledUsec,
+			// Additive (A.5): the reclaim credit for the sidecar's board
+			// spawn guard (2026-12-28 sidecar cgroup fix).
+			"memory_reclaimable_file_bytes": m.MemoryReclaimableFileBytes,
 		}}}
 }
 

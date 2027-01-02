@@ -129,6 +129,9 @@ const (
 	// BackpressureProgressCreditsMetricName — heartbeat-lapse verdicts
 	// reversed by the pressured-time credit.
 	BackpressureProgressCreditsMetricName = "board_backpressure_progress_credits_total"
+	// PressureMemoryBlindSamplesMetricName — samples whose reporter
+	// could not read the workspace's memory (the fail-loud state).
+	PressureMemoryBlindSamplesMetricName = "board_pressure_memory_source_unavailable_samples_total"
 )
 
 var (
@@ -140,6 +143,10 @@ var (
 		Name: BackpressureTransitionsMetricName,
 		Help: "Debounced board backpressure transitions by direction (started|cleared). A climbing pair rate is a pod oscillating past the dwell bounds; one pair per episode is the healthy shape.",
 	}, []string{"transition"})
+	pressureMemoryBlindSamples = promauto.NewCounter(prometheus.CounterOpts{
+		Name: PressureMemoryBlindSamplesMetricName,
+		Help: "Resource-pressure samples received with mem_source_unavailable (agentd cannot read the workspace's memory — sidecar: the supervisor's control socket; single-container: cgroup v2/meminfo). Each such sample DEFERS claim admission into the workspace (fail loud, never 'no pressure'); a sustained rate is a blind reporter, not a busy pod.",
+	})
 	backpressureProgressCredits = promauto.NewCounter(prometheus.CounterOpts{
 		Name: BackpressureProgressCreditsMetricName,
 		Help: "Lease-due victims whose heartbeat-lapse verdict was REVERSED by the backpressure progress-clock freeze (pressure_hold.go): the progress clock was stale past HeartbeatLapseThreshold on wall time but not once the pressured interval is excluded — starvation not read as silence.",
@@ -165,6 +172,10 @@ type BoardPressure struct {
 	// Recovering is the memory guard's hysteresis band: available is
 	// back above the floor but below the release mark.
 	Recovering bool `json:"recovering,omitempty"`
+	// MemorySourceUnavailable is the reporter's fail-loud state: agentd
+	// cannot read the workspace's memory, so admission defers
+	// conservatively (2026-12-28 sidecar cgroup fix).
+	MemorySourceUnavailable bool `json:"memory_source_unavailable,omitempty"`
 	// CPU / Memory / Disk are the pod's utilization fractions (0..1)
 	// from the latest sample (nil when no fresh sample).
 	CPU    *float64 `json:"cpu,omitempty"`
@@ -213,13 +224,15 @@ func sampleAdmissionVerdict(sample *PressureSample) (deferred bool, reason strin
 	if sample.Pressured() {
 		reasons = append(reasons, sample.Summary())
 	}
-	if sample.SpawnDefer {
+	if sample.MemoryDeferred() {
 		reasons = append(reasons, sample.SpawnAdmissionReason())
 	}
 	switch {
 	case sample.Pressured():
 		return true, "pod under resource pressure (" + sample.Summary() + ")", reasons
-	case sample.SpawnDefer:
+	case sample.MemoryDeferred():
+		// SpawnDefer (below the floor) OR the blind source (2026-12-28:
+		// mem_source_unavailable defers — never read as open).
 		return true, sample.SpawnAdmissionReason(), reasons
 	}
 	return false, "", nil
@@ -548,6 +561,7 @@ func (s *Service) BoardPressureFor(workspaceID string) *BoardPressure {
 			out.Reasons = reasons
 		}
 		out.Recovering = sample.SpawnRecovering()
+		out.MemorySourceUnavailable = sample.MemoryBlind()
 		cpu, mem, disk := sample.CPURate, sample.MemRate, sample.DiskRate
 		out.CPU, out.Memory, out.Disk = &cpu, &mem, &disk
 		if sample.MemLimitBytes > 0 {

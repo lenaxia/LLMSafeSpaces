@@ -33,6 +33,21 @@ describe("QueueSection", () => {
     expect(screen.getByText("add tests")).toBeInTheDocument();
   });
 
+  // tsk-spatial-coach-picnics: a message queued behind a running turn
+  // says so (the owner's sends waited 2 h 45 min with no indication).
+  it("says a pending message is waiting behind the running turn", () => {
+    render(
+      <QueueSection
+        messages={[makeMsg({ text: "behind", waitingBehindTurn: true }), makeMsg({ id: "msg_2", text: "plain" })]}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+        isMobile={false}
+      />,
+    );
+    expect(screen.getAllByTestId("queue-waiting-behind-turn")).toHaveLength(1);
+    expect(screen.getByText(/Waiting for the running turn/)).toBeInTheDocument();
+  });
+
   it("renders error messages with line-through text", () => {
     render(
       <QueueSection
@@ -180,5 +195,20 @@ describe("QueueSection display contract (TUI parity)", () => {
     expect(screen.getByText("agent unreachable")).toBeInTheDocument();
     expect(screen.getByLabelText("Retry")).toBeInTheDocument();
     expect(screen.getByLabelText("Dismiss")).toBeInTheDocument();
+  });
+
+  // tsk-basic-abbey-rambles: Stop keeps the queue; discarding it is an
+  // explicit, separate choice shown while a turn runs.
+  it("offers 'Stop and discard queued messages' only while a turn runs with a queue", async () => {
+    const onStopAndDiscard = vi.fn();
+    const { rerender } = render(
+      <QueueSection messages={[makeMsg()]} onRetry={vi.fn()} onDismiss={vi.fn()} isMobile={false} streaming onStopAndDiscard={onStopAndDiscard} />,
+    );
+    expect(screen.getByText(/Stop keeps queued messages/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop and discard queued messages" }));
+    expect(onStopAndDiscard).toHaveBeenCalledTimes(1);
+
+    rerender(<QueueSection messages={[makeMsg()]} onRetry={vi.fn()} onDismiss={vi.fn()} isMobile={false} streaming={false} onStopAndDiscard={onStopAndDiscard} />);
+    expect(screen.queryByTestId("queue-stop-choice")).not.toBeInTheDocument();
   });
 });

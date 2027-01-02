@@ -25,6 +25,9 @@
 #      DIRECTLY — the baked entrypoint is bypassed, and the relocated
 #      env (OPENCODE_CONFIG on the agentd-config mount, XDG_DATA_HOME,
 #      event system, server password) is present
+#   K16 the 2026-12-28 canary: the sidecar's board resource-pressure
+#      reporter reads the WORKSPACE container's memory via the control
+#      socket (never its own cgroup / node meminfo)
 #   K15 the 2026-12-27 canary: a PVC created in SINGLE-CONTAINER mode
 #      (uid-1000 agentd state) flipped to sidecar mode boots with the
 #      session authority routed and no EACCES; flipping back (D6.1) leaves
@@ -162,7 +165,11 @@ docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int
   -f cmd/workspace-agentd/Dockerfile -t "$REG/llmsafespaces/agentd:ci" .
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
-docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
+# github_token secret: authenticates mise's GitHub API calls (shared CI
+# NAT egress exhausts the unauthenticated quota); empty/unset GITHUB_TOKEN
+# builds unauthenticated, as before. Never an ARG/ENV — secret mount only.
+docker build --network host --secret id=github_token,env=GITHUB_TOKEN \
+  --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
   -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
 docker push "$REG/llmsafespaces/agentd:ci" >/dev/null
 docker push "$REG/llmsafespaces/controller:ci" >/dev/null
@@ -486,6 +493,47 @@ if printf '%s' "$HELLO" | grep -q '"supervisor":"supervise-opencode"'; then
   pass K4 "hello over 127.0.0.1:4099 answered: $(printf '%s' "$HELLO" | head -c 80)"
 else
   fail K4 "socket hello got: $HELLO"
+fi
+
+# --- K16: sidecar resource-pressure reads the WORKSPACE's memory -----------
+# The 2026-12-28 canary (0.44.80 sidecar re-flip): the sidecar's board
+# pressure reporter was never started, and its local memory seams read
+# the SIDECAR's own cgroup (no limit → node meminfo). Proof on a real
+# kubelet: the reporter's first-sample log line (memory_source.go /
+# board_pressure.go logBoardPressureSourceTransition) names
+# source=control_socket and carries the WORKSPACE container's memory.max
+# as mem_limit_bytes with a non-zero mem_avail_bytes (a boot-window
+# blind line — the supervisor not yet listening — may precede it and is
+# skipped; the recovery line carries the numbers); the socket's metrics carry the reclaim credit field; and the misleading
+# "memory.current unreadable" boot warning is gone. The reporter samples
+# every 30s (first tick at +30s) — bounded wait 120s.
+WS_MAX=$(kubectl -n "$NS" exec "$POD" -c workspace -- cat /sys/fs/cgroup/memory.max 2>/dev/null | tr -d '[:space:]' || echo "?")
+K16_LINE=""
+for i in $(seq 1 24); do
+  K16_LINE=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null \
+    | grep '"msg":"board: resource-pressure memory source' | grep '"source":"control_socket"' \
+    | grep -v '"mem_source_unavailable":true' | tail -1 || true)
+  [ -n "$K16_LINE" ] && break
+  sleep 5
+done
+K16_LIMIT=$(printf '%s' "$K16_LINE" | jq -r '.mem_limit_bytes // 0' 2>/dev/null || echo 0)
+K16_AVAIL=$(printf '%s' "$K16_LINE" | jq -r '.mem_avail_bytes // 0' 2>/dev/null || echo 0)
+K16_BLIND=$(printf '%s' "$K16_LINE" | jq -r '.mem_source_unavailable // false' 2>/dev/null || echo "?")
+K16_METRICS=$(socket_json 16 metrics)
+K16_HAS_RECL=$(printf '%s' "$K16_METRICS" | jq -r '.result.cgroup | has("memory_reclaimable_file_bytes")' 2>/dev/null || echo false)
+K16_UNREADABLE=$(kubectl -n "$NS" logs "$POD" -c agentd 2>/dev/null | grep -c 'memory.current unreadable' || true)
+if [ "$WS_MAX" = "max" ]; then
+  # An unlimited workspace container: the single-container fallback
+  # (node meminfo) is the documented semantics — real, non-zero memory.
+  WS_MAX_OK=$([ "${K16_LIMIT:-0}" -gt 0 ] 2>/dev/null && echo yes || echo no)
+else
+  WS_MAX_OK=$([ "$K16_LIMIT" = "$WS_MAX" ] && echo yes || echo no)
+fi
+if [ -n "$K16_LINE" ] && [ "$WS_MAX_OK" = "yes" ] && [ "${K16_AVAIL:-0}" -gt 0 ] 2>/dev/null \
+   && [ "$K16_BLIND" = "false" ] && [ "$K16_HAS_RECL" = "true" ] && [ "${K16_UNREADABLE:-0}" -eq 0 ]; then
+  pass K16 "sidecar resource-pressure reads the workspace cgroup via the control socket: limit=$K16_LIMIT (workspace memory.max=$WS_MAX) avail=$K16_AVAIL, reclaim field present, no 'memory.current unreadable'"
+else
+  fail K16 "line=[$(printf '%s' "$K16_LINE" | head -c 300)] limit=$K16_LIMIT ws_max=$WS_MAX avail=$K16_AVAIL blind=$K16_BLIND reclaim_field=$K16_HAS_RECL unreadable_lines=$K16_UNREADABLE"
 fi
 
 # --- K5: child crash → respawn + marker --------------------------------------
@@ -909,6 +957,25 @@ statusz_authority_routed() {  # $1 = pod, $2 = workspace → true|false|unknown
   wait "$pf" 2>/dev/null || true
   echo "${out:-unknown}"
 }
+# tsk-savvy-javelin-recants: the sidecar's relay liveness slice. This
+# install pins relayOnlyKeyDelivery off, so the relay is intentionally
+# absent: healthz (the surface the controller mirrors) must carry the
+# slice (the sidecar now runs the monitor) with present=false and no
+# degrade, and stay healthy.
+healthz_relay_slice() {  # $1 = pod, $2 = workspace → "healthy=<b> present=<b> degraded=<code>" | missing
+  local tok pf out
+  local -a hdr=()
+  tok=$(kubectl -n "$NS" get secret "workspace-pw-$2" -o jsonpath='{.data.admin-token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  [ -n "$tok" ] && hdr=(-H "Authorization: Bearer $tok")
+  kubectl -n "$NS" port-forward "pod/$1" 14099:4098 >/dev/null 2>&1 &
+  pf=$!
+  sleep 3
+  out=$(curl -fs "${hdr[@]}" http://127.0.0.1:14099/v1/healthz 2>/dev/null \
+    | jq -r 'if .relay == null then "missing" else "healthy=\(.healthy) present=\(.relay.present) degraded=\(.relay.degradedReason // "")" end' 2>/dev/null || echo missing)
+  kill "$pf" >/dev/null 2>&1 || true
+  wait "$pf" 2>/dev/null || true
+  echo "${out:-missing}"
+}
 WS5_NAME="$WORKSPACE_NAME-legacyflip"
 flip_sidecar false
 kubectl -n "$NS" apply -f - <<EOF
@@ -961,6 +1028,13 @@ else
       pass K15 "legacy single-container PVC flipped to sidecar: authority.routed=true, BootReady=True, no EACCES ($MIGRATE_LOG)"
     else
       fail K15 "sidecar=$IS_SIDECAR routed=$ROUTED BootReady=${BOOT:-unset} eacces=[${EACCES}] migrate=[$MIGRATE_LOG]"
+    fi
+
+    RELAY=$(healthz_relay_slice "$POD5" "$WS5_NAME")
+    if [ "$IS_SIDECAR" = "1" ] && [ "$RELAY" = "healthy=true present=false degraded=" ]; then
+      pass K15-relay "sidecar relay liveness runs; relay-only off reads as intentionally absent on healthz ($RELAY)"
+    else
+      fail K15-relay "sidecar=$IS_SIDECAR healthz=[$RELAY]"
     fi
 
     # D6.1 rollback: the sidecar wrote this PVC; the uid-1000 agentd must

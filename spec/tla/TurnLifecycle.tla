@@ -63,6 +63,13 @@
  * conditioned on the revision) and W2 (a per-turn identity: the message id)
  * pass in the lane (MC_TurnLifecycle.cfg).
  *
+ * OUT OF SCOPE (tsk-spatial-coach-picnics; README "Outside the model"): the
+ * production admission-lock wait is bounded (InterruptLockWait). A USER stop
+ * that times out is latched, and the next turn to go busy is aborted once.
+ * That is an owner-directed exception to NoStaleUserAbort, limited to a turn
+ * started by input sent before the stop. Every USER stop also
+ * holds InfraResume off for 10 minutes. Neither behaviour is modeled here.
+ *
  * MODELING CHOICES:
  *   - One session, one client. The stale-view hazards that remain once
  *     clients cannot auto-abort are the delayed Stop (a request in flight

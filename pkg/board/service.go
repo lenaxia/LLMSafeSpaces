@@ -136,15 +136,16 @@ func WithPendingInputSource(src PendingInputSource) Option {
 }
 
 // SessionIndexRegistrar is the #2470 repair seam the reconciler's
-// session-index sweep registers board-claimed sessions through — the
-// design-0066 §4.2 registration seam's best-effort wrapper (satisfied
-// structurally by the api's *sessionindex.Service: Register wraps
-// EnsureSessionRegistered behind the known-registered LRU and never
-// fails the caller's write; the sweep degrades to "" on a failed mint
-// and the next sweep re-scans). The board layer never mints its own
-// session_index row: ONE DB write path can create a short id.
+// session-index sweep resolves board-claimed sessions through — the
+// session registry's synchronous adopter (session anti-entropy ID1;
+// satisfied structurally by the api's *sessionindex.Service). Adopt
+// never mints blindly: it probes the harness by id and Creates the row
+// only for a live session, with the harness's parent; a claim on a
+// deleted or never-existing session gets no row (that is runtime-plane
+// drift, the phantom reap's verdict, not an identity create). "" = no
+// row. The board layer never writes a session_index row.
 type SessionIndexRegistrar interface {
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+	Adopt(ctx context.Context, workspaceID, sessionID string) string
 }
 
 // WithSessionIndexRegistrar installs the #2470 index-gap repair seam
@@ -1934,8 +1935,16 @@ func (s *Service) GetTaskInWorkspace(ctx context.Context, workspaceID, taskID, s
 // that was already admitted, and refusing it would strand a reviewed
 // story with its implementer idle. Those re-claims are counted here
 // once minted, so the drive admits nothing new until the census drops
-// back below the cap; the census can briefly exceed the cap, never
-// grow past it through admission.
+// back below the cap.
+//
+// The cap is consult-then-mint and is NOT serialized per owner: the
+// drive's fleet lock is per WORKSPACE (claimOnce, engine.go), and
+// task_start consults the census before taking that lock. Two
+// admissions for one owner in different workspaces, or task_start
+// racing the drive, can both read the census below the cap and both
+// mint: a bounded transient overshoot (at most one per concurrent
+// admitter), the same window shape the fleet cap's note in engine.go
+// describes. The cap is a backpressure bound, never an exact ceiling.
 const claimCapCensusSQL = `
 	SELECT
 	  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id

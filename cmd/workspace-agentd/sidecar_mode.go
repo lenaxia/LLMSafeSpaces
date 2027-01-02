@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -187,7 +188,7 @@ func runSidecarCommand(_ []string) int {
 	// the bounded /api/info body-read once the supervisor's child
 	// answers; the latch feeds this client and every later seam
 	// construction). See server_generation.go.
-	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
 
 	// #2534 follow-up: the sidecar twin of main.go's boot credential
 	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a
@@ -274,8 +275,13 @@ func runSidecarCommand(_ []string) int {
 		// supervisor detects the interrupted turn from the durable
 		// session tail and fires the same bounded re-prompt. Same
 		// kill-switch, same bounds (turn_resume_pi.go).
+		// tsk-spatial-coach-picnics: a user Stop holds the resume off.
+		var stopHold func(string) bool
+		if sidecarAuthority != nil {
+			stopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "pi") }
+		}
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
+			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)
 		}
 		// The release-on-archive wiring (pi_fleet_release.go — the
 		// idle-child attach leak fix): the archived set's arrival at
@@ -305,6 +311,7 @@ func runSidecarCommand(_ []string) int {
 			sup := newTurnResumeSupervisor(client)
 			if sidecarAuthority != nil {
 				sup.awaitingInput = sidecarAuthority.HasDurableAsk // TurnLifecycle.tla A1
+				sup.userStopHold = func(sid string) bool { return sidecarAuthority.UserStopHold(sid, "opencode") }
 			}
 			deps.sseTracker.onTurnEvent = sup.Observe
 		}
@@ -330,21 +337,18 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
-	armSidecarAuthorityLoops(bgCtx, sidecarAuthority, piWorkspace, sidecarAuthorityLoopStarters)
+	// US-72.4 relay liveness, sidecar edition: same batch coordinate the
+	// boot phase above wrote (and the resync endpoint rewrites). No
+	// first-Present scrub hook: the US-72.6 scrub runs in the uid-1000
+	// supervisor (this process's /workspace is read-only) and reaches
+	// healthz through applySidecarStatusMirrors.
+	deps.relayLiveness = newRelayLivenessMonitor(bootstrapSecretsOutFromEnv(), nil)
 
-	// #2151 lane 7: the harness-store zombie repair — the sidecar's
-	// opencode leg (the sweep talks to the harness through the agent-
-	// addr seam): boot pass, generation boundaries, interval wake.
-	// Harness-gated (review r3, the pi topology gap): a pi pod's agent
-	// addr is the supervise-pi bridge (/v1/pi/* only) — /session/status
-	// 404s deterministically and the pi store has no opencode part
-	// rows: never work, only a permanent false "sweep failing" signal.
-	// Order note: after the authority arms (the single-container
-	// twin's pinned order — publisher → watchdog → sweep; async
-	// starts, semantically inert, kept for the wiring convention).
-	if !piWorkspace {
-		startHarnessZombieSweeper(bgCtx, client)
-	}
+	// The authority loops (reseed → watchdog → presence publisher →
+	// zombie sweep → relay liveness) — the ONE table both topologies arm
+	// (authority_loops.go; per-topology exceptions are on the rows).
+	startAuthorityLoops(bgCtx, authorityLoopInputs{authority: sidecarAuthority, client: client, relayLiveness: deps.relayLiveness, wg: &bgWg}, sidecarTopology(piWorkspace), productionAuthorityLoopStarters)
+
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription
 	// surface, so THIS process runs the notifier's delivery engine and
@@ -353,6 +357,11 @@ func runSidecarCommand(_ []string) int {
 	// nil bus → the v1 point-to-point leg, same as single-container
 	// mode. runShutdown's bgCancel joins the consumers + loops.
 	wireSidecarNotifierBus(bgCtx, &bgWg, sidecarAuthority, os.Getenv, password, log)
+	// Tool-call network audit (tsk-leisure-cyclone-sings): one stdout
+	// line per network-capable tool call → Vector → Loki
+	// {app="agentd", stream="tool-net"}; off the tool-call path
+	// (tool_net_audit.go).
+	startToolNetAudit(bgCtx, &bgWg, sidecarAuthority, os.Getenv)
 	startBackgroundLoops(bgCtx, &bgWg, deps)
 	// #1576 layer 1's signal: the sidecar learns generation boundaries
 	// from the supervisor's ChildPID (boot observation + every respawn)
@@ -390,6 +399,7 @@ func runSidecarCommand(_ []string) int {
 				deps.healthCache.noteAgentGeneration()
 			}
 		}, deps.restartLog, supervisorStatusPollInterval)
+	startSidecarBoardPressureReporter(bgCtx, &bgWg, newControlClient(ControlSocketAddr()))
 	maybeStartRelayInjector(rootCtx, bgCtx, &bgWg, deps)
 
 	adminSrv, userSrv, srvErr := wireHTTPServers(bgCtx, &bgWg, deps)
@@ -404,6 +414,22 @@ func runSidecarCommand(_ []string) int {
 	runShutdown(adminSrv, userSrv, bgCancel, &bgWg, nil)
 	log.Info("sidecar agentd shutdown complete")
 	return 0
+}
+
+// startSidecarBoardPressureReporter is the sidecar twin of main.go's
+// #1747 resource-pressure reporter (2026-12-28 sidecar cgroup fix:
+// pre-fix the sidecar started none — runSidecarCommand returns before
+// main.go's goroutine — so the board received no samples and read the
+// workspace as unpressured). Its memory source is the WORKSPACE
+// container's cgroup via the control socket (memory_source.go); the
+// sidecar's own cgroup is the wrong container.
+func startSidecarBoardPressureReporter(ctx context.Context, wg *sync.WaitGroup, cc *controlClient) {
+	src := controlSocketMemoryReading(ctx, cc.Metrics, meminfoUsage)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		boardPressureLoopFrom(ctx, slog.New(slog.NewJSONHandler(os.Stderr, nil)), 30*time.Second, src)
+	}()
 }
 
 // buildSidecarDeps assembles the sidecar's serverDeps. The control
@@ -547,6 +573,7 @@ func (o *socketOps) vitals(agentAddr string) *socketVitalsGatherer {
 // sidecar's own cgroup is the wrong container (0050 finding).
 func (o *socketOps) pressureMonitor() *memoryPressureMonitor {
 	m := newMemoryPressureMonitor()
+	m.sourceLabel = memorySourceControlSocket
 	m.readCurrent = o.memCurrent
 	m.readMax = o.memMax
 	return m
@@ -642,43 +669,4 @@ func applySidecarStatusMirrors(deps *serverDeps, store *supervisorStatusStore) {
 	deps.spawnEnvSnapshot = store.spawnEnvHealth
 	deps.legacyScrubSnapshot = store.legacyScrubHealth
 	deps.supervisorLinkConflicts = store.linkConflicts
-}
-
-// sidecarAuthorityLoops are the authority-side loop starters the sidecar
-// arms after the authority is constructed (a seam so the wiring is
-// unit-testable; production uses sidecarAuthorityLoopStarters).
-type sidecarAuthorityLoops struct {
-	reseed    func(context.Context, *sessionstate.Authority, sessionstate.ReseedReason)
-	watchdog  func(context.Context, string, *sessionstate.Authority, time.Duration)
-	publisher func(context.Context, *sessionstate.Authority)
-}
-
-var sidecarAuthorityLoopStarters = sidecarAuthorityLoops{
-	reseed: startStateAuthorityReseed,
-	watchdog: func(ctx context.Context, ws string, a *sessionstate.Authority, d time.Duration) {
-		go runSessionStateWatchdog(ctx, ws, a, d)
-	},
-	publisher: startBoardPresencePublisher,
-}
-
-// armSidecarAuthorityLoops mirrors single-container mode's pinned order
-// (main.go: reseed → watchdog → presence publisher). 2026-12-28 P0: the
-// opencode sidecar never started the board presence publisher, so after
-// the 0.44.80 sidecar re-flip no opencode workspace published presence
-// and the API watchdog froze every claim (channel down → stale_presence
-// at +2h). The pi leg already starts its publisher inside
-// wirePiSidecarAuthority (piPresencePublisherStart), so it is skipped
-// here to avoid a second loop.
-func armSidecarAuthorityLoops(ctx context.Context, a *sessionstate.Authority, piWorkspace bool, l sidecarAuthorityLoops) {
-	if a == nil {
-		return
-	}
-	l.reseed(ctx, a, sessionstate.ReseedReasonBoot)
-	// #1311: sidecar mode previously ran NO watchdog — no stall
-	// detection, no metric refresh, and (with the convergence pass)
-	// no L4/L5 cadence. Same loop, same cadence as single-container.
-	l.watchdog(ctx, os.Getenv("WORKSPACE_ID"), a, sessionstate.ReconcileCadence)
-	if !piWorkspace {
-		l.publisher(ctx, a)
-	}
 }

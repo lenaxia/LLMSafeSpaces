@@ -74,6 +74,7 @@ create, claim, stage moves, verdict.
 - **A 409 `claim_token` on any write** means the claim is no longer yours —
   STOP, re-read the story with `board_read`, and do not retry the write.
 - **A nudge** is not a scolding — heartbeat once and continue (see step 3).
-- **`in_review → in_progress` without findings you can see** means a bounce
-  happened; read the story — the findings ride the new charter
+- **`in_review → backlog` after your hand-off** means a reviewer failed the
+  story; it is re-queued ahead of new work and comes back to you (or a
+  fresh worker) with the findings leading the turn
   (`lifecycle-fail-bounce.md`).

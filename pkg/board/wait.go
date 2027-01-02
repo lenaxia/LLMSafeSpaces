@@ -16,7 +16,8 @@ package board
 // working as the alias (implicit wait_on='user').
 //
 // waitOn='event' is the NEW state: pending_input stays FALSE, the row
-// stays in_progress with its claim, wait_on='event' + wait_reason go
+// stays in its stage with its claim (in_progress, or — tsk-tonal-sitar-
+// generates — a reviewer's in_review claim), wait_on='event' + wait_reason go
 // on the row, and the declarative condition is validated HERE (the
 // closed grammar below) and recorded ONLY in the wait_declared event
 // payload — the row stores the human prose; nothing executable ever
@@ -305,13 +306,22 @@ func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, tas
 	if err != nil {
 		return nil, err
 	}
-	// Stage guard: the verb enters a wait from LIVE WORK only (the
-	// flag-op's own stage discipline — in_progress; a reviewer's
-	// in_review claim is not a waiting worker, and a parked row is
-	// already waiting). Pause does NOT gate entry (the flag-op's own
-	// rule: the question path stays open on a paused row).
-	if cur.Stage != StageInProgress {
-		return nil, &GuardError{Code: GuardStage, Detail: "board_wait enters a wait from in_progress only — the row is " + cur.Stage + " (the flag-op alias move_stage(toStage=pending_input) keeps its own stage set)"}
+	// Stage guard: the verb enters a wait from LIVE WORK only — an
+	// in_progress claim, or (event-waits only, tsk-tonal-sitar-generates)
+	// the REVIEWER's in_review claim: a reviewer waiting on CI is the
+	// designed event-wait case, and without the declaration the idle
+	// reviewer was reaped as a stale lease every 5 minutes, striking the
+	// story up to the attempts cap. A user-wait stays in_progress-only:
+	// a reviewer's question already has its alias (move_stage
+	// toStage=pending_input from in_review), and the flag's exits land
+	// in_progress/backlog — never a verdict. Pause does NOT gate entry
+	// (the flag-op's own rule: the question path stays open on a paused
+	// row).
+	if cur.Stage != StageInProgress && (waitOn != WaitOnEvent || cur.Stage != StageInReview) {
+		if cur.Stage == StageInReview {
+			return nil, &GuardError{Code: GuardStage, Detail: "board_wait waitOn='user' enters from in_progress only — a reviewer on an in_review claim may declare waitOn='event' (e.g. ci_green(<pr>)); a reviewer's question rides move_stage(toStage=pending_input)"}
+		}
+		return nil, &GuardError{Code: GuardStage, Detail: "board_wait enters a wait from in_progress (or, for event-waits, the reviewer's in_review claim) only — the row is " + cur.Stage + " (the flag-op alias move_stage(toStage=pending_input) keeps its own stage set)"}
 	}
 	// The in-flight guard, every arm: a wait is a claim-holder's
 	// declaration (empty or stale tokens never match).
@@ -389,9 +399,11 @@ func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, tas
 		// reason replaces the user-wait's (pendingCoupling's auto-stage
 		// machinery keys on the flag — it must not re-stage the row out
 		// from under the event-wait).
+		// The stage predicate is the row's LOCKED stage (in_progress, or
+		// the reviewer's in_review) — the server-arbitration belt.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET wait_on='event', wait_reason=$2, pending_input=false, pending_origin=NULL, updated_at=now()
-			WHERE id=$1 AND stage='in_progress'`, taskID, waitReason)
+			WHERE id=$1 AND stage=$3 AND claim_token=$4`, taskID, waitReason, cur.Stage, cur.ClaimToken)
 		if err != nil {
 			return nil, err
 		}

@@ -195,7 +195,9 @@ func gateStepByPrefix(t *testing.T, steps []gateStep, prefix string) gateStep {
 // Pin (a): the trigger surface — workflow_dispatch plus the §11
 // ruling-3 breadth: pull_request paths EXACTLY helm/**, controller/**,
 // api/**. A dropped path silently stops gating that surface; an added
-// path gates surface the owner did not confirm.
+// path gates surface the owner did not confirm. The only exclusions are
+// the tests-only fast lane's (Go tests, testdata, prose: none of them
+// reach the images or the chart the gate installs).
 func TestPostureGate_Triggers(t *testing.T) {
 	raw := []byte(mustRead(t, postureGateWorkflow))
 	var top map[string]json.RawMessage
@@ -242,8 +244,17 @@ func TestPostureGate_Triggers(t *testing.T) {
 		Paths []string `json:"paths"`
 	}
 	require.NoError(t, json.Unmarshal(onMap["pull_request"], &prPaths))
-	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**", ".github/workflows/posture-gate.yml"}, prPaths.Paths,
-		"pull_request paths must be exactly the ruling-3 breadth + the gate's own self-test (a gate change must run the gate — the #2348 Assert 6 discipline)")
+	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**", ".github/workflows/posture-gate.yml", "!**/*_test.go", "!**/testdata/**", "!**/*.md"}, prPaths.Paths,
+		"pull_request paths must be exactly the ruling-3 breadth + the gate's own self-test (a gate change must run the gate — the #2348 Assert 6 discipline) + the tests-only exclusions (docs/ci/workflow-costs.md)")
+	// GitHub applies paths in order and the last match wins: an exclusion
+	// listed before an include would be overridden by it.
+	for i, p := range prPaths.Paths {
+		if !strings.HasPrefix(p, "!") {
+			for _, q := range prPaths.Paths[:i] {
+				require.False(t, strings.HasPrefix(q, "!"), "the ! exclusions must come after every include (%q follows %q)", p, q)
+			}
+		}
+	}
 }
 
 // assertionSpec is one of the four §5 assertions: the parsed-name
@@ -1211,6 +1222,9 @@ func TestPostureGate_FailureSemantics(t *testing.T) {
 	raw := []byte(mustRead(t, postureGateWorkflow))
 	var wf gateWorkflow
 	require.NoError(t, yaml.Unmarshal(raw, &wf))
+	// runs-on is the shared trusted-runner expression
+	// (docs/ci/self-hosted-runners.md) — no selector job;
+	// tests/ghaworkflows pins it.
 	require.Len(t, wf.Jobs, 1, "the gate is ONE job (0061 §5)")
 	for jobName, j := range wf.Jobs {
 		require.Empty(t, strings.TrimSpace(j.If),
@@ -1300,6 +1314,17 @@ func TestPostureGate_FailureSemantics(t *testing.T) {
 		// install-step levels was open on every OTHER step — an env
 		// block on an assertion step can re-scope its $NS-consuming
 		// checks.
+		//
+		// One exact exception: the image-build step maps the workflow's
+		// read-only GITHUB_TOKEN so runtimes/base's mise step can take it
+		// as the BuildKit secret github_token (shared-NAT egress exhausts
+		// the unauthenticated GitHub API quota). Exact map, exact step:
+		// a secret expression, never a posture lever.
+		if s.Name == "Build and load images" {
+			require.Equal(t, map[string]string{"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}, s.Env,
+				"the image-build step's env must be exactly the GITHUB_TOKEN build-secret source")
+			continue
+		}
 		require.Empty(t, s.Env,
 			"no step may carry an env block (found on %q) — step env is a value-carrier channel", s.Name)
 	}

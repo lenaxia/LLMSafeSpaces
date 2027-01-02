@@ -41,6 +41,9 @@ on:
         default: "40"
         type: string
 
+permissions:
+  contents: read
+
 env:
   CLUSTER_NAME: llmsafespaces-ci
   IMAGE_TAG: ci
@@ -63,6 +66,7 @@ jobs:
     # this workflow's only trigger set. The 2-core GitHub-hosted runner
     # could not absorb the RESUME_SCALE=100 batch (pool runs 10-16: API
     # crash-loops, provisioner starvation — see the run-10 comment below).
+    if: ${{ github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login)) }}
     runs-on: lenaxia-dind-runner
     # 300m: the pool runs TWO ~1h dwells (the #1087 gate in the delivery
     # suite's AC-2 and the faults suite's F4b JWT-exp sleep) — hard dwells
@@ -71,9 +75,9 @@ jobs:
     # limit; on the self-hosted dind set 300m remains a sane bound.
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -145,6 +149,10 @@ jobs:
         # takes this path (input defaults false there).
         if: ${{ inputs.use_prebuilt_images == true }}
         env:
+          # Authenticates mise's GitHub API calls in runtimes/base (shared
+          # NAT egress exhausts the unauthenticated 60/h quota); consumed
+          # only as the BuildKit secret github_token, never a layer.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENTD_DEV_IMAGE: ${{ inputs.agentd_dev_image }}
         run: |
           set -e
@@ -204,12 +212,17 @@ jobs:
           echo "OPENCODE_REF=$OPENCODE_REF" >> "$GITHUB_ENV"
           echo "OPENCODE_BINARY_SHA=$(sha256sum /tmp/opencode-bin | cut -d' ' -f1)" >> "$GITHUB_ENV"
           E2E_VERSION="${{ env.IMAGE_TAG }}"
-          docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t "llmsafespaces/runtime-base:$IMAGE_TAG" .
+          docker build --network host --secret id=github_token,env=GITHUB_TOKEN --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t "llmsafespaces/runtime-base:$IMAGE_TAG" .
           docker tag "llmsafespaces/runtime-base:$IMAGE_TAG" "ghcr.io/lenaxia/llmsafespaces/runtime-base:$IMAGE_TAG"
           kind load docker-image "ghcr.io/lenaxia/llmsafespaces/runtime-base:$IMAGE_TAG" --name $CLUSTER_NAME
 
       - name: Build and load images
         if: ${{ inputs.use_prebuilt_images != true }}
+        env:
+          # Authenticates mise's GitHub API calls in runtimes/base (shared
+          # NAT egress exhausts the unauthenticated 60/h quota); consumed
+          # only as the BuildKit secret github_token, never a layer.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Stamp build versions so the e2e cluster's healthz/platform-info
           # surfaces report the e2e build identity (semver-style tag name
@@ -217,7 +230,7 @@ jobs:
           E2E_VERSION="${{ env.IMAGE_TAG }}"
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f api/Dockerfile -t llmsafespaces/api:$IMAGE_TAG .
           docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f controller/Dockerfile -t llmsafespaces/controller:$IMAGE_TAG .
-          docker build --network host --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
+          docker build --network host --secret id=github_token,env=GITHUB_TOKEN --build-arg VERSION="$E2E_VERSION" --build-arg COMMIT_SHA="${{ github.sha }}" -f runtimes/base/Dockerfile -t llmsafespaces/runtime-base:$IMAGE_TAG .
 
           # agentd delivery artifact → local registry (digest-pinned ref +
           # binary sha for the entrypoint/supervisor verify pins).
@@ -581,7 +594,7 @@ jobs:
 
       - name: Upload pool artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: us70-pool-results-${{ github.run_id }}
           path: |

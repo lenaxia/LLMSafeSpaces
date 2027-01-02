@@ -18,6 +18,10 @@ type User struct {
 	Role          string     `json:"role" db:"role"`
 	Status        UserStatus `json:"status" db:"status"`
 	EmailVerified bool       `json:"emailVerified" db:"email_verified"`
+	// SessionsRevokedAt is the durable session-revocation epoch: every JWT
+	// issued at or before it is rejected by the auth middleware. Set by
+	// RevokeAllUserSessions (password reset). Nil = never revoked.
+	SessionsRevokedAt *time.Time `json:"-" db:"sessions_revoked_at"`
 }
 
 // RegisterRequest is the request body for user registration.
@@ -91,6 +95,8 @@ type UserUpdates struct {
 	PasswordHash  *string     `json:"-"`
 	EmailVerified *bool       `json:"-"`
 	DEKSource     *DEKSource  `json:"-"`
+	// SessionsRevokedAt sets the durable session-revocation epoch.
+	SessionsRevokedAt *time.Time `json:"-"`
 }
 
 // CachedSession is the typed representation of a WebSocket session stored in

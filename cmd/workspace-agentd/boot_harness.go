@@ -653,7 +653,9 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 	if t == agent.AgentTypePi {
 		return func(context.Context, []sec.LLMProviderData) error { return nil }
 	}
-	oc := opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), password, lg,
+	// getAgentAddr: localhost:AgentPort in production (set once at
+	// boot); the seam tests point it at a real binary.
+	oc := opencode.NewClient(getAgentAddr(), password, lg,
 		// #2238 production wiring: the generation pin from the process
 		// latch (resolved once at boot — server_generation.go): a
 		// memory read at construction, never a wire probe. The stager is

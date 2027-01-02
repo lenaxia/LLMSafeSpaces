@@ -99,13 +99,14 @@ import (
 //     reviewer's own heartbeats renew it, and the persona lapse pass
 //     converges a dead reviewer with #1813 accounting + the re-arm
 //     mint (which re-arms the lease again). The one timer-feeder left
-//     in the lane was the BOUNCE re-claim minted for a PROVABLY dead
-//     implementer (a fail verdict bouncing to a session the restart
-//     killed): a workerless claim nobody can serve, wedging on the
-//     timer. The bounce now consults the platform's death evidence
-//     (the session_index death mark, the #2124 record seam) and falls
-//     back to the fresh-implementer spawn — a born-alive worker serves
-//     the re-claim; the row never wedge-terminalizes on a timer. A
+//     in the lane was a re-claim minted for a PROVABLY dead implementer
+//     (a workerless claim nobody can serve, wedging on the timer). Every
+//     implementer-affinity claim (the manager bounce; a re-queued
+//     story's next claim, requeue.go) consults the platform's death
+//     evidence (implementerGone: the session_index death/archive marks,
+//     the 000073 tombstone, the #2124 record seam) and otherwise spawns
+//     fresh — the normal path; the row never wedge-terminalizes on a
+//     timer. A
 //     story that reached in_review with its deliverable merged has no
 //     path to a timer terminal: it is unclaimed in_review (nothing to
 //     wedge) until its reviewer claims it (lease held per above).
@@ -113,8 +114,10 @@ import (
 // ENFORCEMENT — every story-claim mint site passes the gate before the
 // mint; a blocked mint is quiet-deferred (the #1747 quiet-gate class:
 // the row stays ready, the drive re-drives) or loudly refused where the
-// caller is a live human decision (the manager bounce; the fail-verdict
-// bounce is exempt — item 4):
+// caller is a live human decision (the manager bounce). There is NO
+// exempt mint (owner decision 2026-12-30, tsk-torrid-pulley-types: the
+// #2720 fail-verdict bounce exemption is gone — a fail verdict re-queues
+// the story to backlog, requeue.go, and its next claim is site 1 or 2):
 //
 //  1. claimOnce (the drive + every re-arm wave) — the project predicate
 //     inside eligibleProjectsSQL, evaluated under the workspace advisory
@@ -126,20 +129,15 @@ import (
 //     storyClaimGateTx; blocked ⇒ the backlog branch (the flag still
 //     clears, the row parks ready, the drive re-claims when a slot
 //     frees — the admission-deferral's own shape).
-//  4. bounceTx (the review bounce re-claim) — RULING 2026-12-29
-//     (tsk-salted-hurdle-covers): the FAIL-VERDICT bounce (RecordVerdict)
-//     is EXEMPT — it continues an already-admitted story (the reviewer
-//     claim converts into the implementer's; the overshoot is bounded by
-//     the in_review rows, and every gated mint above counts the bounce
-//     claims, so the project drains back under its cap). The manager-
-//     surface bounce (MoveStage in_review→in_progress) keeps the gate
-//     via storyClaimGateTx; blocked ⇒ a loud 409 to the live caller.
-//     The panel's invariant is therefore stated over the GATED claims:
-//     in_use − verdict_bounces <= worker_slots (slotGateCondition).
-//  5. rc2Reentries (the drift re-entry mint, reconciler) — the gate via
-//     storyClaimGateTx; blocked ⇒ the re-entry skips this sweep (the
-//     row stays in_review tokenless; the next sweep converges — the
-//     persona re-arm's own shape).
+//  4. bounceTx (the MANAGER-surface review bounce, MoveStage
+//     in_review→in_progress) — the gate via storyClaimGateTx; blocked ⇒
+//     a loud 409 to the live caller. A fail VERDICT no longer reaches
+//     bounceTx: it re-queues to backlog (requeue.go) and its next claim
+//     passes site 1 or 2 like any backlog story.
+//  5. rc2Drift's closed-unmerged re-entry mints NOTHING since
+//     tsk-torrid-pulley-types: it re-queues the story to backlog the
+//     same way a fail verdict does (requeue.go), and its next claim is
+//     site 1 or 2.
 //
 // REVIEWER MINTS (personaClaimMintTx at review entry and the wrap-up
 // mint, plus the rc1 re-arm pass) mint no story claim — they stay under
@@ -170,21 +168,6 @@ const slotOccupancyWhere = `stage = 'in_progress'
 	  AND claim_token IS NOT NULL
 	  AND lease_expires_at IS NOT NULL AND lease_expires_at >= now()
 	  AND NOT pending_input`
-
-// verdictBounceClaimWhere narrows slotOccupancyWhere to the claims an
-// APPLIED fail-verdict bounce minted — the slot-gate-exempt claims (the
-// 2026-12-29 ruling). The marker is the bounce's own transaction: the
-// review_verdict event (applied, transition in_progress) and bounceTx's
-// stage_entered_at=now() share one transaction clock, and the row's
-// stage_entered_at only moves with the next stage move — so the claim
-// stays marked exactly while it is the bounce's in_progress episode.
-// The caller's tasks alias must be t.
-const verdictBounceClaimWhere = slotOccupancyWhere + `
-	  AND EXISTS (SELECT 1 FROM board_events ve
-	              WHERE ve.project_id = t.project_id AND ve.item_kind = 'task' AND ve.item_id = t.id
-	                AND ve.action = 'review_verdict'
-	                AND (ve.payload->>'applied') = 'true' AND ve.payload->>'transition' = 'in_progress'
-	                AND ve.created_at >= t.stage_entered_at)`
 
 // fleetOccupancyWhere is the WORKSPACE fleet occupancy predicate —
 // stories and reviewers (in_progress ∪ in_review live claims), the
@@ -232,14 +215,13 @@ func (s *Service) storyClaimGateTx(ctx context.Context, tx pgx.Tx, projectID str
 func slotGateCondition(slots []HealthProjectSlots) *HealthSlotGate {
 	g := &HealthSlotGate{OK: true, Violations: []HealthSlotViolation{}}
 	for _, ps := range slots {
-		if ps.InUse-ps.VerdictBounces > ps.WorkerSlots {
+		if ps.InUse > ps.WorkerSlots {
 			g.OK = false
 			g.Violations = append(g.Violations, HealthSlotViolation{
-				ProjectID:      ps.ProjectID,
-				ShortID:        ps.ShortID,
-				InUse:          ps.InUse,
-				WorkerSlots:    ps.WorkerSlots,
-				VerdictBounces: ps.VerdictBounces,
+				ProjectID:   ps.ProjectID,
+				ShortID:     ps.ShortID,
+				InUse:       ps.InUse,
+				WorkerSlots: ps.WorkerSlots,
 			})
 		}
 	}

@@ -30,6 +30,21 @@ type Config struct {
 	AutoApprovePermissions bool
 }
 
+// ReconcileProbeProgress is one reap candidate's place in the
+// reconciliation pass's probe rotation (session anti-entropy S3). Times
+// are UnixNano so back-to-back passes order strictly.
+type ReconcileProbeProgress struct {
+	// QueuedAt is when the row first became an undecided reap candidate.
+	QueuedAt int64 `json:"q"`
+	// LastProbedAt is the last by-ID probe; zero means never probed.
+	LastProbedAt int64 `json:"p,omitempty"`
+	// Passes counts consecutive passes the row stayed an undecided
+	// candidate (deferred by its probe, or not reached by the budget).
+	Passes int `json:"n"`
+	// Deferrals counts indeterminate probe verdicts within that streak.
+	Deferrals int `json:"d,omitempty"`
+}
+
 // Store is the per-workspace state contract used by ProxyHandler.
 //
 // The interface groups six logically distinct pieces of state that share
@@ -255,6 +270,17 @@ type Store interface {
 	// counters' read-modify-write safe — the claim holder is the only
 	// writer, so N counts checks, never concurrent repetitions.
 	ClaimReconcileTurn(ctx context.Context, workspaceID string, cadence time.Duration) bool
+
+	// GetReconcileProbeProgress returns the per-session probe schedule
+	// state of the workspace's reconciliation pass (session anti-entropy
+	// S3): where each undecided reap candidate stands in the probe
+	// rotation and how long it has been waiting. Nil means none.
+	GetReconcileProbeProgress(ctx context.Context, workspaceID string) map[string]ReconcileProbeProgress
+
+	// SetReconcileProbeProgress replaces the workspace's probe progress
+	// wholesale. Written only by the ClaimReconcileTurn holder, like the
+	// miss counters.
+	SetReconcileProbeProgress(ctx context.Context, workspaceID string, progress map[string]ReconcileProbeProgress)
 
 	// AcquireReconcilePass takes the workspace's reconcile-pass LOCK
 	// for the duration of one pass (session anti-entropy S2): the

@@ -46,6 +46,14 @@ type EngineConfig struct {
 	// (pre-increment attempts >= N) escalates to pending_input instead of
 	// granting. Default 3.
 	AttemptsCap int
+	// ReviewRoundCap bounds the fail-verdict review loop per story
+	// (requeue.go): a fail verdict re-queues the story to backlog
+	// without a strike and without an attempt, so this cap is what ends
+	// an endless backlog -> claim -> review -> fail loop. The fail verdict
+	// that brings review_rounds to the cap lands the story failed
+	// (pending_origin='escalated', "review-round cap reached") instead
+	// of re-queuing. Default 5; <=0 clamps to the default at use.
+	ReviewRoundCap int
 	// LeaseDuration is how long a claim holds without progress evidence
 	// (#1685 semantics: elapsed time is not liveness). Default 45m
 	// (000050: wall-clock is the DEATH detector, not the liveness
@@ -389,6 +397,7 @@ type EngineConfig struct {
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
 		AttemptsCap:             3,
+		ReviewRoundCap:          ReviewRoundCapDefault,
 		FailureBackoff:          time.Minute,
 		LeaseDuration:           45 * time.Minute,
 		NudgeMeasureWindow:      10 * time.Minute,
@@ -786,6 +795,7 @@ const (
 	GuardStage            = "stage_transition"     // not an enumerated transition
 	GuardDone             = "done_guard"           // criteria unmet or evidence missing
 	GuardClaimToken       = "claim_token"          // missing/mismatched token on an in-flight write
+	GuardClaimReaped      = "claim_reaped"         // the caller's token was reaped by the platform (claim_reaped.go)
 	GuardManagerSurface   = "manager_surface_only" // pending_input exits are human exits
 	GuardWorkspaceBinding = "workspace_binding"    // caller-workspace != project target (403)
 	GuardEpicState        = "epic_state"           // epic lifecycle refuses the action
@@ -805,6 +815,13 @@ const (
 	// Claim-wait lifecycle (typed waits): the story already carries an
 	// active event-wait — ONE per story (migration 000060 / board_wait).
 	GuardWaitDeclared = "wait_already_declared"
+	// Resume-time merged-PR hold (resume_merged.go): the story's
+	// recorded PR is merged — the resume refuses, the story stays
+	// paused (ResumeOptions.Rerun overrides).
+	GuardAlreadyMerged = "already_merged"
+	// The hold's fail-closed arm: a PR is recorded but its merge state
+	// cannot be read (no PR host installed, or the host errored).
+	GuardMergeStateUnknown = "merge_state_unknown"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )

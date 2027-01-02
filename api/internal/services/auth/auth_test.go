@@ -395,6 +395,7 @@ func TestRevokeAllUserSessions_PropagatesContext(t *testing.T) {
 	cache.On("Set", mock.MatchedBy(matchesPropagated), mock.Anything, "revoked", mock.Anything).Return(nil).Twice()
 	cache.On("Delete", mock.MatchedBy(matchesPropagated), "user-sessions:"+userID).Return(nil).Once()
 
+	mockDB.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(ctx, userID))
 	cache.AssertExpectations(t)
 }
@@ -431,6 +432,7 @@ func TestRevokeAllUserSessions_RevokesAllTrackedSessions(t *testing.T) {
 	mockCacheService.On("Set", mock.Anything, "token:hashbbb", "revoked", mock.Anything).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), userID)
 	require.NoError(t, err)
 	mockCacheService.AssertExpectations(t)
@@ -454,6 +456,7 @@ func TestRevokeAllUserSessions_NoTrackedSessions_Noop(t *testing.T) {
 	mockCacheService.On("GetObject", mock.Anything, "user-sessions:ghost", mock.Anything).
 		Return(errors.New("redis: nil"))
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), "ghost")
 	require.NoError(t, err, "must be nil-safe when no sessions tracked")
 	// No Set/Delete calls expected
@@ -500,6 +503,7 @@ func TestRevokeAllUserSessions_CascadesToDurableSessions(t *testing.T) {
 	mockCacheService.On("Set", mock.Anything, mock.Anything, "revoked", mock.Anything).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(context.Background(), userID))
 
 	// The contract: exactly one DeleteDurableSessionsForUser call with
@@ -529,6 +533,7 @@ func TestRevokeAllUserSessions_CascadesToDurableSessions_NoKeyService(t *testing
 	mockCacheService.On("GetObject", mock.Anything, mock.Anything, mock.Anything).
 		Return(errors.New("redis: nil"))
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(context.Background(), "u-no-ks"),
 		"must be nil-safe when no key service is wired")
 }
@@ -564,6 +569,7 @@ func TestRevokeAllUserSessions_UsesMaxTTL(t *testing.T) {
 	})).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), userID)
 	require.NoError(t, err)
 	mockCacheService.AssertExpectations(t)

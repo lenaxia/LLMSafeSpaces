@@ -6,6 +6,7 @@ package sessionstate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,6 +127,13 @@ type deliveryLedger struct {
 	deadline time.Duration
 	// admissionDeadline bounds LEDGERED rows (#1311 deadlines-on-every-state).
 	admissionDeadline time.Duration
+	// held marks the LEDGERED rows a live driver is re-driving on
+	// ErrAdmissionHeld (in memory only: a boot replay re-marks them).
+	// The sweep's admission deadline skips them: after an abort the
+	// session is idle while pi still holds the message in its queue,
+	// and failing the row would re-arm the outbox for a message that
+	// is about to land.
+	held map[ledgerKey]bool
 	// renameFn is compact()'s swap step (tmp → WAL), injectable so the
 	// #2194 atomicity pin can fault the rename after a durable rewrite
 	// (default os.Rename).
@@ -462,6 +470,21 @@ func (l *deliveryLedger) admittedAnywhere(entryID string) (*ledgerRecord, bool) 
 	return snapshotRecord(best), true
 }
 
+// setHeld marks or clears one row's held re-drive (see held).
+func (l *deliveryLedger) setHeld(entryID string, attempt uint32, held bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := ledgerKey{EntryID: entryID, Attempt: attempt}
+	if !held {
+		delete(l.held, key)
+		return
+	}
+	if l.held == nil {
+		l.held = map[ledgerKey]bool{}
+	}
+	l.held[key] = true
+}
+
 // queueDepth is ledger-derived (M2): ledgered ∪ admitted-unpromoted.
 func (l *deliveryLedger) queueDepth(sessionID string) int {
 	l.mu.Lock()
@@ -537,6 +560,9 @@ func (l *deliveryLedger) sweepSession(sessionID string, present map[string]bool,
 		}
 		switch rec.State {
 		case LedgerStateLedgered:
+			if l.held[ledgerKey{EntryID: rec.EntryID, Attempt: rec.Attempt}] {
+				continue // held by the harness; its driver is re-driving it
+			}
 			if turnEnded && now.Sub(rec.UpdatedAt) > l.admissionDeadline {
 				rec.State = LedgerStateFailed
 				rec.Failure = "admission deadline exceeded with no admission evidence (store-evidence sweep)"
@@ -730,6 +756,32 @@ type Admitter interface {
 	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
 
+// ErrAdmissionHeld is the Admitter's verdict for a message the harness
+// took but has not made durable: pi accepts a prompt sent during a
+// turn into its in-memory queue and writes the user entry only when it
+// delivers it. Such a row must stay LEDGERED (the outbox keeps its
+// entry: a ledgered row is "agentd owns admission") until store
+// evidence shows the entry, because an abort's drain, a child exit or
+// an idle reap can empty pi's queue first (tsk-level-seasoning-seizes).
+// A held attempt is not a failed attempt: the driver re-drives it
+// without spending the ladder, and the re-drive's idempotence oracle
+// admits it once the entry lands (or re-prompts a new child that never
+// had it).
+var ErrAdmissionHeld = errors.New("admission held: the harness accepted the message but has not persisted it")
+
+// Held-admission re-drive tunables (vars for tests).
+var (
+	// HeldRetryBackoff is the first wait before a held row is
+	// re-driven; it doubles per held pass up to HeldRetryMaxBackoff.
+	HeldRetryBackoff = 2 * time.Second
+	// HeldRetryMaxBackoff caps the held re-drive interval.
+	HeldRetryMaxBackoff = time.Minute
+	// HeldMaxAge bounds how long one driver keeps re-driving a held
+	// row (the outbox dedupe horizon). Past it the row fails and the
+	// outbox re-arms it.
+	HeldMaxAge = 24 * time.Hour
+)
+
 // Admission429Budgeter is the OPTIONAL seam an Admitter implements when
 // its admission runs the provider-429 retry loop (2026-12-13 incident,
 // tsk-regal-rodeo-pricks): the worst-case wall clock the loop's WAITS
@@ -804,14 +856,31 @@ type deliveryDriver struct {
 	ownMu       sync.Mutex
 	ownLocks    map[string]*sync.Mutex
 	promotionMu sync.Mutex
+
+	// The held re-drive tunables, snapshotted at construction (a held
+	// driver can outlive whatever set the package vars).
+	heldMin, heldMax, heldMaxAge time.Duration
+	// stop ends every held re-drive (close): the row stays LEDGERED in
+	// the WAL and the next boot's replay picks it up.
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 func newDeliveryDriver(l *deliveryLedger, admit Admitter, cfg Config, lock func(string) *sync.Mutex) *deliveryDriver {
-	d := &deliveryDriver{ledger: l, admit: admit, cfg: cfg, sessionLock: lock, ownLocks: map[string]*sync.Mutex{}}
+	d := &deliveryDriver{
+		ledger: l, admit: admit, cfg: cfg, sessionLock: lock, ownLocks: map[string]*sync.Mutex{},
+		heldMin: HeldRetryBackoff, heldMax: HeldRetryMaxBackoff, heldMaxAge: HeldMaxAge,
+		stop: make(chan struct{}),
+	}
 	if lock == nil {
 		d.sessionLock = d.privateSessionLock
 	}
 	return d
+}
+
+// close stops the held re-drives (idempotent).
+func (d *deliveryDriver) close() {
+	d.stopOnce.Do(func() { close(d.stop) })
 }
 
 // privateSessionLock is the fallback single-flight domain (no injection).
@@ -868,10 +937,42 @@ const admissionAttempts = 5
 //nolint:contextcheck // admission is queue-scoped (M2): the 202 must not
 func (d *deliveryDriver) driveAdmission(sessionID, entryID string, attempt uint32, text, model string) {
 	backoff := 200 * time.Millisecond
-	for i := 0; i < admissionAttempts; i++ {
-		if d.attemptAdmission(sessionID, entryID, attempt, text, model) {
+	heldBackoff := d.heldMin
+	var heldSince time.Time
+	reason := "admission exhausted retries"
+	for i := 0; i < admissionAttempts; {
+		done, held := d.attemptAdmission(sessionID, entryID, attempt, text, model)
+		if done {
 			return
 		}
+		if held {
+			// ErrAdmissionHeld: the harness holds the message in memory.
+			// Not an attempt; keep the row ledgered and look again.
+			if heldSince.IsZero() {
+				heldSince = time.Now()
+				d.ledger.setHeld(entryID, attempt, true)
+				defer d.ledger.setHeld(entryID, attempt, false)
+				if logger() != nil {
+					logger().Info("sessionstate: admission held by the harness — the row stays ledgered until the message is persisted",
+						zap.String("session", sessionID), zap.String("entry", entryID), zap.Uint32("attempt", attempt))
+				}
+			}
+			if time.Since(heldSince) > d.heldMaxAge {
+				reason = "admission held past the held-row horizon"
+				break
+			}
+			select {
+			case <-d.stop:
+				return // shutdown: the row stays LEDGERED for the next boot's replay
+			case <-time.After(heldBackoff):
+			}
+			heldBackoff *= 2
+			if heldBackoff > d.heldMax {
+				heldBackoff = d.heldMax
+			}
+			continue
+		}
+		i++
 		// The backoff sleeps OUTSIDE the session lock: an action (US-69.9)
 		// queuing behind a failing admission waits at most ONE attempt
 		// (~10s), not the whole retry chain — the sole-writer invariant
@@ -879,15 +980,16 @@ func (d *deliveryDriver) driveAdmission(sessionID, entryID string, attempt uint3
 		time.Sleep(backoff)
 		backoff *= 2
 	}
-	if err := d.ledger.markFailed(entryID, attempt, "admission exhausted retries"); err != nil && logger() != nil {
+	if err := d.ledger.markFailed(entryID, attempt, reason); err != nil && logger() != nil {
 		logger().Warn("sessionstate: failed append failed", zap.Error(err))
 	}
 }
 
 // attemptAdmission runs ONE admission attempt under the session's
-// single-flight lock. Returns true when the row reached a terminal state
-// (admitted by this attempt — or already terminal via a replay).
-func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uint32, text, model string) bool {
+// single-flight lock. done is true when the row reached a terminal state
+// (admitted by this attempt — or already terminal via a replay); held
+// is true when the Admitter answered ErrAdmissionHeld.
+func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uint32, text, model string) (done, held bool) {
 	// F3: the boot-replay path re-drives admissions for rows the
 	// restart left LEDGERED — their sessions may be absent from a fresh
 	// store reseed (never prompted → no transcript file → the file scan
@@ -903,7 +1005,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 	// admitted this row (crash-window resolution), and a prior attempt's
 	// failure may have re-armed at attempt+1.
 	if rec, ok := d.ledger.status(entryID, attempt); ok && rec.State != LedgerStateLedgered {
-		return true
+		return true, false
 	}
 	// #1288 cross-attempt dedup: the retry ladder re-POSTs with attempt+1
 	// under the SAME entry ID — if ANY prior attempt of this entry already
@@ -913,7 +1015,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		if err := d.ledger.markAdmitted(entryID, attempt, rec.MessageID); err != nil && logger() != nil {
 			logger().Warn("sessionstate: cross-attempt dedup append failed", zap.Error(err))
 		}
-		return true
+		return true, false
 	}
 	// S2 (#1315, the 16-copy incident): the ledger only knows a write
 	// happened when Admit RETURNS — a synchronous turn that hangs past the
@@ -933,7 +1035,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 			if err := d.ledger.markAdmitted(entryID, attempt, key); err != nil && logger() != nil {
 				logger().Warn("sessionstate: evidence admission append failed", zap.Error(err))
 			}
-			return true
+			return true, false
 		}
 	}
 	// The idempotence window's anchor: the ENTRY's first ledger stamp
@@ -973,9 +1075,9 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		if err := d.ledger.markAdmitted(entryID, attempt, msgID); err != nil && logger() != nil {
 			logger().Warn("sessionstate: admitted append failed", zap.Error(err))
 		}
-		return true
+		return true, false
 	}
-	return false
+	return false, errors.Is(err, ErrAdmissionHeld)
 }
 
 // admission429Budget resolves the admitter's provider-429 wait reserve

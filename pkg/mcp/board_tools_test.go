@@ -405,7 +405,15 @@ func boardAllowCases() []boardToolCase {
 			name: "board_resume_story", tool: "board_resume_story",
 			args: map[string]any{"task_id": "tsk-cccc3333"},
 			mock: func(m *MockAPIClient) {
-				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "").
+				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", false).
+					Return(`{"paused":false}`, nil)
+			},
+		},
+		{
+			name: "board_resume_story rerun", tool: "board_resume_story",
+			args: map[string]any{"task_id": "tsk-cccc3333", "rerun": true},
+			mock: func(m *MockAPIClient) {
+				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", true).
 					Return(`{"paused":false}`, nil)
 			},
 		},
@@ -1274,7 +1282,7 @@ func TestBoardStoryRenameAliases_AliasPathE2E(t *testing.T) {
 	}).Return(`{"short_id":"tsk-cccc3333","title":"T1"}`, nil)
 	m.On("BoardPauseStory", mock.Anything, "tsk-cccc3333", "req-2").
 		Return(`{"short_id":"tsk-cccc3333","paused":true}`, nil)
-	m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "").
+	m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", false).
 		Return(`{"short_id":"tsk-cccc3333","paused":false}`, nil)
 
 	srv := NewServer(m, 30*time.Second)

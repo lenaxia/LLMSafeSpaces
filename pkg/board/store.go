@@ -75,7 +75,8 @@ const taskColumns = `t.id, t.project_id, t.epic_id, t.short_id, t.title, t.descr
 	t.claim_persona,
 	t.lease_expires_at, t.last_progress_at, t.attempts, t.claim_incremented_attempts,
 	t.last_attempt_failed, t.failure_count, t.last_failure_at,
-	t.cooldown_until, t.stage_entered_at, t.created_at, t.updated_at`
+	t.cooldown_until, t.stage_entered_at, t.created_at, t.updated_at,
+	t.requeued_at, t.review_rounds`
 
 func scanTask(row pgx.Row) (*Task, error) {
 	var t Task
@@ -90,7 +91,8 @@ func scanTask(row pgx.Row) (*Task, error) {
 		&persona,
 		&t.LeaseExpiresAt, &t.LastProgressAt, &t.Attempts, &t.ClaimIncremented,
 		&t.LastAttemptFailed, &t.FailureCount, &t.LastFailureAt,
-		&t.CooldownUntil, &t.StageEnteredAt, &t.CreatedAt, &t.UpdatedAt)
+		&t.CooldownUntil, &t.StageEnteredAt, &t.CreatedAt, &t.UpdatedAt,
+		&t.RequeuedAt, &t.ReviewRounds)
 	if err != nil {
 		return nil, err
 	}

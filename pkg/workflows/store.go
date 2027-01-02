@@ -818,6 +818,43 @@ func (s *Store) HasInFlightRun(ctx context.Context, workflowID string) (bool, er
 	return exists, err
 }
 
+// HeartbeatWorkflowRun refreshes a running run's updated_at — the liveness
+// lease the executing replica holds (audit L4). Returns false when the run
+// is no longer running (canceled via the API, or recovered as orphaned by
+// FailStaleRunningRuns): the executor should stop driving it.
+func (s *Store) HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET updated_at = now() WHERE id = $1 AND status = 'running'
+	`, runID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// FailStaleRunningRuns is the orphaned-run recovery sweep (audit L4): runs
+// are driven in-process by the replica that claimed them, and a replica
+// that dies mid-run (OOM, rollout) leaves its rows `running` forever —
+// blocking the workflow behind the single-in-flight index. Every running
+// row whose heartbeat (updated_at) is older than staleAfter is failed with
+// error_code api_restart (design epic-64 edge case 11) and returned so the
+// caller can mirror the outcome onto each run's fire. The status guard
+// makes the sweep safe against a run that finishes concurrently.
+func (s *Store) FailStaleRunningRuns(ctx context.Context, staleAfter time.Duration, errMsg json.RawMessage) ([]*WorkflowRunRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE workflow_runs
+		SET status = 'failed', error_code = 'api_restart', error = $2,
+		    finished_at = COALESCE(finished_at, now()), updated_at = now()
+		WHERE status = 'running' AND updated_at < now() - make_interval(secs => $1)
+		RETURNING id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
+	`, staleAfter.Seconds(), nullableJSON(errMsg))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkflowRunRows(rows)
+}
+
 // GetWorkflowPolicy returns the on_missing_workspace policy + owner for a workflow.
 // Used by the engine to decide whether to create a workspace on missing (Epic 64).
 func (s *Store) GetWorkflowPolicy(ctx context.Context, workflowID string) (onMissing, ownerType, ownerID string, err error) {
@@ -1427,7 +1464,35 @@ type WorkerSessionRow struct {
 	// UpdatedAt drives the grace floor (never delete rows updated
 	// recently — mid-lease workers).
 	UpdatedAt time.Time
+	// ClaimReferenced: a board task row that is not terminal (stage
+	// neither done nor failed) names this session as its
+	// assignee_session or implementer_session, in either identity form
+	// (the raw harness id or the #1756 phrase). The retainer never
+	// deletes such a session, whatever its age (design 0082 §12 Q8
+	// condition 2): a worker idling on a declared event-wait past the
+	// grace floor still owns its claim, and deleting its session drops
+	// the session_index row the reapers key on. The row still counts
+	// toward the cap.
+	ClaimReferenced bool
 }
+
+// workerClaimReferencedSQL is the claim-reference predicate over
+// session_index alias si, shared by the listing and the single-row
+// re-verification. Cross-table read: tasks/projects are the board's
+// tables in the same database. A raw-id match is workspace-agnostic (the
+// conservative side: a match keeps the session); the phrase form is
+// scoped to the project's target workspace (phrases are unique per
+// workspace only).
+const workerClaimReferencedSQL = `EXISTS (
+			SELECT 1 FROM tasks t
+			JOIN projects p ON p.id = t.project_id
+			WHERE t.stage NOT IN ('done','failed')
+			  AND (t.assignee_session = si.session_id
+			       OR t.implementer_session = si.session_id
+			       OR (COALESCE(si.short_id, '') <> ''
+			           AND p.target_workspace_id::text = si.workspace_id
+			           AND (lower(t.assignee_session) = lower(si.short_id)
+			                OR lower(t.implementer_session) = lower(si.short_id)))))`
 
 // workerSessionPredicate is the SQL worker classifier shared by the
 // listing and the single-row re-verification — deliberately inline in
@@ -1450,7 +1515,8 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 		       COALESCE(si.parent_session_id, '') <> '' AS parented,
 		       si.archived,
 		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
-		       si.updated_at
+		       si.updated_at,
+		       `+workerClaimReferencedSQL+` AS claim_referenced
 		FROM session_index si
 		LEFT JOIN session_origins so
 		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
@@ -1467,7 +1533,7 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 	var out []WorkerSessionRow
 	for rows.Next() {
 		var r WorkerSessionRow
-		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt, &r.ClaimReferenced); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1481,7 +1547,9 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 // immediately before a hard delete, so a classification that flipped
 // or vanished between the listing and the delete refuses the eviction.
 // Archived rows refuse alongside the dead — the archived shield and
-// the re-verification leg agree.
+// the re-verification leg agree. A session a live claim row references
+// refuses too (design 0082 §12 Q8 condition 2): a claim minted between
+// the listing and the delete still shields its session.
 func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
 	var isWorker bool
 	err := s.pool.QueryRow(ctx, `
@@ -1494,6 +1562,7 @@ func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID stri
 			  AND si.deleted_at IS NULL
 			  AND si.archived = false
 			  AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')
+			  AND NOT `+workerClaimReferencedSQL+`
 		)
 	`, workspaceID, sessionID).Scan(&isWorker)
 	return isWorker, err

@@ -31,23 +31,26 @@ func TestVerdictRefusalNextStep_DoneGuardNamesTheCriteriaAndTheMove(t *testing.T
 
 func TestVerdictNotice_PlainOnRefusalSilentOnApply(t *testing.T) {
 	assert.Empty(t, VerdictNotice(nil))
-	assert.Empty(t, VerdictNotice(&Verdict{Verdict: VerdictFail, Applied: true, Transition: StageInProgress}))
-	n := VerdictNotice(&Verdict{Verdict: VerdictFail, Applied: false, Transition: "refused:" + GuardPaused,
-		TaskStage: StageInReview, RefusalReason: "the task is paused.", NextStep: "end your turn"})
+	assert.Empty(t, VerdictNotice(&Verdict{Verdict: VerdictFail, Applied: true, Transition: StageBacklog}))
+	n := VerdictNotice(&Verdict{Verdict: VerdictFail, Applied: false, Transition: "refused:" + GuardStage,
+		TaskStage: StageInReview, RefusalReason: "the row moved.", NextStep: "re-read the story"})
 	require.NotEmpty(t, n)
-	for _, sub := range []string{"TRANSITION REFUSED", "applied=false", "refused:" + GuardPaused, "stayed in_review", "move to in_progress did not happen", "Reason: the task is paused.", "Next: end your turn"} {
+	for _, sub := range []string{"TRANSITION REFUSED", "applied=false", "refused:" + GuardStage, "stayed in_review", "move to backlog did not happen", "Reason: the row moved.", "Next: re-read the story"} {
 		assert.Contains(t, n, sub)
 	}
 	assert.False(t, strings.Contains(n, ".."), "the reason's trailing period is not doubled")
 }
 
-func TestSlotGateCondition_VerdictBouncesAreTheExemptOvershoot(t *testing.T) {
-	ok := slotGateCondition([]HealthProjectSlots{{ProjectID: "p", WorkerSlots: 1, InUse: 2, VerdictBounces: 1}})
-	assert.True(t, ok.OK, "in_use 2 / slots 1 with one exempt bounce claim is healthy")
-	bad := slotGateCondition([]HealthProjectSlots{{ProjectID: "p", WorkerSlots: 1, InUse: 3, VerdictBounces: 1}})
-	require.False(t, bad.OK, "two GATED claims over one slot is the loud regression")
+// tsk-torrid-pulley-types: no mint is slot-gate exempt any more (a fail
+// verdict re-queues to backlog), so ANY claim over worker_slots is the
+// loud regression — the #2720 verdict_bounces allowance is gone.
+func TestSlotGateCondition_NoExemptOvershoot(t *testing.T) {
+	ok := slotGateCondition([]HealthProjectSlots{{ProjectID: "p", WorkerSlots: 1, InUse: 1}})
+	assert.True(t, ok.OK, "in_use at worker_slots is healthy")
+	bad := slotGateCondition([]HealthProjectSlots{{ProjectID: "p", WorkerSlots: 1, InUse: 2}})
+	require.False(t, bad.OK, "one claim over the slots is a violation — nothing is exempt")
 	require.Len(t, bad.Violations, 1)
-	assert.Equal(t, 1, bad.Violations[0].VerdictBounces)
+	assert.Equal(t, 2, bad.Violations[0].InUse)
 }
 
 func TestAnsweredStrikeFragments_ExemptOnlyTheAnsweredClaim(t *testing.T) {

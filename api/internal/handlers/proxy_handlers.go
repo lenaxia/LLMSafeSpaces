@@ -20,6 +20,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
+	abi "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -747,10 +748,11 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		}
 	}
 	var err error
+	var ir *abi.InterruptResult
 	abortLog := "AbortSession: adapter abort failed"
 	if h.agentdTerminus.Load() {
 		abortLog = "AbortSession: Act abort failed"
-		err = h.actAbort(c.Request.Context(), wid, sid, pre)
+		ir, err = h.actAbort(c.Request.Context(), wid, sid, pre)
 	} else {
 		// The legacy adapter path cannot check a precondition; it keeps
 		// the unconditional stop (flag-off rollback posture only).
@@ -769,6 +771,21 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		return
 	}
 	h.recordActivityIfTracked(wid)
+	if ir.GetLatched() {
+		// The stop is accepted but nothing was aborted yet: the turn being
+		// admitted is aborted as it goes live. The client says so instead
+		// of reading this as "stopped" (tsk-basic-abbey-rambles).
+		c.JSON(http.StatusAccepted, gin.H{"latched": true})
+		return
+	}
+	if ir.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED {
+		// tsk-ember-pelican-supports: the agent process did not complete
+		// the abort in time (or the stop was forced) and was killed. The
+		// turn is stopped; the response says how.
+		_, detail := stopOutcomeReport(ir, pre.Force)
+		c.JSON(http.StatusOK, gin.H{"outcome": stopOutcomeKilled, "detail": detail})
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 
@@ -783,10 +800,21 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 	// Workspace resolution (404/503/ceiling) — cluster-consistent since
 	// the #828 final batch; the pre-final skip was a batch-2 omission
 	// surfaced when its coincidental guard-503 pin disappeared.
+	decision, ok := RemovalDecision(c)
+	if !ok {
+		return
+	}
 	if _, ok := h.resolveWorkspaceForAdapter(c, workspaceID); !ok {
 		return
 	}
 	defer h.releaseConnection(workspaceID)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator is never
+	// deleted without a decision (successor= moves the role first,
+	// replace=fresh provisions a new one first; otherwise a typed 409).
+	if !h.GuardOrchestratorRemoval(c, workspaceID, sid, decision) {
+		return
+	}
 
 	// Delegate the write (Act in the authority regime, #1372 S1; the
 	// adapter flag-off), then run the post-delete side effects
@@ -816,6 +844,14 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 // session-index row, plus the tombstone and the SSE deleted event on
 // both streams. Callers own workspace resolution/authorization and
 // error mapping.
+//
+// A ghost row (the index still holds it, the harness answers the
+// definitive not-found) is already gone agent-side: the delete goes on
+// to the tombstone and the row removal and succeeds. Without an index
+// row the not-found verdict is returned as is (a mistyped or foreign id
+// keeps its absence answer and is never tombstoned). An indeterminate
+// agent answer (timeout, 5xx, harness down) always fails the delete and
+// tombstones nothing.
 func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	var err error
 	if h.agentdTerminus.Load() {
@@ -824,11 +860,36 @@ func (h *ProxyHandler) HardDeleteSession(ctx context.Context, workspaceID, sessi
 		err = h.adapter.DeleteSession(ctx, "", workspaceID, sessionID)
 	}
 	if err != nil {
-		return err
+		if !sessionDeleteAbsent(err) || !h.sessionIndexed(ctx, workspaceID, sessionID) {
+			return err
+		}
+		h.logger.Info("HardDeleteSession: the harness no longer has the session; tombstoning the ghost row",
+			"workspaceID", workspaceID, "sessionID", sessionID, "agentError", err.Error())
 	}
 	// S4: done only after the durable tombstone committed — a DB fault
 	// in the effects tail is the caller's error, never a silent done.
 	return h.ApplySessionDeleteEffects(ctx, workspaceID, sessionID)
+}
+
+// sessionIndexed reports whether the workspace's session index holds a
+// row for the harness id. A failed lookup answers false: the caller
+// then keeps the agent's error and the delete fails retryably.
+func (h *ProxyHandler) sessionIndexed(ctx context.Context, workspaceID, sessionID string) bool {
+	if h.sessionIndex == nil {
+		return false
+	}
+	rows, err := h.sessionIndex.ListByWorkspace(ctx, workspaceID)
+	if err != nil {
+		h.logger.Warn("HardDeleteSession: index lookup failed; the ghost delete is not applied",
+			"workspaceID", workspaceID, "sessionID", sessionID, "error", err.Error())
+		return false
+	}
+	for _, row := range rows {
+		if row.InternalID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplySessionDeleteEffects is the platform's delete-broadcast tail

@@ -316,7 +316,7 @@ func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
 	var wg sync.WaitGroup
 	// The production starter over the SAME seam the rig's supervisor
 	// holds: prove the boot leg fires on its own.
-	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()
@@ -341,7 +341,7 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 	require.NoError(t, err)
 	src := string(sidecarSrc)
 
-	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)",
+	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)",
 		"the sidecar's pi branch must arm the pi turn-resume supervisor (delete the edge and the pod-restart turn is lost with no red)")
 	require.Contains(t, src, "sidecarAuthority, piSeam = wirePiSidecarAuthority(",
 		"the pi branch must capture the seam the supervisor consumes")
@@ -429,6 +429,8 @@ type piTurnResumeStub struct {
 	rpcHits   int
 	sessionID string
 	fileBody  string
+	// modifiedAt pins the listed file mtime (zero = now, every list).
+	modifiedAt time.Time
 }
 
 func (s *piTurnResumeStub) handler() http.HandlerFunc {
@@ -443,10 +445,16 @@ func (s *piTurnResumeStub) handler() http.HandlerFunc {
 				http.Error(w, `{"error":"stub outage"}`, http.StatusBadGateway)
 				return
 			}
+			mtime := time.Now()
+			s.mu.Lock()
+			if !s.modifiedAt.IsZero() {
+				mtime = s.modifiedAt
+			}
+			s.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w,
 				`{"sessions":[{"id":%q,"name":"stub.jsonl","modifiedAt":%q,"sizeBytes":1024}]}`,
-				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))
+				s.sessionID, mtime.UTC().Format(time.RFC3339Nano))
 		case strings.HasSuffix(path, "/file") && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(s.fileBody))
@@ -667,7 +675,7 @@ func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()

@@ -270,7 +270,29 @@ COPY --chmod=755 runtimes/base/git-templates/hooks/pre-push /usr/share/git-core/
 #                               reach Sigstore + GitHub OIDC; CI
 #                               runners with restricted egress need
 #                               to allow-list those endpoints.
-RUN mkdir -p /etc/mise \
+#
+# GitHub API auth (shared-NAT rate limit): mise calls the GitHub API to
+# resolve releases and verify attestations. Unauthenticated, that is 60
+# requests/hour PER EGRESS IP — the self-hosted runners share two NAT IPs
+# and exhausted it (`403 Forbidden: API rate limit exceeded`). CI passes
+# the workflow's read-only GITHUB_TOKEN as the BuildKit secret
+# `github_token` (`--secret id=github_token,env=GITHUB_TOKEN`); the mount
+# exposes it as GITHUB_TOKEN (which mise reads) to THIS step only. It never
+# reaches a layer and is never an ARG/ENV (pinned by
+# local/runtime_dockerfiles_test.go). Attestation checks stay ON.
+# No secret (forks, local builds): required=false leaves it unset and an
+# empty one is unset below — unauthenticated, exactly as before.
+# The secret-mount `env=` option needs the Dockerfile frontend >= 1.10
+# (built into Docker Engine >= 27.3); no `# syntax=` directive, so builds
+# never pull a frontend image from Docker Hub (#1330).
+RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false \
+    if [ -n "${GITHUB_TOKEN:-}" ]; then \
+        echo "mise: GitHub API authenticated via build secret"; \
+    else \
+        unset GITHUB_TOKEN; \
+        echo "mise: no github_token build secret — GitHub API unauthenticated"; \
+    fi \
+    && mkdir -p /etc/mise \
     && ARCH=$(uname -m) \
     && echo "Building for architecture: $ARCH" \
     && for tool in python@3.12.13 node@lts rust@stable go@1.26.6; do \

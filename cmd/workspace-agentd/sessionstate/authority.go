@@ -356,10 +356,12 @@ type Authority struct {
 
 	// asks is the durable pending-ask store (design 0081 §3C, asks.go);
 	// mutated under mu. asksRecovered / asksAnsweredAfterRecovery count
-	// re-surfaced asks and their resumed answers.
+	// re-surfaced asks and their resumed answers; asksExpired counts
+	// recovered asks retired past recoveredAskTTL.
 	asks                      *askStore
 	asksRecovered             int64
 	asksAnsweredAfterRecovery int64
+	asksExpired               int64
 	// askAbsence tracks durable asks the live registry lacks, per input
 	// id: the first gather that saw it absent and the consecutive count
 	// (the lost-input reaper, TurnLifecycle.tla A3). Under mu.
@@ -434,6 +436,17 @@ type Authority struct {
 	sessionLocks   map[string]*sync.Mutex
 	sessionLocksMu sync.Mutex
 
+	// stopIntents is the per-session user-Stop memory (stop_intent.go):
+	// the latched stop and the recent-stop window auto-resume honors.
+	// a.mu-guarded.
+	stopIntents map[string]*stopIntent
+	// stopLatchAbortFails counts latched aborts that failed every attempt
+	// (a.mu-guarded, Metrics-exposed).
+	stopLatchAbortFails int64
+	// stopOutcomes counts every stop by outcome (stop_outcome.go;
+	// a.mu-guarded, StopOutcomes-exposed).
+	stopOutcomes map[string]int64
+
 	droppedEvents     int64
 	parserFailures    int64
 	panicsContained   atomic.Int64 // no lock: the reseed flush parses UNDER a.mu; reads go through .Load()
@@ -490,6 +503,7 @@ type Authority struct {
 	presenceRowsPublished int64
 	presenceChannelBeats  int64
 	presencePublishFails  int64
+	presenceRowsRefused   int64
 	presenceForcedSettles int64
 	presenceDeadPublished int64
 	presenceRederived     int64
@@ -1272,6 +1286,9 @@ func (a *Authority) closeLocked() error {
 	// is discarded with the map.
 	a.serveGathers = map[string]*serveGather{}
 	a.serveGathersMu.Unlock()
+	if a.deliver != nil {
+		a.deliver.close()
+	}
 	if a.ledger != nil {
 		_ = a.ledger.close()
 	}
@@ -1337,10 +1354,15 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// StopLatchAbortFailures is the cumulative count of latched user
+	// stops whose abort failed every attempt (stop_intent.go): the stop
+	// answered 200 and the turn may still be running.
+	StopLatchAbortFailures int64
 	// Design 0081 §3C durable-ask outcomes (cumulative): asks re-surfaced
-	// after a restart, recovered asks answered (resume delivered), and asks
-	// the lost-input reaper re-surfaced.
-	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped int64
+	// after a restart, recovered asks answered (resume delivered), asks
+	// the lost-input reaper re-surfaced, and recovered asks retired past
+	// recoveredAskTTL instead of being re-surfaced.
+	AsksRecovered, AsksAnsweredAfterRecovery, AsksReaped, AsksExpired int64
 	// PermissionAskDenied (#2127) is the cumulative count of permission
 	// asks on board-worker sessions resolved DENIED past the
 	// PermissionAskBound (resolve-by-absence races included) — every
@@ -1384,6 +1406,9 @@ type Metrics struct {
 	PresenceRowsPublished int64
 	PresenceChannelBeats  int64
 	PresencePublishFails  int64
+	// PresenceRowsRefused counts rows the platform refused while their
+	// chunk landed (per-row wire drift; the rows stay dirty and retry).
+	PresenceRowsRefused   int64
 	PresenceForcedSettles int64
 	PresenceDeadPublished int64
 	PresenceRederived     int64
@@ -1437,7 +1462,8 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
-	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped
+	m.StopLatchAbortFailures = a.stopLatchAbortFails
+	m.AsksRecovered, m.AsksAnsweredAfterRecovery, m.AsksReaped, m.AsksExpired = a.asksRecovered, a.asksAnsweredAfterRecovery, a.asksReaped, a.asksExpired
 	m.PermissionAskDenied = a.permissionAskDeniedCum
 	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures
@@ -1449,6 +1475,7 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceRowsPublished = a.presenceRowsPublished
 	m.PresenceChannelBeats = a.presenceChannelBeats
 	m.PresencePublishFails = a.presencePublishFails
+	m.PresenceRowsRefused = a.presenceRowsRefused
 	m.PresenceForcedSettles = a.presenceForcedSettles
 	m.PresenceDeadPublished = a.presenceDeadPublished
 	m.PresenceRederived = a.presenceRederived
