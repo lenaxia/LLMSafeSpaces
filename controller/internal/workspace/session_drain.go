@@ -109,7 +109,7 @@ func snapshotFromStatusz(status *agentd.StatuszResponse) drainSnapshot {
 		return s
 	}
 	for _, sess := range status.Sessions {
-		if sess.Status == "busy" {
+		if agentd.SessionStatusIsBusy(sess.Status) {
 			s.busy[sess.ID] = sess.ContextUsed
 		}
 	}
