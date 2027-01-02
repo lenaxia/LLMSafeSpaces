@@ -357,9 +357,10 @@ func boardManagerTools() []mcpTool {
 		},
 		{
 			Name:        "board_resume_story",
-			Description: "Resume a paused story: clears the flag and delivers the RESUME directive — the held session continues if its lease survived; a lapsed one re-enters the FIFO pool (a fresh worker claims it). Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "Resume a paused story: clears the flag and delivers the RESUME directive — the held session continues if its lease survived; a lapsed one re-enters the FIFO pool (a fresh worker claims it). A story that would re-enter the pool whose RECORDED PR (its pr:N tag, its salvage pointer's PR, or its latest pr_merged/ci_green event-wait) is already merged refuses 409 already_merged, and one whose merge state the board cannot read (no PR host installed, or a host error) refuses 409 merge_state_unknown; either way it STAYS paused — no worker re-does work that landed: close it as done, or pass rerun:true to dispatch a fresh worker anyway. A story with no PR record resumes exactly as before. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"storyId": map[string]any{"type": "string", "description": "Story short id (phrase form tsk-crimson-finch-blooms, legacy tsk-XXXXXXXX forms still resolve, or UUID)"},
+				"rerun":   map[string]any{"type": "boolean", "description": "Explicit re-run: dispatch even when the story's recorded PR is merged or its merge state is unknown (default false — such a story stays paused)"},
 			}, "required": []string{"storyId"}},
 		},
 		{
@@ -477,7 +478,7 @@ func mcpToolCatalog() []mcpTool {
 		{
 			Name:        "session_list",
 			Annotations: annot(true, false, false),
-			Description: "List past agent sessions (conversations) from this workspace — NON-ARCHIVED sessions by default (archived history is opt-in: pass includeArchived:true to add it back). This workspace's history is often the fastest source of context: what was already built, tried, decided, or broken. Use when: starting a task in a workspace you did not create from scratch; the user references earlier work (\"continue\", \"like last time\", \"that bug from before\"); you are about to rebuild something that may already exist; you are resuming after a suspend/resume or a fresh chat in the same workspace; the user asks what was done previously. Not for: the current conversation (you already have it in context). Pair with session_read to pull the details of a specific session. Archive status is NOT included here — use session_metadata (its entries carry archived) when you need to know which sessions are archived.",
+			Description: "List past agent sessions (conversations) from this workspace — NON-ARCHIVED sessions by default (archived history is opt-in: pass includeArchived:true to add it back). This workspace's history is often the fastest source of context: what was already built, tried, decided, or broken. Use when: starting a task in a workspace you did not create from scratch; the user references earlier work (\"continue\", \"like last time\", \"that bug from before\"); you are about to rebuild something that may already exist; you are resuming after a suspend/resume or a fresh chat in the same workspace; the user asks what was done previously. Not for: the current conversation (you already have it in context). Pair with session_read to pull the details of a specific session. Archive status is NOT included here — use session_metadata (its entries carry archived) when you need to know which sessions are archived. Each row carries busy (true = a turn is running now) — the same live answer session_metadata gives; read busy, never infer it from time.busy/time.idle (those stamps stay busy > idle after an interrupted turn). busy_unknown:true replaces busy when the live status could not be read.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1690,10 +1691,17 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 // pass-through (the raw shape is that tool's output contract, so
 // surviving entries are re-served byte-exact, never rewritten).
 func mcpSessionList(ctx context.Context, password string, includeArchived bool) (string, error) {
-	body, err := seamClientWithPassword(password).SessionListRaw(ctx)
+	client := seamClientWithPassword(password)
+	body, err := client.SessionListRaw(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to list sessions: %w", err)
 	}
+	// Each row carries the ONE busy verdict (busy_source.go) — the
+	// same answer session_metadata and statusz give. The raw 2.x
+	// time.busy/time.idle stamps stay in the row but are not a busy
+	// signal: an interrupted turn leaves busy > idle forever (#2596).
+	registry, regErr := client.GetSessionStatuses(ctx)
+	body = annotateSessionListBusy(body, registry, liveBusyTruth(), regErr == nil)
 	// #1735: archived sessions are opt-in — the DEFAULT drops
 	// entries whose id is in the platform's archived set;
 	// include_archived:true keeps every row (surviving entries are

@@ -172,6 +172,24 @@ Because of this, the repository's default workflow token can be set to
 read-only (Settings → Actions → General → Workflow permissions) without
 breaking any workflow.
 
+### Shared egress IP: GitHub API rate limits are shared
+
+The self-hosted runners leave the cluster through two shared NAT IPs.
+GitHub's unauthenticated API limit (60 requests/hour) is per IP, so every
+unauthenticated call from every runner draws on the same small quota.
+`mise install` in `runtimes/base/Dockerfile` calls the GitHub API (release
+lookup, attestation verification); kind lanes failed in "Build and load
+images" with `403 Forbidden: API rate limit exceeded`. Every CI build of a
+mise Dockerfile now passes the job's read-only `GITHUB_TOKEN` as the
+BuildKit secret `github_token` (`docker build --secret
+id=github_token,env=GITHUB_TOKEN`, or build-push-action `secrets:`). The
+mise step mounts it as `GITHUB_TOKEN` for that step only: never an
+ARG/ENV, never in a layer. Without the secret (forks, local builds) the
+build is unauthenticated, as before. Any new tool that calls the GitHub API
+from a self-hosted job should authenticate the same way.
+`tests/ghaworkflows/mise_github_token_test.go` and
+`local/runtime_dockerfiles_test.go` pin both sides.
+
 ### No hosted prerequisites
 
 A heavy job that `needs` a GitHub-hosted job is not even created until

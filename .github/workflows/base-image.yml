@@ -97,6 +97,10 @@ jobs:
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.BASE_IMAGE }},push-by-digest=true,name-canonical=true
           cache-from: type=gha,scope=base-${{ matrix.platform }}
           cache-to: type=gha,scope=base-${{ matrix.platform }},mode=max
+          # Authenticates mise's GitHub API calls (unauthenticated quota is
+          # per egress IP); a BuildKit secret mount, never an image layer.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
 
       - name: Export digest
         if: steps.exists.outputs.exists == 'false'
