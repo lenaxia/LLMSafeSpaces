@@ -83,13 +83,29 @@ func (s *Service) PauseTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 // ResumeTask clears the flag and delivers the RESUME directive to the
 // held session. A survived lease simply continues; a lapsed one parked
 // the row in backlog — it re-enters the FIFO pool now.
-func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOrID, requestID string) (*Task, error) {
+//
+// The merged-PR hold (resume_merged.go): a row that would re-enter the
+// pool whose recorded PR is already merged refuses GuardAlreadyMerged,
+// and one whose recorded PR's merge state cannot be read refuses
+// GuardMergeStateUnknown; either way it stays paused, unless opts.Rerun
+// asks for the re-run explicitly.
+func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOrID, requestID string, opts ResumeOptions) (*Task, error) {
 	t, p, err := s.taskProjectForActor(ctx, actor, taskID, shortIDOrID)
 	if err != nil {
 		return nil, err
 	}
 	if !t.Paused {
 		return nil, &GuardError{Code: GuardPaused, Detail: "the task is not paused"}
+	}
+	if !opts.Rerun && resumeReentersPool(t, time.Now()) {
+		hold, err := s.mergedPRHold(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if hold != nil {
+			s.recordResumeHold(ctx, actor, t, hold)
+			return nil, hold.guard(t.ShortID)
+		}
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "resume_task", itemKind: "task", itemID: t.ID, actor: actor}
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
@@ -100,7 +116,11 @@ func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 		if tag.RowsAffected() == 0 {
 			return nil, &NotFoundError{Item: "task", Identifier: t.ShortID}
 		}
-		return map[string]any{"task_id": t.ID, "paused": false}, nil
+		out := map[string]any{"task_id": t.ID, "paused": false}
+		if opts.Rerun {
+			out["rerun"] = true
+		}
+		return out, nil
 	})
 	if err != nil {
 		return nil, err
