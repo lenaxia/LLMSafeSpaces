@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { workspacesApi } from "../../api/workspaces";
+import { isOrchestratorSession, ORCHESTRATOR_NEEDS_DECISION } from "../../lib/orchestrator";
+import type { OrchestratorDecision } from "../../api/workspaces";
+import { OrchestratorRemovalDialog } from "./OrchestratorRemovalDialog";
 import { workspaceWorkflowApi } from "../../api/workflows";
 import { useConfirmDialog } from "../../hooks/useConfirmDialog";
 import { orgsApi } from "../../api/orgs";
@@ -40,6 +43,7 @@ import {
   Archive,
   KanbanSquare,
   Bot,
+  Ghost,
 } from "lucide-react";
 import { Spinner } from "../ui/Spinner";
 import { BusyIndicator } from "../ui/BusyIndicator";
@@ -82,6 +86,9 @@ export function Sidebar({ onNavigate }: Props) {
   );
   const [renamingWs, setRenamingWs] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<{ wsId: string; sessionId: string; title: string } | null>(null);
+  // The API's 409 orchestrator_delete_needs_decision, as a dialog: the
+  // workspace orchestrator is removed only with a successor or a fresh one.
+  const [orchRemoval, setOrchRemoval] = useState<{ wsId: string; sessionId: string; action: "delete" | "archive" } | null>(null);
 
   const { data: workspaces } = useQuery({
     queryKey: ["workspaces"],
@@ -214,7 +221,11 @@ export function Sidebar({ onNavigate }: Props) {
     },
     // Same feedback contract as the adjacent kebab siblings (force stop,
     // delete): a failed call alerts instead of closing the menu silently.
-    onError: () => {
+    onError: (err: unknown, vars) => {
+      if (needsOrchestratorDecision(err)) {
+        setOrchRemoval({ wsId: vars.wsId, sessionId: vars.sessionId, action: "archive" });
+        return;
+      }
       try { window.alert("Failed to change archive state."); } catch { /* blocked */ }
     },
   });
@@ -336,7 +347,7 @@ export function Sidebar({ onNavigate }: Props) {
               }
               onRenameSession={(sessionId, title) => setRenamingSession({ wsId: ws.id, sessionId, title })}
               onAbortSession={(sid) => {
-                workspacesApi.abortSession(ws.id, sid)
+                workspacesApi.abortSession(ws.id, sid, { force: true })
                   .catch(() => {
                     try { window.alert("Failed to force stop session."); } catch { /* blocked */ }
                   });
@@ -351,9 +362,14 @@ export function Sidebar({ onNavigate }: Props) {
                     workspacesApi.deleteSession(ws.id, sid)
                       .catch((err: unknown) => {
                         if (err instanceof ApiClientError && err.status === 404) return;
+                        if (needsOrchestratorDecision(err)) {
+                          setOrchRemoval({ wsId: ws.id, sessionId: sid, action: "delete" });
+                          return "needs-decision" as const;
+                        }
                         throw err;
                       })
-                      .then(() => {
+                      .then((outcome) => {
+                        if (outcome === "needs-decision") return;
                         queryClient.invalidateQueries({ queryKey: ["sessions", ws.id] });
                         if (sid === sessionId) {
                           navigate(`/chat/${ws.id}`);
@@ -404,6 +420,31 @@ export function Sidebar({ onNavigate }: Props) {
         </div>
       </div>
       {confirmDialog}
+      {orchRemoval && (
+        <OrchestratorRemovalDialog
+          open
+          onOpenChange={(o) => { if (!o) setOrchRemoval(null); }}
+          action={orchRemoval.action}
+          sessionId={orchRemoval.sessionId}
+          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", orchRemoval.wsId])?.sessions ?? []}
+          onDecide={(decision: OrchestratorDecision) => {
+            const { wsId, sessionId: sid, action } = orchRemoval;
+            setOrchRemoval(null);
+            const call = action === "delete"
+              ? workspacesApi.deleteSession(wsId, sid, decision)
+              : workspacesApi.setSessionArchived(wsId, sid, true, decision);
+            call
+              .then(() => {
+                queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
+                queryClient.invalidateQueries({ queryKey: ["orchestrator", wsId] });
+                if (action === "delete" && sid === sessionId) navigate(`/chat/${wsId}`);
+              })
+              .catch(() => {
+                try { window.alert(`Failed to ${action} the orchestrator session.`); } catch { /* blocked */ }
+              });
+          }}
+        />
+      )}
     </aside>
   );
 }
@@ -825,16 +866,34 @@ function WorkspaceSessionList({
     refetchOnWindowFocus: true,
   });
 
+  // Session anti-entropy S5: the orphaned rows (history-bearing rows the
+  // reconcile pass confirmed gone at the harness — out of the quota,
+  // purgeable). Own cache key, NOT under ["sessions", wsId] (the
+  // SessionQuotaStrip rationale: consumers read every ["sessions", *]
+  // entry as the session-list shape). They leave the main list and the
+  // Archived group for the "Orphaned (n)" group below.
+  const { data: orphaned } = useQuery({
+    queryKey: ["session-orphans", workspaceId],
+    queryFn: () => workspacesApi.getOrphanedSessions(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+  const orphanedSessions = useMemo(() => orphaned?.sessions ?? [], [orphaned]);
+
   const mergedSessions = useMemo(() => {
-    if (!sessions || !sessionOrigins || sessionOrigins.length === 0) {
-      return sessions;
+    const orphanIds = new Set(orphanedSessions.map((s) => s.id));
+    const listed = orphanIds.size > 0 ? sessions?.filter((s) => !orphanIds.has(s.id)) : sessions;
+    if (!listed || !sessionOrigins || sessionOrigins.length === 0) {
+      return listed;
     }
     const originMap = new Map(sessionOrigins.map((o) => [o.sessionId, o.origin]));
-    return sessions.map((s) => ({
+    return listed.map((s) => ({
       ...s,
       origin: originMap.get(s.id) || s.origin,
     }));
-  }, [sessions, sessionOrigins]);
+  }, [sessions, sessionOrigins, orphanedSessions]);
 
   // S36.5: Subscribe to workspace status cache (populated by ChatPage poller)
   // to show per-session context usage indicators. staleTime:Infinity + enabled:false
@@ -1014,6 +1073,8 @@ function WorkspaceSessionList({
   // deliberate friction. Expanding requires a human click; nothing
   // auto-expands it (not even selecting an archived session).
   const [archivedExpanded, setArchivedExpanded] = useState(false);
+  // S5: the Orphaned group is collapsed by default, like Archived.
+  const [orphanedExpanded, setOrphanedExpanded] = useState(false);
 
   // #1966/rulings 6+7: the Workers group is collapsed by default
   // (the group IS the decluttering), but — unlike Archived — a live
@@ -1163,6 +1224,15 @@ function WorkspaceSessionList({
           )}
         </div>
       )}
+
+      {orphanedSessions.length > 0 && (
+        <OrphanedGroup
+          workspaceId={workspaceId}
+          sessions={orphanedSessions}
+          expanded={orphanedExpanded}
+          onToggleExpand={() => setOrphanedExpanded((v) => !v)}
+        />
+      )}
     </div>
   );
 }
@@ -1233,6 +1303,14 @@ function SessionTreeRow({
   // A group root (rootLevel) is top-level in the indicator sense even
   // though it renders indented at depth 1 — see SessionTreeRowProps.
   const isTopLevel = depth === 0 || rootLevel;
+  const queryClient = useQueryClient();
+  const { data: orchestrator } = useQuery({
+    queryKey: ["orchestrator", workspaceId],
+    queryFn: () => workspacesApi.getOrchestrator(workspaceId),
+    enabled: !!workspaceId,
+    staleTime: 60_000,
+  });
+  const isOrchestrator = isOrchestratorSession(orchestrator, s.id);
   const rowStatus: SessionDisplayStatus =
     isTopLevel && pendingIndicatorIds.has(s.id) ? "pending_input"
     : status === "pending_input" ? "busy"
@@ -1253,6 +1331,18 @@ function SessionTreeRow({
   }
 
   const kebabItems: KebabMenuItem[] = [
+    ...(isTopLevel && !s.archived && !isOrchestrator && (!s.origin || s.origin === "manual" || s.origin === "api")
+      ? [{
+          label: "Make workspace orchestrator",
+          onClick: () => {
+            workspacesApi.setOrchestrator(workspaceId, s.id)
+              .then(() => queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] }))
+              .catch(() => {
+                try { window.alert("Failed to move the orchestrator role."); } catch { /* blocked */ }
+              });
+          },
+        }]
+      : []),
     {
       label: "Copy link",
       onClick: () => navigator.clipboard.writeText(`${window.location.origin}/chat/${workspaceId}/${s.id}`),
@@ -1339,6 +1429,15 @@ function SessionTreeRow({
           >
             {title}
           </span>
+          {isOrchestrator && (
+            <span
+              className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase text-emerald-600 bg-emerald-600/10"
+              title="Workspace orchestrator: role:orchestrator messages land here; deleting or archiving it asks who takes over"
+              data-testid="orchestrator-badge"
+            >
+              orchestrator
+            </span>
+          )}
           {s.origin && s.origin !== "manual" && (
             <span
               className="flex-shrink-0 rounded px-1 text-[9px] font-medium uppercase"
@@ -1481,6 +1580,83 @@ function ArchivedGroup({
   );
 }
 
+interface OrphanedGroupProps {
+  workspaceId: string;
+  /** The orphaned rows (GET /sessions/orphaned), oldest confirmation first. */
+  sessions: SessionListItem[];
+  expanded: boolean;
+  onToggleExpand: () => void;
+}
+
+/**
+ * Session anti-entropy S5: "Orphaned (n)" — history-bearing sessions the
+ * agent no longer has (the reconcile pass confirmed each one gone by ID
+ * on several passes). They no longer count toward the session limit.
+ * The rows are informational (there is nothing left to open); the
+ * group's one-click Purge removes them all. The server re-probes every
+ * row before it deletes it, so a session that came back is skipped.
+ */
+function OrphanedGroup({ workspaceId, sessions, expanded, onToggleExpand }: OrphanedGroupProps) {
+  const queryClient = useQueryClient();
+  const purge = useMutation({
+    mutationFn: () => workspacesApi.purgeOrphanedSessions(workspaceId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["session-orphans", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["session-quota", workspaceId] });
+    },
+  });
+  return (
+    <div className="mt-0.5" data-testid="orphaned-group">
+      <div className="group flex items-center rounded-md transition-colors hover:bg-accent/50">
+        <button
+          onClick={onToggleExpand}
+          className="flex flex-1 items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground"
+          aria-label={expanded ? "Collapse orphaned sessions" : "Expand orphaned sessions"}
+          aria-expanded={expanded}
+          title="Sessions the agent no longer has. They keep their history entry until purged and do not count toward the session limit."
+        >
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 flex-shrink-0" />
+          ) : (
+            <ChevronRight className="h-3 w-3 flex-shrink-0" />
+          )}
+          <Ghost className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate text-muted-foreground/80">Orphaned ({sessions.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => purge.mutate()}
+          disabled={purge.isPending}
+          className="mr-1 flex-shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          data-testid="orphaned-purge"
+          aria-label="Purge orphaned sessions"
+        >
+          {purge.isPending ? "Purging…" : "Purge"}
+        </button>
+      </div>
+      {purge.isError && (
+        <div className="px-2 py-0.5 text-xs text-destructive" data-testid="orphaned-purge-error">
+          Purge failed — try again.
+        </div>
+      )}
+      {expanded &&
+        sessions.map((session) => (
+          <div
+            key={session.id}
+            className="flex items-center gap-1 px-2 py-1 pl-6 text-sm text-muted-foreground/70"
+            data-testid="orphaned-session"
+            title={session.title || session.id}
+          >
+            <MessageSquareText className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">{sessionDisplayTitle(session.title, session.lastMessageAt)}</span>
+            <span className="flex-shrink-0 text-xs text-muted-foreground/50">{session.messageCount}</span>
+          </div>
+        ))}
+    </div>
+  );
+}
+
 interface WorkersGroupProps {
   /** Worker-provenance root nodes, activity-sorted (their subagent subtrees attached). */
   nodes: SessionTreeNode[];
@@ -1594,4 +1770,9 @@ function WorkersGroup({
         ))}
     </>
   );
+}
+
+/** The API refused to remove the workspace orchestrator without a decision. */
+function needsOrchestratorDecision(err: unknown): boolean {
+  return err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION;
 }

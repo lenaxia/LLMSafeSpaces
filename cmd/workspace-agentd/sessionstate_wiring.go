@@ -935,13 +935,26 @@ type opencodeActor struct {
 func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
 	switch a := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
+		// Force and the stop escalation (tsk-ember-pelican-supports) are
+		// pi's: there the child serving a session is its own process and
+		// killing it stops that session only. opencode serves EVERY
+		// session from one process, and its abort is handled by its HTTP
+		// server, not by the turn's tool call, so a busy tool never
+		// blocks it. Killing opencode would stop every session in the
+		// workspace; a wedged opencode process is the process-wide
+		// restart's job (the #2045 admission canary, the #2761 stall
+		// watchdog's escalation). Force is therefore answered with the
+		// normal abort, and the outcome says so.
+		done := &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED,
+		}}}
 		// The seam's Abort (the 2.x interrupt route). I7:
 		// non-destructive by construction — this interrupts the harness
 		// turn only; ledger/entry states are never touched here.
 		if err := o.seamV2().Abort(ctx, sessionID); err != nil {
 			return nil, seamErrToConnect(err)
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return done, nil
 
 	case *abiv1.ActionRequest_SwitchModel:
 		m := a.SwitchModel.GetModel()

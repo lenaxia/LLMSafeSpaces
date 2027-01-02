@@ -817,7 +817,7 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "board_heartbeat",
-			Description: "The lease-nudge RESPONSE channel: call it ONCE, immediately, when a BOARD LEASE NUDGE message tells you your claim has gone quiet — responding first clears the wedge clock before you run any long command. There is NO periodic heartbeat discipline: a heartbeat on a story carrying no live nudge does NOT extend the lease (liveness is platform-observed — a session streaming or tool-calling for an hour never trips; a silent one is nudged, not reclaimed). Pass observedProgressAt (RFC 3339, your latest progress watermark — a future-stamped value beyond 2m of the server clock rejects; within it the server clamps). Requires the claim token from your charter envelope. A 409 with code claim_token means the claim is no longer yours (lease lapsed and was reclaimed, the story reached a terminal stage, or already moved) — STOP working the story and re-read it with board_read; retrying the heartbeat cannot help.",
+			Description: "The lease-nudge RESPONSE channel: call it ONCE, immediately, when a BOARD LEASE NUDGE message tells you your claim has gone quiet — responding first clears the wedge clock before you run any long command. There is NO periodic heartbeat discipline: a heartbeat on a story carrying no live nudge does NOT extend the lease (liveness is platform-observed — a session streaming or tool-calling for an hour never trips; a silent one is nudged, not reclaimed). Pass observedProgressAt (RFC 3339, your latest progress watermark — a future-stamped value beyond 2m of the server clock rejects; within it the server clamps). Requires the claim token from your charter envelope. A 409 with code claim_token means the claim is no longer yours (lease lapsed and was reclaimed, the story reached a terminal stage, or already moved) — STOP working the story and re-read it with board_read; retrying the heartbeat cannot help. A 409 with code claim_reaped means the platform reaped your claim (the answer names when and why) and re-queued the story — STOP; the next claim picks it up.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"claimToken":         map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard)"},
 				"observedProgressAt": map[string]any{"type": "string", "description": "RFC 3339 timestamp of your latest progress (last message/tool activity) — the response's stamp; the server clamps future stamps"},
@@ -851,7 +851,7 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "board_move_stage",
-			Description: "Move a story's stage (the REST wire term is 'task') — the worker's forward writes when you hold a claim token, or the manager-grade move when you don't. WORKER (claimToken present, your claimed story): in_progress → in_review when your work is done (attach evidenceUrl — the artifact link for this transition: PR, build, doc); a manager review bounce (in_review → in_progress) re-arms a fresh claim and worker (a reviewer's fail VERDICT re-queues to backlog instead); → done requires ALL acceptance criteria met + evidenceUrl and is the reviewer's move, not yours; a pending_input-flagged row answers a SAME-STAGE move (in_progress → in_progress) with the SETTER'S RETRACTION — the in-place clear: the flag lifts, your claim/lease/attempts untouched, work resumes (worker-set flags only; a manager-set park refuses). MANAGER (no claimToken — any in-workspace session, spawned workers included; the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates): the full legal manager set including the pending_input exits (→ in_progress re-claims, → backlog re-queues — the ONE attempts reset) and failed (the failure terminus 000050: attempts exhaustion and the lease wedge verdict land there; re-arm via board_rearm_story) — the pending_input freeze-out class (#1832) is gone; 000050: pending_input is a FLAG not a stage — the literal SETS the awaiting-input flag (row keeps its real stage) and the exits CLEAR it; a frozen row's refusals and board_read's pendingInputExit field NAME these paths. A 409 with code claim_token means the claim is no longer yours — STOP and re-read the story with board_read. The story's stage machine arbitrates every move server-side; on refusal the response carries the authoritative row.",
+			Description: "Move a story's stage (the REST wire term is 'task') — the worker's forward writes when you hold a claim token, or the manager-grade move when you don't. WORKER (claimToken present, your claimed story): in_progress → in_review when your work is done (attach evidenceUrl — the artifact link for this transition: PR, build, doc); a manager review bounce (in_review → in_progress) re-arms a fresh claim and worker (a reviewer's fail VERDICT re-queues to backlog instead); → done requires ALL acceptance criteria met + evidenceUrl and is the reviewer's move, not yours; a pending_input-flagged row answers a SAME-STAGE move (in_progress → in_progress) with the SETTER'S RETRACTION — the in-place clear: the flag lifts, your claim/lease/attempts untouched, work resumes (worker-set flags only; a manager-set park refuses). MANAGER (no claimToken — any in-workspace session, spawned workers included; the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates): the full legal manager set including the pending_input exits (→ in_progress re-claims, → backlog re-queues — the ONE attempts reset) and failed (the failure terminus 000050: attempts exhaustion and the lease wedge verdict land there; re-arm via board_rearm_story) — the pending_input freeze-out class (#1832) is gone; 000050: pending_input is a FLAG not a stage — the literal SETS the awaiting-input flag (row keeps its real stage) and the exits CLEAR it; a frozen row's refusals and board_read's pendingInputExit field NAME these paths. A 409 with code claim_token means the claim is no longer yours — STOP and re-read the story with board_read. A 409 with code claim_reaped means the platform reaped your claim (the answer names when, why, and what next) and re-queued the story — STOP working it; the next claim picks it up. The story's stage machine arbitrates every move server-side; on refusal the response carries the authoritative row.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"claimToken":  map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard) — OMIT it only for the manager-grade move (any in-workspace session)"},
 				"toStage":     map[string]any{"type": "string", "description": "Target stage: in_review (work done), in_progress (re-work / the pending_input re-claim exit), done, pending_input (SET the awaiting-input flag — the row keeps its real stage, 000050), backlog (the pending_input re-queue exit clears the flag), failed (the failure terminus)"},
@@ -939,12 +939,14 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "session_archive",
-			Description: "Archive (archived:true) or unarchive (archived:false) a session in this workspace — a PLATFORM-level marker, reversible, never destructive. What archiving does: the session becomes READ-ONLY for the user (their chat sends to it are rejected with a clear 'archived' error; its history stays fully viewable in the UI's Archived group; in-pod agent traffic is NOT blocked). What it does NOT do: delete anything, touch the session's history or files, or stop a running turn. Use when the user asks to tidy up, shelve, or retire a finished session ('archive that old chat'), or to move YOUR OWN finished work out of the way (a completed peer session you created). Unarchiving (archived:false) restores chat instantly. The success reply carries archived_visibility: verified (a post-write read of the archived set confirmed the transition — this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, but listings may lag up to ~15s — do NOT re-archive on unverified, check with session_metadata instead). NOT for deleting — delete_session is the destructive tool; archive first when in doubt. The sessionId comes from session_list / session_metadata.",
+			Description: "Archive (archived:true) or unarchive (archived:false) a session in this workspace — a PLATFORM-level marker, reversible, never destructive. What archiving does: the session becomes READ-ONLY for the user (their chat sends to it are rejected with a clear 'archived' error; its history stays fully viewable in the UI's Archived group; in-pod agent traffic is NOT blocked). What it does NOT do: delete anything, touch the session's history or files, or stop a running turn. Use when the user asks to tidy up, shelve, or retire a finished session ('archive that old chat'), or to move YOUR OWN finished work out of the way (a completed peer session you created). Unarchiving (archived:false) restores chat instantly. The success reply carries archived_visibility: verified (a post-write read of the archived set confirmed the transition — this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, but listings may lag up to ~15s — do NOT re-archive on unverified, check with session_metadata instead). NOT for deleting — delete_session is the destructive tool; archive first when in doubt. Archiving the WORKSPACE ORCHESTRATOR needs the same decision as deleting it (successor or replace=\"fresh\"). The sessionId comes from session_list / session_metadata.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"sessionId": map[string]any{"type": "string", "description": "The session to archive or unarchive (from session_list / session_metadata)"},
 					"archived":  map[string]any{"type": "boolean", "description": "REQUIRED DIRECTION: true = ARCHIVE (make read-only, move to the Archived group); false = UNARCHIVE (restore chat). There is no default — pass it explicitly."},
+					"successor": orchestratorSuccessorSchema,
+					"replace":   orchestratorReplaceSchema,
 				},
 				"required": []string{"sessionId", "archived"},
 			},
@@ -952,11 +954,36 @@ func mcpToolCatalog() []mcpTool {
 		{
 			Name:        "delete_session",
 			Annotations: annot(false, true, false),
-			Description: "PERMANENTLY delete a session from this workspace — HARD DELETE, no undo: the session's transcript disappears from BOTH the platform's index AND the agent's store in this workspace. This is not archive (session_archive is the reversible read-only marker); this is destruction. Use ONLY when the user explicitly asks to delete a session and its history ('delete that chat', 'get rid of it'), or to clean up an empty/accidental session YOU created (a leftover carrier or probe). Always prefer archiving when the user's intent is ambiguous — deletion cannot be undone. Refuses to delete YOUR OWN current session (identified by the platform's injection, or — on pods without the plugin — as the single busy session; its turn — this tool call — is still running; finish the turn and let the user or a peer delete it). The sessionId comes from session_list / session_metadata.",
+			Description: "PERMANENTLY delete a session from this workspace — HARD DELETE, no undo: the session's transcript disappears from BOTH the platform's index AND the agent's store in this workspace. This is not archive (session_archive is the reversible read-only marker); this is destruction. Use ONLY when the user explicitly asks to delete a session and its history ('delete that chat', 'get rid of it'), or to clean up an empty/accidental session YOU created (a leftover carrier or probe). Always prefer archiving when the user's intent is ambiguous — deletion cannot be undone. Refuses to delete YOUR OWN current session (identified by the platform's injection, or — on pods without the plugin — as the single busy session; its turn — this tool call — is still running; finish the turn and let the user or a peer delete it). Deleting the WORKSPACE ORCHESTRATOR (session_get_orchestrator) needs a decision: successor=<session> hands the role over first, or replace=\"fresh\" starts a new orchestrator session first; without one the platform refuses with orchestrator_delete_needs_decision. The sessionId comes from session_list / session_metadata.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"sessionId": map[string]any{"type": "string", "description": "The session to hard-delete (from session_list / session_metadata) — its history is destroyed on both sides"},
+					"successor": orchestratorSuccessorSchema,
+					"replace":   orchestratorReplaceSchema,
+				},
+				"required": []string{"sessionId"},
+			},
+		},
+		{
+			Name:        "session_get_orchestrator",
+			Annotations: annot(true, false, true),
+			Description: "Read THIS workspace's orchestrator: the one session the platform designates as the workspace's orchestrator (every workspace has exactly one). Returns sessionId/shortId, state (set | pending = being provisioned | unset = not yet backfilled), how it last moved (note: designated, provisioned, healed, moved, replaced), and you: true when the CALLING session is the orchestrator. Use it to answer 'am I the orchestrator?' (the Orchestrator role's first check), and to find where role:orchestrator messages land.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+		{
+			Name:        "session_set_orchestrator",
+			Annotations: annot(false, false, true),
+			Description: "Move THIS workspace's orchestrator role to another session (only the CURRENT orchestrator session may call this from inside the workspace; the owner can also move it from the UI). The target must be a top-level session that is not a board worker/reviewer, routine or child session, not archived and not deleted (otherwise orchestrator_ineligible with the reason). Compare-and-set: pass expected (the current orchestrator's id) to refuse if it moved meanwhile (orchestrator_changed). Setting it to the current session is a no-op.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"sessionId": map[string]any{"type": "string", "description": "The session that becomes the workspace orchestrator (id or short name, from session_list / session_metadata)"},
+					"expected":  map[string]any{"type": "string", "description": "Optional: the current orchestrator session id; the move is refused if the pointer no longer holds it"},
 				},
 				"required": []string{"sessionId"},
 			},
@@ -1013,7 +1040,7 @@ func appendSessionBulkTools(tools *[]mcpTool) {
 			// one full single-tool archive: resolve (phrase/alias/raw),
 			// platform write, #1879 post-write visibility.
 			Name:        "session_archive_bulk",
-			Description: "Bulk archive/unarchive (#1836): up to 50 sessions in ONE call — session_archive's batch twin, built for the cleanup sweep (tidying a finished lane's sessions after a multi-agent run). ONE shared archived direction for the whole batch (true = archive every item, false = unarchive every item). Response is a per-item result array [{id, status: done|failed, archived_visibility?, error?}] — partial failures are reported per item, never all-or-nothing; one malformed id sinks only its own item; each id takes the 3-word phrase, an unambiguous title/slug alias, or the raw id (same forms session_archive takes) and echoes verbatim in its row. Idempotent retry: re-submitting the batch (or its failed subset) is safe — an already-archived session returns done again, NOT a conflict. Done rows carry archived_visibility verified (the shared post-write read confirmed every transition and this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, listings may lag up to ~15s — check session_metadata, do NOT re-archive on unverified). NOT for deleting — session_delete_bulk is the destructive batch twin; archive first when in doubt. Over 50 items refuses the whole call.",
+			Description: "Bulk archive/unarchive (#1836): up to 50 sessions in ONE call — session_archive's batch twin, built for the cleanup sweep (tidying a finished lane's sessions after a multi-agent run). ONE shared archived direction for the whole batch (true = archive every item, false = unarchive every item). Response is a per-item result array [{id, status: done|failed, archived_visibility?, error?}] — partial failures are reported per item, never all-or-nothing; one malformed id sinks only its own item; each id takes the 3-word phrase, an unambiguous title/slug alias, or the raw id (same forms session_archive takes) and echoes verbatim in its row. Idempotent retry: re-submitting the batch (or its failed subset) is safe — an already-archived session returns done again, NOT a conflict. Done rows carry archived_visibility verified (the shared post-write read confirmed every transition and this pod's listings reflect it immediately) or unverified (the confirmation could not be read or disagreed; the state still holds, listings may lag up to ~15s — check session_metadata, do NOT re-archive on unverified). NOT for deleting — session_delete_bulk is the destructive batch twin; archive first when in doubt. Over 50 items refuses the whole call. Archiving the WORKSPACE ORCHESTRATOR is refused per item (orchestrator_needs_decision — use session_archive with successor or replace=\"fresh\").",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1029,7 +1056,7 @@ func appendSessionBulkTools(tools *[]mcpTool) {
 			// guard and the absence≡miss≡foreign rendering are per item.
 			Name:        "session_delete_bulk",
 			Annotations: annot(false, true, false),
-			Description: "Bulk hard-delete (#1836): up to 50 sessions in ONE call — delete_session's batch twin, for carrier/probe cleanup after a multi-agent run. HARD DELETE, no undo: every destroyed transcript disappears from BOTH the platform's index and the agent's store. Response is a per-item result array [{id, status: done|failed, error?}] — partial failures per item, never all-or-nothing; one malformed id sinks only its own item; each id takes the same forms delete_session takes and echoes verbatim. YOUR OWN current session is refused per item (self_delete_refused — finish your turn; the rest of the batch still processes). Idempotent retry for a destructive batch: re-submitting is safe; a session a prior submit already deleted, a mistyped id, and a session outside this workspace all render the SAME not_found item (absence is the done state — rendering it done would fabricate outcomes and leak existence; never a conflict). Use ONLY when the user explicitly asks to delete multiple sessions' history, or to clean up empty/accidental sessions YOU created; prefer session_archive_bulk when intent is ambiguous. Over 50 items refuses the whole call.",
+			Description: "Bulk hard-delete (#1836): up to 50 sessions in ONE call — delete_session's batch twin, for carrier/probe cleanup after a multi-agent run. HARD DELETE, no undo: every destroyed transcript disappears from BOTH the platform's index and the agent's store. Response is a per-item result array [{id, status: done|failed, error?}] — partial failures per item, never all-or-nothing; one malformed id sinks only its own item; each id takes the same forms delete_session takes and echoes verbatim. YOUR OWN current session is refused per item (self_delete_refused — finish your turn; the rest of the batch still processes). The WORKSPACE ORCHESTRATOR is refused per item (orchestrator_needs_decision — use delete_session with successor or replace=\"fresh\"). Idempotent retry for a destructive batch: re-submitting is safe; a session a prior submit already deleted, a mistyped id, and a session outside this workspace all render the SAME not_found item (absence is the done state — rendering it done would fabricate outcomes and leak existence; never a conflict). Use ONLY when the user explicitly asks to delete multiple sessions' history, or to clean up empty/accidental sessions YOU created; prefer session_archive_bulk when intent is ambiguous. Over 50 items refuses the whole call.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1355,7 +1382,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	// (mcp_harness_tools.go) — split out to keep this switch's budget.
 	// tsk-rainy-gondola-exhales: + workspace_storage_report / _gc
 	// (opencode_storage.go), split out for the same budget.
-	if out, handled, err := dispatchSplitOutTool(ctx, name, args); handled {
+	// tsk-junior-henna-wounds: + session_get/set_orchestrator
+	// (mcp_orchestrator.go).
+	if out, handled, err := dispatchSplitOutTool(ctx, password, name, args); handled {
 		return out, err
 	}
 	switch name {
@@ -1571,7 +1600,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		if !ok {
 			return "", fmt.Errorf("archived (boolean) is required: true = archive, false = unarchive — no default")
 		}
-		return mcpSessionArchive(ctx, password, sessionID, archived)
+		return mcpSessionArchiveDecision(ctx, password, sessionID, archived, orchestratorDecisionArgs(args))
 	case "session_archive_bulk":
 		// #1836: the batch twin. The direction is batch-level (ONE
 		// shared boolean — per-item direction would be N single
@@ -1589,7 +1618,8 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	case "delete_session":
 		sessionID := argStr(args, "sessionId")
 		injected, _ := args["lsp_injected_session"].(string)
-		return mcpDeleteSession(ctx, password, sessionID, injected)
+		return mcpDeleteSessionDecision(ctx, password, sessionID, injected, orchestratorDecisionArgs(args))
+
 	case "session_delete_bulk":
 		refs, ok := argSlice(args, "sessionIds")
 		if !ok {

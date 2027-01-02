@@ -424,7 +424,7 @@ func TestExecuteRoutine_EphemeralDelete_NilEffects_NonFatal(t *testing.T) {
 // durable tombstone + row delete) over the REAL sessionindex.Service.
 func TestExecuteRoutine_EphemeralCarrier_SessionIndexIntegrationToZero(t *testing.T) {
 	db := &mocks.MockDatabaseService{}
-	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_e2e_carrier", "opencode").Return("oc-e2e00001", nil)
+	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_e2e_carrier", mock.Anything).Return("oc-e2e00001", nil)
 	db.On("UpsertSessionTitle", mock.Anything, "ws-1", "ses_e2e_carrier", mock.Anything).Return(nil)
 	db.On("UpsertSessionMessage", mock.Anything, "ws-1", "ses_e2e_carrier", mock.AnythingOfType("time.Time")).Return(nil)
 	db.On("TombstoneSessionTree", mock.Anything, "ws-1", "ses_e2e_carrier").Return([]string{"ses_e2e_carrier"}, nil)
@@ -432,7 +432,9 @@ func TestExecuteRoutine_EphemeralCarrier_SessionIndexIntegrationToZero(t *testin
 	require.NoError(t, index.Start())
 
 	// The live event bridge's mint during the carrier's brief life.
-	index.Register(context.Background(), "ws-1", "ses_e2e_carrier", "opencode")
+	_, err := index.Create(context.Background(), "ws-1", "ses_e2e_carrier",
+		types.SessionBirth{Evidence: types.SessionEvidencePod, Harness: "opencode"})
+	require.NoError(t, err)
 	require.NoError(t, index.UpsertTitle(context.Background(), "ws-1", "ses_e2e_carrier", "Reply OK"))
 	index.RecordMessage("ws-1", "ses_e2e_carrier", "", time.Now().UTC())
 

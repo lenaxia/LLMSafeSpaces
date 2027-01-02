@@ -20,6 +20,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
+	abi "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -721,7 +722,8 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 			}
 		}
 	}
-	if err := h.actAbort(c.Request.Context(), wid, sid, pre); err != nil {
+	ir, err := h.actAbort(c.Request.Context(), wid, sid, pre)
+	if err != nil {
 		var cce *connectCodeError
 		if errors.As(err, &cce) && cce.code == "failed_precondition" {
 			// The view was stale: the targeted turn already ended. Not an
@@ -734,6 +736,21 @@ func (h *ProxyHandler) AbortSession(c *gin.Context) {
 		return
 	}
 	h.recordActivityIfTracked(wid)
+	if ir.GetLatched() {
+		// The stop is accepted but nothing was aborted yet: the turn being
+		// admitted is aborted as it goes live. The client says so instead
+		// of reading this as "stopped" (tsk-basic-abbey-rambles).
+		c.JSON(http.StatusAccepted, gin.H{"latched": true})
+		return
+	}
+	if ir.GetOutcome() == abi.InterruptOutcome_INTERRUPT_OUTCOME_KILLED {
+		// tsk-ember-pelican-supports: the agent process did not complete
+		// the abort in time (or the stop was forced) and was killed. The
+		// turn is stopped; the response says how.
+		_, detail := stopOutcomeReport(ir, pre.Force)
+		c.JSON(http.StatusOK, gin.H{"outcome": stopOutcomeKilled, "detail": detail})
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 
@@ -748,10 +765,21 @@ func (h *ProxyHandler) DeleteSession(c *gin.Context) {
 	// Workspace resolution (404/503/ceiling) — cluster-consistent since
 	// the #828 final batch; the pre-final skip was a batch-2 omission
 	// surfaced when its coincidental guard-503 pin disappeared.
+	decision, ok := RemovalDecision(c)
+	if !ok {
+		return
+	}
 	if _, ok := h.resolveWorkspaceForAdapter(c, workspaceID); !ok {
 		return
 	}
 	defer h.releaseConnection(workspaceID)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator is never
+	// deleted without a decision (successor= moves the role first,
+	// replace=fresh provisions a new one first; otherwise a typed 409).
+	if !h.GuardOrchestratorRemoval(c, workspaceID, sid, decision) {
+		return
+	}
 
 	// Delegate the write (Act, #1372 S1), then run the post-delete side effects
 	// (tombstone, session index cleanup, SSE tombstone publish).
