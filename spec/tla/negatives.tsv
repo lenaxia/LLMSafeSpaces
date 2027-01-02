@@ -57,4 +57,12 @@ NEG_RuntimeSnapshotUnion      AE_SessionRuntime      NoZombieAsk
 NEG_OrdinalPlainMax           PresenceOrdinal  ActivityAlwaysAdvances
 NEG_OrdinalDecreasesOnRestart PresenceOrdinal  PublishedNeverDecreases
 NEG_IdleOnReadError           PresenceOrdinal  NoIdleOnReadError
+NEG_DeleteWithoutSuccessor    WorkspaceOrchestrator  OrchestratorPresent
+NEG_JanitorDeletesOrch        WorkspaceOrchestrator  NoSilentCleanup
+NEG_HealOnIndeterminate       WorkspaceOrchestrator  NoHealOnIndeterminate
+NEG_DesignateBoardSession     WorkspaceOrchestrator  PtrEligible
+NEG_FreshDeletesFirst         WorkspaceOrchestrator  OrchestratorPresent
+NEG_NoProvisionRetry          WorkspaceOrchestrator  EventuallyLive
 NEG_ReapAfterHeartbeat        StaleLeaseReap   NoReapOfFreshHeartbeat
+NEG_ResumeNoMergedCheck       ResumeDispatch   HoldSound
+NEG_ResumeNoHostFailOpen      ResumeDispatch   HoldSound

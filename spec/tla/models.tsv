@@ -43,4 +43,7 @@ MC_AE_WorkspaceLifecycle    15730     21000         100
 MC_AE_SessionRuntime        10938     14500         100
 MC_PresenceOrdinal         1934      2600          100
 MC_RequeueFairness          448       600           100
+MC_WorkspaceOrchestrator   4874      6400          100
 MC_StaleLeaseReap          311       410           100
+MC_ResumeDispatch          2704      3500          100
+MC_ResumeDispatchNoHost    3136      4100          100   ResumeDispatch

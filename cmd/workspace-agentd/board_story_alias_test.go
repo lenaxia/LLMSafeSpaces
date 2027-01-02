@@ -321,3 +321,24 @@ func TestBoardStoryAlias_LegacyKeyNoticeRidesErrors(t *testing.T) {
 	assert.Contains(t, texts[1], "DEPRECATED")
 	assert.Contains(t, texts[1], "storyId")
 }
+
+// TestBoardResumeStory_RerunRidesTheWire: board_resume_story forwards
+// the explicit rerun lever (the merged-PR hold's override) in the wire
+// body; omitted, no rerun is sent.
+func TestBoardResumeStory_RerunRidesTheWire(t *testing.T) {
+	api, rec := newAutomationAPI(t, 200, `{"short_id":"tsk-aaaa1111","paused":false}`)
+	setupRenameWorkspaceEnv(t, api)
+
+	_, isError := aliasWindowCall(t, "board_resume_story", map[string]any{"storyId": "tsk-aaaa1111", "rerun": true})
+	require.False(t, isError)
+	assert.Equal(t, "/internal/v1/automation/board/tasks/tsk-aaaa1111/resume", rec.path)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rec.body), &body))
+	assert.Equal(t, true, body["rerun"], "rerun reaches the platform seam")
+
+	_, isError = aliasWindowCall(t, "board_resume_story", map[string]any{"storyId": "tsk-aaaa1111"})
+	require.False(t, isError)
+	body = nil
+	require.NoError(t, json.Unmarshal([]byte(rec.body), &body))
+	assert.NotContains(t, body, "rerun", "no rerun unless asked")
+}

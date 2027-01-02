@@ -241,6 +241,7 @@ POST	/internal/v1/automation/workspace/refresh	credential	-	pod ServiceAccount t
 POST	/internal/v1/pod-bootstrap	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 POST	/internal/v1/session-archive	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 POST	/internal/v1/session-delete	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
+POST	/internal/v1/session-orchestrator	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity; only the current orchestrator session may move the pointer (ProxyHandler.setOrchestrator, proxy_orchestrator.go)
 POST	/internal/v1/session-register	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 POST	/internal/v1/workspace-rename	credential	-	pod ServiceAccount token (K8s TokenReview per request); the owner/workspace is resolved from the pod identity
 PUT	/api/v1/admin/agent-roles/:id	platform-admin	-
@@ -277,6 +278,7 @@ PUT	/api/v1/workspaces/:id/dev-preview	workspace	-
 PUT	/api/v1/workspaces/:id/env	workspace	-
 PUT	/api/v1/workspaces/:id/harness	workspace	-
 PUT	/api/v1/workspaces/:id/model	workspace	-
+PUT	/api/v1/workspaces/:id/orchestrator	workspace	-
 PUT	/api/v1/workspaces/:id/prompt	workspace	-
 PUT	/api/v1/workspaces/:id/sessions/:sessionId/archived	workspace	-
 PUT	/api/v1/workspaces/:id/sessions/:sessionId/seen	workspace	-

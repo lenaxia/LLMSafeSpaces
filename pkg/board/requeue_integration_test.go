@@ -141,7 +141,7 @@ func (s *BoardSuite) TestVerdictRequeue_AtCapToBacklogThenNextPickResumesImpleme
 	implementer, reviewerTok := s.rigToReview(r, ws, a)
 	ch := r.claimNext(s, ws) // fills the project's one slot
 	s.Require().Equal(holder.ID, ch.TaskID)
-	_, err = r.svc.ResumeTask(ctx, s.owner(), "", older.ShortID, "")
+	_, err = r.svc.ResumeTask(ctx, s.owner(), "", older.ShortID, "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	s.Require().Equal(1, s.slotsFor(s.healthNow(), p).InUse, "the project is AT worker_slots")
 	before := s.rawTask(a.ID)

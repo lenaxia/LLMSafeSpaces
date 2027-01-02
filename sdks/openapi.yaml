@@ -787,6 +787,67 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/orchestrator:
+    get:
+      tags: [workspaces]
+      summary: Get the workspace orchestrator
+      description: >
+        Every workspace has exactly one orchestrator session, recorded as a
+        pointer on the workspace. state is set, pending (being provisioned)
+        or unset (a pre-release workspace not yet backfilled).
+      operationId: getWorkspaceOrchestrator
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The orchestrator pointer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceOrchestrator"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [workspaces]
+      summary: Move the workspace orchestrator role to a session
+      description: >
+        Compare-and-set. The target must be a top-level session that is not
+        board-, routine- or workflow-owned, not archived and not deleted.
+      operationId: setWorkspaceOrchestrator
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId:
+                  type: string
+                expected:
+                  type: string
+                  description: The current pointer value; the move is refused (409 orchestrator_changed) if it no longer holds
+      responses:
+        "200":
+          description: The new pointer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceOrchestrator"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The pointer moved meanwhile (code orchestrator_changed, current)
+        "422":
+          description: The session is ineligible (code orchestrator_ineligible, reason)
   /workspaces/{id}/agent-role:
     get:
       tags: [workspaces]
@@ -921,6 +982,19 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+        - name: successor
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
+          schema:
+            type: string
+        - name: replace
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
+          schema:
+            type: string
+            enum: [fresh]
       requestBody:
         required: true
         content:
@@ -939,6 +1013,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
+        "422":
+          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "503":
@@ -1519,6 +1597,19 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+        - name: successor
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
+          schema:
+            type: string
+        - name: replace
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
+          schema:
+            type: string
+            enum: [fresh]
       responses:
         "204":
           description: Session deleted (no body)
@@ -1533,6 +1624,10 @@ paths:
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
+        "422":
+          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "502":
@@ -6118,9 +6213,31 @@ paths:
         Clears the flag and delivers the RESUME directive — the held
         session continues if its lease survived; a lapsed one re-enters
         the FIFO pool (a fresh worker claims it).
+
+        Merged-PR hold: a story that would re-enter the pool whose
+        recorded PR (its `pr:N` tag, its salvage pointer's PR, or its
+        latest `pr_merged`/`ci_green` event-wait) is already merged
+        refuses 409 `already_merged` and stays paused. One whose
+        recorded PR's merge state cannot be read (no PR host installed,
+        or a host error) fails closed: 409 `merge_state_unknown`, also
+        paused. Close it as done, or resume with `rerun: true` to
+        dispatch a fresh worker anyway. A story with no PR record
+        resumes exactly as before.
       operationId: resumeBoardTask
       parameters:
         - $ref: "#/components/parameters/BoardTaskId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                rerun:
+                  type: boolean
+                  description: Explicit re-run past the merged-PR hold (already_merged or merge_state_unknown; default false).
       responses:
         "200":
           description: Resumed story
@@ -11152,6 +11269,23 @@ components:
       name: Authorization
       description: "lsp_ prefixed API key in Bearer format (e.g. Bearer lsp_abc123...)"
   schemas:
+    WorkspaceOrchestrator:
+      type: object
+      required: [state]
+      properties:
+        sessionId:
+          type: string
+        shortId:
+          type: string
+        state:
+          type: string
+          enum: [set, pending, unset]
+        note:
+          type: string
+          description: How the pointer last moved (designated, provisioned, healed, moved, replaced)
+        changedAt:
+          type: string
+          format: date-time
     UserPrompt:
       type: object
       required: [id, name, content, createdAt, updatedAt]

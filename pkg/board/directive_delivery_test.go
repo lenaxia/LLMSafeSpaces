@@ -122,7 +122,7 @@ func (s *BoardSuite) TestKill_2046_TaskDirectiveAuditTrail() {
 		"the event id is sentinel-keyed on task + audit id")
 
 	// Resume in-flight: resume delivered + audited.
-	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "")
+	_, err = s.svc.ResumeTask(context.Background(), s.owner(), t1.ID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	require.Len(s.T(), msg.calls, 2)
 	s.Equal(board.DirectiveResume, msg.calls[1].d.Kind)
