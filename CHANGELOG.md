@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Trigger gate scripts can message a session directly, with no LLM call**
+  (tsk-junior-henna-wounds B+C). A gate may return `{"proceed": false, "send":
+  {"to", "message"}}`. `to` is a session id or short name in the trigger's own
+  workspace, or `role:orchestrator` (resolved at delivery). The outcome is
+  recorded on the fire. A permanently gone destination (deleted session, gone
+  workspace) fails the fire and disables the trigger at once with a
+  `disabledReason` (migration 000079), shown by `trigger_list` and the Triggers
+  page. Temporary failures (`orchestrator_pending`, an indeterminate lookup,
+  delivery errors) keep the trigger enabled. Docs: gate-script-patterns Pattern 6.
+
 ### Changed
 
 - agentd sidecar mode now runs US-72.4 relay liveness, started from the
@@ -457,16 +467,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
-- **Trigger gate scripts can message a session directly, with no LLM call**
-  (tsk-junior-henna-wounds B+C). A gate may return `{"proceed": false, "send":
-  {"to", "message"}}`. `to` is a session id or short name in the trigger's own
-  workspace, or `role:orchestrator` (resolved at delivery). The outcome is
-  recorded on the fire. A permanently gone destination (deleted session, gone
-  workspace) fails the fire and disables the trigger at once with a
-  `disabledReason` (migration 000079), shown by `trigger_list` and the Triggers
-  page. Temporary failures (`orchestrator_pending`, an indeterminate lookup,
-  delivery errors) keep the trigger enabled. Docs: gate-script-patterns Pattern 6.
-
 - **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
   The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
   by compare-and-set. New workspaces start `pending` and get a fresh session once
