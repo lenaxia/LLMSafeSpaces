@@ -291,52 +291,6 @@ func (r opencodeStoreReader) fetchPermissionList(ctx context.Context) ([]*agent.
 	return fetchList(ctx, r.client, "/permission", unwrapBareItemList, (&opencode.Dialect{}).ParsePermissionListItem)
 }
 
-// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
-// §3.4, lane 1): the DURABLE harness event table's own counts for one
-// session — TOOL-part events (the #2130 reaction class: every persisted
-// tool call rides a typed part in its message) and assistant messages
-// (the turn-boundary proxy: one completed assistant message per turn).
-// The boot re-derivation anchors reaction_seq/turn_seq on these counts
-// so ordinals stay valid across agentd restarts — never a process
-// counter.
-//
-// Bounded by the CountMessages discipline (500/page × 40 pages); a
-// page-budget exhaustion is an UNPROVEN count (error) — the caller
-// keeps the row in the boot rule's unknown window, never a floor. Item
-// decode is lenient (unknown part shapes count as non-tool — the
-// count's failure direction is false-low, which suppresses reaction to
-// the heartbeat floor: the safe direction, §5).
-//
-// #2238: the pages walk the construction-pinned generation arm — V1's
-// X-Next-Cursor pages byte-identically, or the 2.x body-cursored typed
-// union (assistant items carry their parts in content[]; one assistant
-// item per turn, tool content parts per call — the same counts the V1
-// walk derives, from the 2.x store's own shape).
-func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
-	cursor := ""
-	for page := 0; page < messageEvidencePageBudget; page++ {
-		items, next, ferr := r.fetchMessageEvidencePage(ctx, sessionID, cursor)
-		if ferr != nil {
-			return 0, 0, ferr
-		}
-		for _, m := range items {
-			if m.Kind == "assistant" {
-				assistantMessages++
-			}
-			for _, p := range m.Parts {
-				if p == "tool" {
-					toolParts++
-				}
-			}
-		}
-		if next == "" {
-			return toolParts, assistantMessages, nil
-		}
-		cursor = next
-	}
-	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
-}
-
 // messageEvidenceItem is one message row in the evidence walk's
 // generation-neutral shape: the store id, the item's kind word (V1's
 // info.role / the 2.x top-level type — "assistant", "user", …), the
@@ -652,6 +606,14 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 			}},
 		Actor:        actor,
 		Capabilities: bootCapabilityReport(client, supportedActions),
+		// Design 0081 §3C: agentd's own evidence for a lost ask (the
+		// asking tool part COMPLETED = answered, its resolution event
+		// missed; running or errored = lost to the restart — the zombie
+		// sweep settles orphaned parts to error, so error is never read
+		// as "answered"), and the resume seam that carries a recovered
+		// ask's answer.
+		AskToolFinished: askToolFinishedFrom(client),
+		AnswerResumer:   client.ResumeTurn,
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
 		// the nudge — events completing the stalled row's turn promote or
 		// turn-end it; a still-missing promotion escalates via the
@@ -731,6 +693,15 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// every bounded retry's wait lands as a live part frame on the
 	// session surface (the pi seam's mirror).
 	notice429 = a.PublishNotice
+	// #2469: the compaction surface's publisher — the busy branch's
+	// detached fire (and the pi boundary watcher's, and both idle
+	// branches) publishes its start/completion/failure typed onto the
+	// session surface through the same late-bound posture (the authority
+	// exists only from here on; compactSession's callers run long after).
+	// The ATOMIC seat (the #2515 review-r1 follow-up): the store is
+	// race-clean against the leaked prior fires' reads.
+	fn := a.PublishNotice
+	compactNoticePublisherPtr.Store(&fn)
 	return a
 }
 
@@ -1360,6 +1331,19 @@ type opencodeActor struct {
 func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
 	switch a := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
+		// Force and the stop escalation (tsk-ember-pelican-supports) are
+		// pi's: there the child serving a session is its own process and
+		// killing it stops that session only. opencode serves EVERY
+		// session from one process, and its abort is handled by its HTTP
+		// server, not by the turn's tool call, so a busy tool never
+		// blocks it. Killing opencode would stop every session in the
+		// workspace; a wedged opencode process is the process-wide
+		// restart's job (the #2045 admission canary, the #2761 stall
+		// watchdog's escalation). Force is therefore answered with the
+		// normal abort, and the outcome says so.
+		done := &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{
+			Outcome: abiv1.InterruptOutcome_INTERRUPT_OUTCOME_ABORTED,
+		}}}
 		// 2.x: the V1 abort route is DELETED (the incident's 405 class) —
 		// the seam's Abort is the ported, pinned dispatch (interrupt on
 		// 2.x, abort on 1.x). Constructed per call so the generation
@@ -1368,7 +1352,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 			if err := o.seamV2().Abort(ctx, sessionID); err != nil {
 				return nil, seamErrToConnect(err)
 			}
-			return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+			return done, nil
 		}
 		// V1 abort: the only interrupt route on pinned versions ≥ 1.18.10
 		// (V2 interrupt was removed upstream — e2e regression-pinned).
@@ -1377,7 +1361,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		if _, err := o.post(ctx, "/session/"+sessionID+"/abort", map[string]any{}, nil); err != nil {
 			return nil, err
 		}
-		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		return done, nil
 
 	case *abiv1.ActionRequest_SwitchModel:
 		m := a.SwitchModel.GetModel()
@@ -2172,4 +2156,23 @@ func fetchListStrict[T any](ctx context.Context, client *OpenCodeClient, path st
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// askToolFinishedFrom is agentd's own evidence for a lost ask (design 0081
+// §3C): the asking tool part COMPLETED = answered (its resolution event was
+// missed); running or errored = lost to the restart (the zombie sweep
+// settles orphaned parts to error, so error is never read as answered). A
+// ref with no ids, or a part not found, is no evidence (false, nil). A read
+// error is returned: recovery keeps the ask (fail toward re-showing).
+func askToolFinishedFrom(client *OpenCodeClient) func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+	return func(ctx context.Context, sessionID string, tool *abiv1.ToolRef) (bool, error) {
+		if tool.GetMessageId() == "" || tool.GetCallId() == "" {
+			return false, nil
+		}
+		part, found, err := (&harnessZombieSweeper{client: client}).readToolPartByCall(ctx, sessionID, tool.GetMessageId(), tool.GetCallId())
+		if err != nil || !found || part.State == nil {
+			return false, err
+		}
+		return part.State.Status == "completed", nil
+	}
 }

@@ -17,7 +17,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -220,6 +219,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var watchNamespaces string
+	var workspaceNamespace string
 	var allowedImageRegistries string
 	var allowedStorageClassNames string
 	var maxStorageGi int64
@@ -233,6 +233,10 @@ func main() {
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
 		"Comma-separated list of namespaces the controller should watch. "+
 			"Empty or '*' means watch all namespaces (default).")
+	flag.StringVar(&workspaceNamespace, "workspace-namespace", "",
+		"The workspace namespace (where the API reads). The controller publishes its "+
+			"harness buildability verdicts (ConfigMap llmsafespaces-controller-harnesses) "+
+			"there and in every watched namespace.")
 	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "",
 		"Comma-separated list of registry prefixes accepted as Workspace.spec.runtime "+
 			"image references (e.g. 'ghcr.io/lenaxia/,registry.k8s.io/'). Empty list "+
@@ -287,6 +291,7 @@ func main() {
 		"Registrable domain for per-workspace dev-preview origins (Epic 66 Phase 1), e.g. safespaces.dev. "+
 			"When set, workspace pods receive PREVIEW_ORIGIN_BASE_DOMAIN and agentd's dev_preview_url "+
 			"tool emits the per-workspace-origin bootstrap URL. Empty keeps the path-based dev preview.")
+	sandboxNetworkFlags := registerSandboxNetworkFlags()
 	var bedrockRegion string
 	flag.StringVar(&bedrockRegion, "bedrock-region", "",
 		"AWS region for Bedrock-via-IRSA inference (bedrock-irsa-design-sketch.md). "+
@@ -359,6 +364,7 @@ func main() {
 	// controller staging pass. Default OFF until the US-72.5 flip; off
 	// means zero behavior change (raw-key path, byte-identical batches).
 	relayFlags := registerRelayFlags()
+	secretNamespaces := registerSecretNamespacesFlag(flag.CommandLine)
 	flag.Parse()
 
 	// US-43.19 / D20: the shared secret authenticating controller→API internal
@@ -459,12 +465,9 @@ func main() {
 
 	// Restrict the cache (and thus the controllers) to a specific set of
 	// namespaces if --watch-namespaces is set. Empty or "*" means cluster-wide.
-	if nsMap := parseWatchNamespaces(watchNamespaces); nsMap != nil {
-		options.Cache = cache.Options{DefaultNamespaces: nsMap}
-		setupLog.Info("watching specific namespaces", "namespaces", watchNamespaces)
-	} else {
-		setupLog.Info("watching all namespaces")
-	}
+	// --secret-namespaces confines the Secret informer on its own (design
+	// 0058 §4.3 under rbac.scope=cluster).
+	options.Cache = mustCacheOptions(watchNamespaces, *secretNamespaces, relayFlags.enabled, relayFlags.namespace)
 
 	if enableLeaderElection {
 		leaseDuration := 15 * time.Second
@@ -550,6 +553,7 @@ func main() {
 
 	// Set up controllers
 	uploadStaging := mustParseUploadStagingFlag(*uploadStagingFlag)
+	sandboxNetwork := sandboxNetworkFlags.mustParse()
 	if err := controller.SetupControllers(mgr, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, eventbusFlags.addr, evbusPwName, evbusPwKey, uploadStaging, controller.AgentdDelivery{
 		Image:               agentdImage,
 		BinarySHA256AMD64:   *agentdHashAMD64,
@@ -567,10 +571,13 @@ func main() {
 		Enabled:   true,
 		Namespace: controllerNamespace(),
 		Caps:      workspace.ResourceCaps{MaxCPUMillicores: maxCPUMillicores, MaxMemoryMi: maxMemoryMi},
-	}, idleSuspendMaxDeferral); err != nil {
+	}, idleSuspendMaxDeferral, sandboxNetwork); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
+
+	// 2026-12-27 57d76dfa: publish which harnesses this controller can build.
+	addHarnessCapabilityPublisher(mgr, watchNamespaces, workspaceNamespace, opencodeImage, piImage, agentdSidecarEnabled)
 
 	// Set up InferenceRelay controller (feature-gated)
 	relayNamespace := os.Getenv("POD_NAMESPACE")
@@ -676,6 +683,27 @@ func (s *workspaceGaugeSeeder) Start(ctx context.Context) error {
 // controllerNamespace is the controller's own namespace (POD_NAMESPACE,
 // the downward-API env the chart sets), defaulting like the relay and
 // free-models wiring.
+// addHarnessCapabilityPublisher publishes which harnesses this controller
+// can build, so the API never offers (or binds) one it cannot
+// (2026-12-27 57d76dfa). The verdicts come from the same check the pod
+// builder runs.
+func addHarnessCapabilityPublisher(mgr ctrl.Manager, watchNamespaces, workspaceNamespace, opencodeImage, piImage string, agentdSidecarEnabled bool) {
+	if err := mgr.Add(&workspace.HarnessCapabilityPublisher{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Namespaces: workspace.HarnessCapabilityNamespaces(
+			watchNamespaceList(watchNamespaces), workspaceNamespace, controllerNamespace()),
+		Verdicts: (&workspace.WorkspaceReconciler{
+			OpencodeImage:        opencodeImage,
+			PiImage:              piImage,
+			AgentdSidecarEnabled: agentdSidecarEnabled,
+		}).HarnessBuildability(),
+	}); err != nil {
+		setupLog.Error(err, "unable to add harness capability publisher")
+		os.Exit(1)
+	}
+}
+
 func controllerNamespace() string {
 	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
 		return ns
@@ -910,4 +938,73 @@ func registerAgentdUpdatePolicyFlag() *string {
 			"digest drift, drain-aware (#761). Per-workspace spec.agentdDelivery.updatePolicy "+
 			"overrides this default.")
 	return v
+}
+
+// sandboxNetworkFlagValues holds the workspace network sandbox flags
+// (tsk-mild-uniform-reviews); the chart renders them from networkPolicy.*
+// and workspaceDNS.*.
+type sandboxNetworkFlagValues struct {
+	requiredPolicies *string
+	dnsService       *string
+	dnsPodSelector   *string
+	clusterDomain    *string
+	clusterDNSOpen   *bool
+}
+
+func registerSandboxNetworkFlags() sandboxNetworkFlagValues {
+	return sandboxNetworkFlagValues{
+		requiredPolicies: flag.String("required-sandbox-policies", "",
+			"Comma list of Kind/name (NetworkPolicy or CiliumNetworkPolicy) that must exist in the workspace "+
+				"namespace before a workspace pod is created. A missing one holds the workspace in Creating "+
+				"with a PodBuildFailed condition naming it (retried every 30s). Empty = no gate."),
+		dnsService: flag.String("workspace-dns-service", "",
+			"namespace/name of the workspace DNS resolver Service. When set, workspace pods get dnsPolicy None "+
+				"with the Service's ClusterIP as nameserver (the resolver refuses DNS-rebind names), and pod "+
+				"creation waits for the Service. Empty = cluster DNS."),
+		dnsPodSelector: flag.String("workspace-dns-pod-selector", "",
+			"k=v,k=v labels of the workspace DNS resolver pods: the DNS peer of per-workspace egress NetworkPolicies."),
+		clusterDomain: flag.String("workspace-dns-cluster-domain", "cluster.local",
+			"Cluster DNS domain for the workspace pods' search path when --workspace-dns-service is set."),
+		clusterDNSOpen: flag.Bool("workspace-dns-cluster-dns-open", false,
+			"Also allow DNS to kube-dns in per-workspace egress NetworkPolicies (the chart's "+
+				"workspaceDNS.legacyClusterDNSEgress rollout lever)."),
+	}
+}
+
+func (f sandboxNetworkFlagValues) mustParse() workspace.SandboxNetworkConfig {
+	cfg, err := parseSandboxNetworkFlags(*f.requiredPolicies, *f.dnsService,
+		*f.dnsPodSelector, *f.clusterDomain, *f.clusterDNSOpen)
+	if err != nil {
+		setupLog.Error(err, "invalid workspace network sandbox flags")
+		os.Exit(1)
+	}
+	return cfg
+}
+
+// parseSandboxNetworkFlags builds the workspace network sandbox config from
+// its flags (tsk-mild-uniform-reviews).
+func parseSandboxNetworkFlags(policies, dnsService, dnsPodSelector, clusterDomain string, clusterDNSOpen bool) (workspace.SandboxNetworkConfig, error) {
+	refs, err := workspace.ParseSandboxPolicyRefs(policies)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--required-sandbox-policies: %w", err)
+	}
+	ns, name, err := workspace.ParseNamespacedName(dnsService)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-service: %w", err)
+	}
+	sel, err := workspace.ParseLabelsFlag(dnsPodSelector)
+	if err != nil {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-pod-selector: %w", err)
+	}
+	if name != "" && len(sel) == 0 {
+		return workspace.SandboxNetworkConfig{}, fmt.Errorf("--workspace-dns-service requires --workspace-dns-pod-selector")
+	}
+	return workspace.SandboxNetworkConfig{
+		RequiredPolicies:    refs,
+		DNSServiceNamespace: ns,
+		DNSServiceName:      name,
+		ClusterDomain:       clusterDomain,
+		DNSPodSelector:      sel,
+		ClusterDNSOpen:      clusterDNSOpen,
+	}, nil
 }

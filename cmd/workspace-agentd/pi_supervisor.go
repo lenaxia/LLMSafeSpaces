@@ -128,6 +128,9 @@ func runSupervisePiCommand(_ []string) int {
 	// render). The children that spawn below read their config
 	// through links they are allowed to follow.
 	piBootConflicts := ensurePiSupervisorConfigLinks()
+	// tsk-gilded-harvest-notices: pi's npm package root moves onto the
+	// PVC before any child can install into the agent-dir tmpfs.
+	ensurePiAgentStateLinksFromEnv()
 	// The conflicts ride the control socket's status seam (the
 	// legacyScrubSnapshot pattern) to the sidecar's healthz mirror —
 	// the supervisor's store is otherwise local to this boot step.

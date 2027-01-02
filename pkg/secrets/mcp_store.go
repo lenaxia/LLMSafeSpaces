@@ -184,7 +184,7 @@ func (s *PgSecretStore) CountMCPServersByOwner(ctx context.Context, ownerType, o
 // MCP server bound to workspace $1: the stored EXPLICIT bindings plus
 // the bindings DERIVED from auto-apply rules at read time (story CF1,
 // design 02 §1.1 row 5). No stored source_type='auto' row is read
-// (migration 000072 deleted them), so:
+// (migration 000079 deleted them), so:
 //
 //   - deleting an auto-apply rule removes its servers from the next
 //     read, the next manifest and the workspace quota count (B-G7);

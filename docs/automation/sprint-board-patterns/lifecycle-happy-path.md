@@ -56,6 +56,13 @@ board_record_verdict {claimToken: "<the reviewer's>", verdict: "approve",
 APPROVE requires the story's evidence URL and ALL criteria met — the Done
 guard applies regardless. An APPROVED verdict settles the story to done.
 
+Always read the response's `verdict.applied`. `applied=false` means the
+verdict was RECORDED but the transition was REFUSED — the story did NOT
+move; the response's `notice` and `verdict.nextStep` say why and what to do
+(unmet criteria: check off the ones you verified via `board_update_story
+{storyId, claimToken, setCriteriaMet: {index, met: true}}`, then record
+approve again — or record fail). A refused verdict costs the story no strike.
+
 ## 6. Done
 
 The story reads `done` with every criterion met and the evidence attached.
@@ -67,6 +74,7 @@ create, claim, stage moves, verdict.
 - **A 409 `claim_token` on any write** means the claim is no longer yours —
   STOP, re-read the story with `board_read`, and do not retry the write.
 - **A nudge** is not a scolding — heartbeat once and continue (see step 3).
-- **`in_review → in_progress` without findings you can see** means a bounce
-  happened; read the story — the findings ride the new charter
+- **`in_review → backlog` after your hand-off** means a reviewer failed the
+  story; it is re-queued ahead of new work and comes back to you (or a
+  fresh worker) with the findings leading the turn
   (`lifecycle-fail-bounce.md`).

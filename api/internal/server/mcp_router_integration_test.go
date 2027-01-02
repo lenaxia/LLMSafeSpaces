@@ -61,6 +61,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	llmv1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	mcppkg "github.com/lenaxia/llmsafespaces/pkg/mcp"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
@@ -196,6 +197,18 @@ func (s *fakeWorkflowStore) UpdateTriggerFireResult(_ context.Context, _ string,
 	return nil
 }
 
+// GetWorkflowPolicy mirrors the store's unscoped owner lookup (the
+// /me/runs/:runId owner check resolves the run's workflow owner).
+func (s *fakeWorkflowStore) GetWorkflowPolicy(_ context.Context, workflowID string) (string, string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.workflows[workflowID]
+	if !ok {
+		return "", "", "", wf.ErrNotFound
+	}
+	return "abort", r.OwnerType, r.OwnerID, nil
+}
+
 func (s *fakeWorkflowStore) ListWorkflowRuns(_ context.Context, workflowID string, _, _ int) ([]*wf.WorkflowRunRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,10 +324,20 @@ func (s *fakeTriggerStore) GetWorkflow(_ context.Context, _, _, _ string) (*wf.W
 }
 
 // fakeQuotaChecker satisfies the handlers' workflowQuotaChecker with an
-// effectively-unbounded limit.
+// effectively-unbounded limit for the count quotas (workflows/triggers
+// maxPerUser/maxPerOrg) it was written for. The same seam also backs
+// non-quota reads where "huge" means "strict", not "unbounded": the
+// triggers.cronMinIntervalSec floor (settings audit S6) would become a
+// 1,000,000 s minimum gap and reject every cron trigger. Those keys get
+// their schema default instead.
 type fakeQuotaChecker struct{}
 
-func (fakeQuotaChecker) GetInt(_ context.Context, _ string) (int, error) { return 1_000_000, nil }
+func (fakeQuotaChecker) GetInt(_ context.Context, key string) (int, error) {
+	if key == settings.KeyTriggersCronMinIntervalSec.Name() {
+		return settings.KeyTriggersCronMinIntervalSec.Default().(int), nil
+	}
+	return 1_000_000, nil
+}
 
 // noopTriggerEncryptor satisfies triggerEncryptor.
 type noopTriggerEncryptor struct{}

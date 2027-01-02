@@ -15,6 +15,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // RestartReasonMarkerPath is the PVC-backed path where agentd writes a
@@ -98,6 +99,16 @@ const (
 	// the same family (the PVC twin under the platform dir survives
 	// the recreation; see writeAgentRefreshRestartMarkers).
 	RestartReasonAgentRefresh = "agent_refresh"
+
+	// RestartReasonContainerRestart (#2596) is recorded by the SIDECAR
+	// when the supervisor's boot id changes: kubelet restarted the
+	// workspace container (an OOM kill under memory.oom.group, or the
+	// supervisor itself died) and the supervisor's in-process restart
+	// counters died with it. It is a restart-log reason only — never a
+	// member of the control socket's restart enum (nothing requests it).
+	// The controller refines it to "oom" when the container's
+	// lastState.terminated.reason is OOMKilled.
+	RestartReasonContainerRestart = "container_restart"
 )
 
 // restartReason is the on-disk JSON shape of the restart-reason marker.
@@ -206,6 +217,38 @@ func writeRestartReasonMarkerValue(path string, m restartReason) error {
 		}
 	}
 	return nil
+}
+
+// writePlatformRestartReason writes the PVC copy of the marker
+// (platform/last-restart-reason.json) under the pkg/agentd/sharedmode
+// rule: born 0660 (umask-proof), replaced by temp+rename so the writer
+// needs only platform/'s group-write bit — never ownership of the file
+// the OTHER mode's uid left behind on a flipped PVC. The pod-local tmpfs
+// marker keeps writeRestartReasonMarkerValue's per-uid fallback
+// discipline (a sticky dir, where rename cannot replace a foreign file).
+func writePlatformRestartReason(path string, m restartReason) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal restart-reason marker: %w", err)
+	}
+	if err := sharedmode.MkdirAll(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("create marker dir: %w", err)
+	}
+	tmp := path + ".tmp"
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // restartMarkerCandidates returns every marker file that could hold the

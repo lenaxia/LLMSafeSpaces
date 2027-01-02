@@ -120,7 +120,7 @@ func TestAttemptAdmission_DefaultBudgetCovers429InstructedWait(t *testing.T) {
 	_, _, err := l.ledger("s1", "ob_e1", 1, []string{"proceed"}, "")
 	require.NoError(t, err)
 
-	require.True(t, d.attemptAdmission("s1", "ob_e1", 1, "proceed", ""),
+	require.True(t, admitDone(d.attemptAdmission("s1", "ob_e1", 1, "proceed", "")),
 		"the instructed 300s wait must land INSIDE the default admission budget (3m + the 429 wait reserve) — a mid-wait abort re-drives the ladder into the same truncation (the finding)")
 
 	adm.mu.Lock()
@@ -155,7 +155,7 @@ func TestAttemptAdmission_ExplicitAdmitterTimeoutStaysVerbatim(t *testing.T) {
 	_, _, err := l.ledger("s1", "ob_e2", 1, []string{"proceed"}, "")
 	require.NoError(t, err)
 
-	assert.False(t, d.attemptAdmission("s1", "ob_e2", 1, "proceed", ""),
+	assert.False(t, admitDone(d.attemptAdmission("s1", "ob_e2", 1, "proceed", "")),
 		"the explicit 2-minute window stays verbatim — the instructed 300s wait does not fit and aborts, never silently widened")
 
 	adm.mu.Lock()
@@ -175,7 +175,7 @@ func TestAttemptAdmission_NoBudgeterKeepsPlainDefault(t *testing.T) {
 	_, _, err := l.ledger("s1", "ob_e3", 1, []string{"proceed"}, "")
 	require.NoError(t, err)
 
-	require.True(t, d.attemptAdmission("s1", "ob_e3", 1, "proceed", ""))
+	require.True(t, admitDone(d.attemptAdmission("s1", "ob_e3", 1, "proceed", "")))
 	remaining := time.Until(adm.deadline(t))
 	assert.Greater(t, remaining, 2*time.Minute, "a plain default")
 	assert.LessOrEqual(t, remaining, 3*time.Minute, "no reserve invented for an admitter without the 429 loop")
@@ -208,3 +208,6 @@ func (f *deadlineRecordingAdmitter) deadline(t *testing.T) time.Time {
 	require.Equal(t, 1, f.calls, "exactly one admission")
 	return f.dl
 }
+
+// admitDone keeps the pins on attemptAdmission's terminal verdict.
+func admitDone(done, _ bool) bool { return done }

@@ -611,16 +611,20 @@ func (s *BoardSuite) TestPersona_BounceAfterPersonaClaim() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage)
+	s.Equal(board.StageBacklog, out.Stage, "the fail verdict re-queues (tsk-torrid-pulley-types)")
+	s.Require().Len(spawner.claims, 2, "the verdict itself spawns nothing")
+	_, err = svc.ClaimNext(ctx, "w-"+ws, ws) // the re-queued story's next claim
+	s.Require().NoError(err)
 
-	s.Require().Len(spawner.claims, 3, "the bounce's fresh implementer spawned")
+	s.Require().Len(spawner.claims, 3, "the re-queued story's implementer spawned")
 	bounced := spawner.claims[2]
 	s.Equal(board.StageInProgress, bounced.Stage)
 	require.NotNil(s.T(), bounced.Persona)
 	s.Equal(buildRole.ID, bounced.Persona.RoleID)
 	require.NotEmpty(s.T(), bounced.VerdictChain, "the bounced implementer sees the verdict chain")
 
-	// The persona review round's claim is consumed by the bounce.
+	// The persona review round's claim ended with the verdict; the row
+	// holds the requeue claim.
 	row := s.rawTask(task.ID)
 	s.Require().NotNil(row.ClaimToken)
 	s.Equal(*row.ClaimToken, bounced.ClaimToken)
@@ -666,8 +670,7 @@ func (s *BoardSuite) TestPersona_ApproveDoneOnPersonaClaim() {
 
 // TestReview_1832_VerdictChainRidesNextClaim — the absorbed suite's
 // verdict-chain pin (unchanged semantics: the chain rides EVERY spawn
-// — the fresh claim, the fail-bounce's re-arm, the post-lapse
-// re-claim).
+// — the fresh claim and the re-queued story's next claim).
 func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -689,8 +692,8 @@ func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	_, err = svc.MoveStage(ctx, s.agent(c1.Assignee, c1.ClaimToken), "", c1.ShortID, board.StageInReview, "", "")
 	s.Require().NoError(err)
 
-	// Fail verdict: findings land in the chain; the task bounces
-	// in_progress (attempts unchanged — B1's pin).
+	// Fail verdict: findings land in the chain; the task re-queues to
+	// backlog (attempts unchanged — B1's pin; tsk-torrid-pulley-types).
 	out, v, err := svc.RecordVerdict(ctx, s.owner(), "", c1.ShortID, board.VerdictInput{
 		Verdict:  board.VerdictFail,
 		Reviewer: "rev-chain",
@@ -698,33 +701,20 @@ func (s *BoardSuite) TestReview_1832_VerdictChainRidesNextClaim() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
-	s.Equal(board.StageInProgress, out.Stage)
+	s.Equal(board.StageBacklog, out.Stage)
 
-	// Round 2: the bounced row's lease lapses; the sweep's #1813 path
-	// returns it to backlog with a failure backoff (a lapsed lease IS a
-	// failure event); the cooldown is cleared so the row re-enters the
-	// claimable set NOW — then a FRESH claimant spawns, and its charter
+	// Round 2: the next claim picks the re-queued story; its delivery
+	// (here the fresh-worker fallback — no re-dispatch seam is wired)
 	// carries the verdict chain (iteration history).
-	s.expireLease(task.ID)
-	s.sweep()
-	_, err = s.pool.Exec(ctx, `UPDATE tasks SET cooldown_until=NULL, attempts=0, last_attempt_failed=false WHERE id=$1`, task.ID)
-	s.Require().NoError(err)
 	c2, err := svc.ClaimNext(ctx, "w2-"+ws, ws)
 	s.Require().NoError(err)
 	s.Require().Equal(task.ID, c2.TaskID)
-	// THREE spawns: the fresh claim, the fail-bounce's re-arm (a new
-	// claim minted for the recorded assignee — spawn #2), and the
-	// post-lapse re-claim (the fresh claimant — spawn #3, whose charter
-	// carries the chain).
-	require.Len(s.T(), spawner.claims, 3, "spawns: fresh + bounce re-arm + re-claim")
-	third := spawner.claims[2]
-	require.NotEmpty(s.T(), third.VerdictChain, "the next claimant sees prior verdicts")
-	s.Equal(board.VerdictFail, third.VerdictChain[0].Verdict)
-	s.Equal("rev-chain", third.VerdictChain[0].Reviewer)
-	require.Len(s.T(), third.VerdictChain[0].Findings, 1)
-	// And the FIRST claim carried nothing (no verdicts existed); the
-	// bounce re-arm's charter carries the chain too (the bounced
-	// assignee is the first to see the findings).
+	require.Len(s.T(), spawner.claims, 2, "spawns: fresh + the re-queued story's claim")
+	second := spawner.claims[1]
+	require.NotEmpty(s.T(), second.VerdictChain, "the next claimant sees prior verdicts")
+	s.Equal(board.VerdictFail, second.VerdictChain[0].Verdict)
+	s.Equal("rev-chain", second.VerdictChain[0].Reviewer)
+	require.Len(s.T(), second.VerdictChain[0].Findings, 1)
+	// And the FIRST claim carried nothing (no verdicts existed).
 	require.Empty(s.T(), spawner.claims[0].VerdictChain)
-	require.NotEmpty(s.T(), spawner.claims[1].VerdictChain, "the bounce re-arm's charter embeds the verdict chain")
 }

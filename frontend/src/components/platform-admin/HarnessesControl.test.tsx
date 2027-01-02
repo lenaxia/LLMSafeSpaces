@@ -134,6 +134,35 @@ describe("HarnessesControl", () => {
     expect(screen.getByTestId("harness-row-pi")).toBeInTheDocument();
   });
 
+  it("shows a harness the controller cannot build as disabled, with the reason", async () => {
+    const reason =
+      'workspace harness "pi" requires the agentd sidecar topology (supervise-pi is a PID-1 supervisor; set helm agentdSidecar.enabled on this controller)';
+    const c = catalog(["opencode"]);
+    c.harnesses = c.harnesses.map((h) => (h.id === "pi" ? { ...h, buildable: false, unbuildableReason: reason } : h));
+    mockList.mockResolvedValue(c);
+    render(<HarnessesControl def={def} value={["opencode"]} onSave={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("harness-unbuildable-pi")).toHaveTextContent("agentdSidecar.enabled"));
+    expect(switchFor("pi")).toBeDisabled();
+    expect(switchFor("pi")).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId("harness-unbuildable-opencode")).not.toBeInTheDocument();
+  });
+
+  it("lets an already-enabled unbuildable harness be turned off", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const c = catalog(["opencode"]);
+    c.harnesses = c.harnesses.map((h) =>
+      h.id === "pi" ? { ...h, buildable: false, unbuildableReason: "needs the sidecar" } : h,
+    );
+    mockList.mockResolvedValue(c);
+    render(<HarnessesControl def={def} value={["opencode", "pi"]} onSave={onSave} />);
+    await screen.findByTestId("harness-unbuildable-pi");
+    expect(switchFor("pi")).not.toBeDisabled();
+    await userEvent.click(switchFor("pi"));
+    expect(switchFor("pi")).toBeDisabled(); // off now, and it cannot be turned back on
+    await userEvent.click(screen.getByRole("button", { name: "Save harnesses" }));
+    expect(onSave).toHaveBeenCalledWith("harness.enabled", ["opencode"]);
+  });
+
   it("is read-only when Helm manages the setting", async () => {
     render(<HarnessesControl def={{ ...def, readOnly: true }} value={["opencode"]} onSave={vi.fn()} />);
     await screen.findByText(/earendil-works\/pi/);

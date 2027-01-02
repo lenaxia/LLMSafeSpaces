@@ -37,7 +37,13 @@ export function RunDetailPage() {
   const queryClient = useQueryClient();
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
 
-  const { data: run, isLoading: runLoading } = useQuery({
+  const {
+    data: run,
+    isLoading: runLoading,
+    isError: runIsError,
+    error: runError,
+    refetch: refetchRun,
+  } = useQuery({
     queryKey: ["run", runId],
     queryFn: () => runApi.get(runId!),
     refetchInterval: (q) => {
@@ -46,7 +52,13 @@ export function RunDetailPage() {
     },
   });
 
-  const { data: nodes, isLoading: nodesLoading } = useQuery({
+  const {
+    data: nodes,
+    isLoading: nodesLoading,
+    isError: nodesIsError,
+    error: nodesError,
+    refetch: refetchNodes,
+  } = useQuery({
     queryKey: ["run-nodes", runId],
     queryFn: () => runApi.nodes(runId!),
     refetchInterval: (q) => {
@@ -57,8 +69,37 @@ export function RunDetailPage() {
 
   const cancelMutation = useMutation({
     mutationFn: () => runApi.cancel(runId!),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["run", runId] }),
+    // Settled, not success: a 409 (the run went terminal first) must also
+    // refresh the status shown.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["run", runId] }),
   });
+
+  // A failed load must not spin forever: with no data and an error, say
+  // what failed and offer a retry (coverage audit S11). A failed
+  // background refetch of an already-loaded run keeps showing it.
+  if (!run && runIsError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center" role="alert">
+        <XCircle className="h-6 w-6 text-destructive" />
+        <p className="text-sm font-medium">Could not load this run.</p>
+        <p className="text-xs text-muted-foreground">{errorMessage(runError)}</p>
+        <div className="flex gap-2">
+          <button
+            onClick={() => navigate(-1)}
+            className="rounded border border-border px-3 py-1 text-xs hover:bg-accent"
+          >
+            ← Back
+          </button>
+          <button
+            onClick={() => void refetchRun()}
+            className="rounded border border-border px-3 py-1 text-xs hover:bg-accent"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (runLoading || !run) {
     return (
@@ -105,6 +146,12 @@ export function RunDetailPage() {
           )}
         </div>
 
+        {cancelMutation.isError && (
+          <p className="mt-2 text-xs text-destructive" role="alert">
+            Cancel failed: {errorMessage(cancelMutation.error)}
+          </p>
+        )}
+
         <div className="mt-2 flex gap-4 text-xs text-muted-foreground">
           {run.createdAt && run.startedAt && (
             <span className="text-yellow-500">
@@ -137,6 +184,16 @@ export function RunDetailPage() {
       <div className="flex-1 overflow-y-auto p-4">
         {nodesLoading ? (
           <Spinner />
+        ) : nodesIsError && !nodes ? (
+          <div className="py-8 text-center text-sm" role="alert">
+            <p className="text-destructive">Could not load node runs: {errorMessage(nodesError)}</p>
+            <button
+              onClick={() => void refetchNodes()}
+              className="mt-2 rounded border border-border px-3 py-1 text-xs hover:bg-accent"
+            >
+              Retry
+            </button>
+          </div>
         ) : !nodes || nodes.length === 0 ? (
           <div className="py-8 text-center text-sm text-muted-foreground">
             {isRunning ? "Waiting for node execution to start..." : "No node runs recorded."}
@@ -213,6 +270,10 @@ export function RunDetailPage() {
       </div>
     </div>
   );
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : "Unknown error";
 }
 
 function StatusBadge({ status }: { status: string }) {

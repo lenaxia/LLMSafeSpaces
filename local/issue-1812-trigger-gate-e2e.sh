@@ -54,7 +54,7 @@ harness_start
 
 # Per-script workspace isolation (the 1455 r21 pattern: the lib's own
 # WS_BASE default must never silently apply).
-WS_BASE="e2e1812gat-0000-4000-8000-000000000000"
+WS_BASE="e2e18120-0000-4000-8000-000000000000"
 WS="$(ws_id 1)"
 FIRE_WAIT_S="${FIRE_WAIT_S:-210}"
 failures=0
@@ -64,7 +64,7 @@ created_triggers=()
 cleanup() {
     # ${API_KEY:-}: the EXIT trap can fire before harness_start seeds it.
     local id
-    for id in ${created_triggers[*]:}; do
+    for id in ${created_triggers[@]+"${created_triggers[@]}"}; do
         curl -sfm 10 -X DELETE -H "Authorization: Bearer ${API_KEY:-}" \
             "http://127.0.0.1:${PORTFWD_PORT}/api/v1/me/triggers/${id}" >/dev/null 2>&1 || true
     done
@@ -123,7 +123,11 @@ assert_no_sessions() {
         return
     fi
     local n
-    n=$(printf '%s' "${api_body}" | jq '.sessions | length')
+    # GET /workspaces/:id/sessions answers a bare ARRAY (router.go
+    # workspaceSessionsListHandler, "the array contract"); `.sessions`
+    # on an array is a jq error, which under set -e/pipefail ended the
+    # script silently (#2597).
+    n=$(printf '%s' "${api_body}" | jq 'if type == "array" then length else (.sessions // [] | length) end' 2>/dev/null || echo "unparseable")
     if [[ "${n}" != "0" ]]; then
         note_fail "$1: expected ZERO agent sessions (no LLM call), found ${n}"
     else

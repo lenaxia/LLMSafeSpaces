@@ -271,6 +271,9 @@ type BoardSuite struct {
 	svc      *board.Service
 	recon    *board.Reconciler
 	archives *archiverRecorder
+	// acq is the double-acquire detector armed by
+	// TestBoardSuiteConstrainedPool (nil on the default-pool run).
+	acq *acquireDetector
 }
 
 func TestBoardSuite(t *testing.T) {
@@ -343,6 +346,15 @@ func (s *BoardSuite) SetupTest() {
 	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
 	s.buildService()
+	if s.acq != nil {
+		s.acq.reset()
+	}
+}
+
+// TearDownTest fails the test on any board-pool double-acquire the
+// constrained run's detector recorded (no-op on the default run).
+func (s *BoardSuite) TearDownTest() {
+	s.assertNoDoubleAcquire()
 }
 
 // buildService constructs the suite's service over s.cfg (the harness

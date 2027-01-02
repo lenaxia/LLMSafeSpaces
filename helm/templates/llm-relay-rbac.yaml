@@ -19,17 +19,35 @@
           lists llm-relay Secrets (a list would return the keypair payload
           too — RBAC cannot exclude-by-name on list). */}}
 {{- if .Values.relayOnlyKeyDelivery.enabled }}
-{{- /* Render-time posture guard: rbac.scope=cluster grants the controller
-        cluster-wide get/list/watch on Secrets (rbac.yaml's cache grant),
-        which the llm-relay Role cannot subtract — the informer would
-        replicate the keypair Secret into controller memory, defeating the
-        §4.3 no-read guarantee this template pins. Refuse the combination
-        at install time; keep rbac.scope=namespace (the default) with
-        relay-only. */}}
-{{- if eq (.Values.rbac.scope | default "namespace") "cluster" }}
-{{- fail "relayOnlyKeyDelivery.enabled requires rbac.scope=namespace (the default): rbac.scope=cluster grants cluster-wide Secret get/list/watch, which would replicate the llm-relay keypair Secret into controller memory and defeat the design 0058 §4.3 no-read guarantee" }}
-{{- end }}
 {{- $ns := .Values.relayOnlyKeyDelivery.namespace | default "llm-relay" }}
+{{- /* Render-time posture guard (design 0058 §4.3 no-read guarantee): the
+        controller must never hold a Secret read that reaches the llm-relay
+        keypair. A namespaced Role cannot subtract from a ClusterRole, so
+        under rbac.scope=cluster the guard inspects the exact cluster-wide
+        rules rbac.yaml renders (the llmsafespaces.controller.clusterRules
+        helper) and FAILS CLOSED on any rule that could grant Secrets
+        cluster-wide (core or "*" apiGroup with "secrets" or "*" resources).
+        It also refuses any controller Secret-informer namespace (the
+        --secret-namespaces derivation, or the workspace namespace under
+        namespace scope) equal to the llm-relay namespace: an informer
+        there would LIST the keypair. The controller re-checks both at
+        startup (controller/secret_cache_scope.go). */}}
+{{- $isCluster := eq (.Values.rbac.scope | default "namespace") "cluster" }}
+{{- if and $isCluster .Values.rbac.create }}
+{{- range (include "llmsafespaces.controller.clusterRules" . | fromYamlArray) }}
+{{- $groups := .apiGroups | default list }}
+{{- $resources := .resources | default list }}
+{{- if and (or (has "" $groups) (has "*" $groups)) (or (has "secrets" $resources) (has "*" $resources)) }}
+{{- fail "relayOnlyKeyDelivery.enabled: the controller's rbac.scope=cluster ClusterRole grants Secrets cluster-wide, which would replicate the llm-relay keypair Secret into controller memory and defeat the design 0058 §4.3 no-read guarantee — Secret access must stay namespaced (the workspace-namespace Role + the name-scoped llm-relay Role)" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $secretNs := ternary (include "llmsafespaces.controller.secretNamespaces" .) (default (include "llmsafespaces.workspaceNamespace" .) .Values.controller.watchNamespaces | toString) $isCluster }}
+{{- range (splitList "," $secretNs) }}
+{{- if eq (trim .) $ns }}
+{{- fail (printf "relayOnlyKeyDelivery.enabled: the controller's Secret informer namespaces (%s) include the llm-relay namespace %q — the informer would LIST the keypair Secret, defeating the design 0058 §4.3 no-read guarantee" $secretNs $ns) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

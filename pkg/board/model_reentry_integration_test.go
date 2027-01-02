@@ -90,6 +90,7 @@ func (s *BoardSuite) TestRedispatch_ModelSwitchFiresBeforeRedelivery() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 
 	events := capture.events
 	s.Require().GreaterOrEqual(len(events), 2, "the switch consult and the delivery both ran: %v", events)
@@ -134,6 +135,7 @@ func (s *BoardSuite) TestRedispatch_ModelSwitchFailureFallsBackToFreshSpawn() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 
 	delivered := 0
 	switched := 0
@@ -188,6 +190,7 @@ func (s *BoardSuite) TestRedispatch_ResolveFailureFallsBackToFreshSpawn() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 
 	delivered := 0
 	for _, ev := range capture.events {

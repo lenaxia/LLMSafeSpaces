@@ -1,5 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { harnessesApi, type HarnessCatalog } from "../../api/harnesses";
 import { Button } from "../ui/Button";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS, harnessMeta } from "./harnessMeta";
 import { cn } from "../../lib/utils";
@@ -25,6 +27,22 @@ interface Props {
    * sessions/new body — binding and session creation are atomic
    * server-side (the bind-once API story). */
   onSubmit: (harness: string) => void;
+}
+
+/**
+ * unavailableHarnesses — the harnesses harness.enabled lists that the
+ * platform's controller reports it cannot build (catalog `withheld`,
+ * with `buildable: false`). The server already drops them from the
+ * offer list and reports them `enabled: false`;
+ * the picker names them with the controller's reason so the omission is
+ * visible, never silent (tsk-crimson-tanker-endures: pi was offered but
+ * unbuildable on a single-container controller).
+ */
+export function unavailableHarnesses(catalog: HarnessCatalog | undefined, offer: string[]): { id: string; reason: string }[] {
+  if (!catalog) return [];
+  return catalog.harnesses
+    .filter((h) => h.withheld === true && h.buildable === false && !offer.includes(h.id))
+    .map((h) => ({ id: h.id, reason: h.unbuildableReason || "the platform's controller cannot build this harness" }));
 }
 
 /**
@@ -55,6 +73,16 @@ export function HarnessPickerDialog({
   const offer = options && options.length > 0 ? options : FALLBACK_HARNESS_OPTIONS;
   const preselected = offer.includes(DEFAULT_HARNESS) ? DEFAULT_HARNESS : (offer[0] ?? DEFAULT_HARNESS);
   const [selected, setSelected] = useState<string>(preselected);
+  // The catalog read is best-effort: on any failure the picker still
+  // offers exactly the server's list, just without the unavailable note.
+  const { data: catalog } = useQuery({
+    queryKey: ["harness-catalog"],
+    queryFn: () => harnessesApi.list(),
+    enabled: open,
+    retry: false,
+    staleTime: 30_000,
+  });
+  const unavailable = unavailableHarnesses(catalog, offer);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
@@ -161,6 +189,20 @@ export function HarnessPickerDialog({
               );
             })}
           </div>
+
+          {unavailable.length > 0 && (
+            <ul data-testid="harness-picker-unavailable" className="mt-3 flex flex-col gap-1">
+              {unavailable.map((u) => (
+                <li
+                  key={u.id}
+                  data-testid={`harness-picker-unavailable-${u.id}`}
+                  className="text-xs text-amber-700 dark:text-amber-400"
+                >
+                  {harnessMeta(u.id).name} is unavailable on this platform: {u.reason}
+                </li>
+              ))}
+            </ul>
+          )}
 
           <p aria-live="polite" className="sr-only" data-testid="harness-picker-announcement">
             Selected harness: {selected}

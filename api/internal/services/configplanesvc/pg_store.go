@@ -22,7 +22,7 @@ type pgQuerier interface {
 }
 
 // PgStore persists manifests in workspace_config_manifests (migration
-// 000072): one row per workspace, the revision plus the entries
+// 000079): one row per workspace, the revision plus the entries
 // (present and the retained removed records).
 type PgStore struct{ db pgQuerier }
 

@@ -20,7 +20,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
-// Story CF1 against the migrated schema (migration 000072): the manifest
+// Story CF1 against the migrated schema (migration 000079): the manifest
 // is built from Postgres through the production sources and stored with
 // its revision and removed records in workspace_config_manifests.
 

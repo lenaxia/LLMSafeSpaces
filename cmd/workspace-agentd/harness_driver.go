@@ -206,8 +206,12 @@ func int64Ptr(i int64) *int64 { return &i }
 // degradation: the empty list flipped the controller's deep-status
 // gate (AgentHealthy=False, "no providers connected (configured=0,
 // connected=[])") on EVERY healthy pi pod — the HealthBanner's regular
-// false alarm. An idle pod with no sessions yet reports the
-// WORKSPACE-CONFIGURED default provider (the one any prompt will use);
+// false alarm. An idle pod with no sessions yet reports NONE
+// (providers_configured=0, connected=[]): expected, not a degrade —
+// the controller's pi gate (#2219, health.go) never reads the count,
+// and the configured model surfaces on the models seam leg instead
+// (tsk-scenic-factory-loses: the earlier "falls back to the configured
+// default" wording described a fallback that was never built);
 // readiness is the poll itself succeeding (a reachable supervisor with
 // persisted sessions is the pi pod's serving state — busy children are
 // healthy, not unready).
@@ -235,9 +239,8 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		resp.PiChildren = &agentd.PiChildFleet{Live: snap.ChildrenLive, Cap: snap.ChildCap}
 	}
 	// The observed-provider truth (see the doc comment): the distinct
-	// providers across the snapshot's sessions; empty-snapshot pods
-	// fall back to the configured default (the first provider of the
-	// workspace's default model — the provider pi will dial).
+	// providers across the snapshot's sessions; an empty snapshot
+	// reports none.
 	connected := piObservedProviders(snap)
 	resp.Connected = connected
 	resp.ProvidersConfigured = len(connected)

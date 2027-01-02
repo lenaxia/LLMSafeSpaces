@@ -167,6 +167,17 @@ func (h *HarnessesHandler) applyEnabled(c *gin.Context, desired []string) {
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "setting is managed by Helm; edit the Helm values and upgrade"})
 			return
 		}
+		// 2026-12-27 57d76dfa: the save-time validator refuses enabling a
+		// harness the controller cannot build — a 422 naming the
+		// missing prerequisite, the same verdict the settings PUT gives.
+		if errors.Is(err, settings.ErrValueRejected) {
+			c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, settings.ErrValidatorUnavailable) {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+			return
+		}
 		h.logError("harnesses: enabled-set write failed", err)
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "failed to save harness.enabled: " + err.Error()})
 		return

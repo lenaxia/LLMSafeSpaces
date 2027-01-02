@@ -187,6 +187,18 @@ func (t *totalCapIndex) CountTopLevelSessions(_ context.Context, _ string) (int,
 	return t.count, t.err
 }
 
+// ListByWorkspace answers the S2 gate pass with an empty index (the
+// pass's fast path): the cap here is not ghost-filled, so the pass
+// frees nothing and the refusal stands.
+func (t *totalCapIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
+	return nil, nil
+}
+
+// CleanTombstoned answers the gate pass's S4 hard-clean: nothing tombstoned.
+func (t *totalCapIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
+}
+
 // TestSessionsNew_TopLevelQuota_CountsArchived — the owner's
 // 2026-12-21 ruling: the workspace's TOP-LEVEL session count (the
 // children/workers ride their own caps) — active AND archived counted —

@@ -216,7 +216,7 @@ func (s *MCPStoreIntegrationSuite) TestDerivedAutoApply_AllRuleBindsWithoutSeed(
 // server from the workspace's effective set (what the manifest and the
 // pod batch read) AND from max_mcp_servers_per_workspace's count; while
 // the rule exists the derived binding cannot be unbound (409 class);
-// a legacy stored 'auto' row (pre-000072) is never read.
+// a legacy stored 'auto' row (pre-000079) is never read.
 func (s *MCPStoreIntegrationSuite) TestDeleteAutoApplyRule_RemovesDerivedBindingAndQuota() {
 	store := &PgSecretStore{pool: s.pool}
 	ctx := context.Background()
@@ -241,7 +241,7 @@ func (s *MCPStoreIntegrationSuite) TestDeleteAutoApplyRule_RemovesDerivedBinding
 	legacy := mk("legacy")
 	s.Require().NoError(store.CreateMCPServerAutoApply(ctx, ruled, "user", &userID))
 	s.Require().NoError(store.BindMCPServerToWorkspace(ctx, explicit, wsID))
-	// A pre-000072 stored auto row with no rule behind it: an orphan.
+	// A pre-000079 stored auto row with no rule behind it: an orphan.
 	_, err := s.pool.Exec(ctx, `INSERT INTO mcp_server_bindings (server_id, workspace_id, source_type) VALUES ($1, $2, 'auto')`, legacy, wsID)
 	s.Require().NoError(err)
 

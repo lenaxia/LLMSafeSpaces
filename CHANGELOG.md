@@ -7,20 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- The secrets-integration (Postgres) lane now also runs for PRs that touch
-  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
-  that imports a Postgres-backed store. Before, such a PR skipped the
-  MCP store-scope suite. The path rules live in
-  `hack/secrets-integration-paths.sh`.
-- Scheduled-lane red tracker: when the e2e-nightly (kind) or
-  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
-  opens the lane's tracking issue (labels `e2e-nightly-red` /
-  `us2-kind-red`). Each later red run comments there with the failed
-  steps and a streak count, and the first green run closes it. Both lanes
-  had been red since 2026-08-27 with no issue filed.
 ### Fixed
+
+- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
+  run) no longer leaves the page on a spinner forever. It shows the cause
+  with Back and Retry. A failed node-runs load no longer reads as "No node
+  runs recorded.", and a refused cancel (409 once the run is already
+  terminal) is shown and refreshes the run's status.
 
 - MCP auto-apply bindings are now derived from the auto-apply rules when
   they are read, not stored at workspace create time or when a rule is
@@ -29,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_mcp_servers_per_workspace`. Before, the rule's bindings stayed
   behind, could not be unbound (409), and used up the quota. A workspace
   whose create-time seeding failed now gets its auto-applied servers too.
-  Migration 000072 deletes the stored auto bindings; explicit bindings are
+  Migration 000079 deletes the stored auto bindings; explicit bindings are
   unchanged.
 - Every config write now triggers exactly one config-plane notify:
   MCP server create/update/delete/bind/unbind/auto-apply, credentials
@@ -44,6 +37,1057 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconcile tick. Prompts, agent roles and allowed directories still reach
   a running pod only at its next restart; the converge loop that applies
   them from the manifest is a follow-up (CF2).
+
+### Security
+
+- **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
+  - agentd now writes one JSON line to stdout for each destination of each finished network-capable tool call, on opencode and pi alike. Covered: fetch, search and browser-navigation tools; MCP and other tools given a URL or host argument; and shell commands running `curl`, `wget`, `nc`, `socat`, `ssh`/`scp`/`rsync`, `git clone/fetch/…`, `dig`/`nslookup`, `ping`, `nmap`, `openssl s_client` and similar, or an interpreter with a URL in its arguments.
+  - Fields: `ts_utc`, `ts_pt`, `workspace_id`, the session phrase (`session`) and `harness_session_id`, `task_id` (board workers only), `tool`, `kind`, `host`, `port` and `result` (`ok`/`error`). URL paths and query strings, userinfo, bodies, headers, tool output and prompt/message text are never logged: the parsers return only a validated host and port.
+  - The shell parse is best-effort. It handles quotes, pipes, chains, `$(…)`, `bash -c`, env prefixes and wrappers, and separates option values from hosts. It cannot see hosts held in variables, or network access made by scripts, package managers or CLIs.
+  - Bounded and off the tool-call path: the audit is a sibling consumer of the session-state authority's stream. Lines are deduped per (session, host, port) for 60 s and rate-limited to 20/s per pod (burst 100), then written through a bounded queue that drops (and counts) rather than waits. Counters are on `/debug/vars` under `tool_net_audit` (`stats` for sink-side losses, `stream` for slow-consumer drops and resubscribes). `AGENTD_TOOL_NET_AUDIT=off` disables it.
+  - The board worker registry (`/exchange/.opencode-board-workers`) now also records each worker's task short id, read from the spawn title.
+  - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
+  - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
+  - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+## [0.44.85] - 2027-01-02
+
+### Added
+
+- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
+  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
+  four state planes of the session anti-entropy consolidation design.
+  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
+  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
+  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
+  `ReapTombstones` knob; it explores the same 357,732 distinct states as
+  the standalone model. Three new plane instances, each TLC-green:
+  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
+  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
+  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
+  F2: the probe order must rotate, or a live key that is missing from the
+  hint takes the only probe on every pass. The design is in the worklog
+  `session-antientropy-consolidation`.
+
+- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
+  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
+  by compare-and-set. New workspaces start `pending` and get a fresh session once
+  running. Existing workspaces are backfilled on the first converge pass: the most
+  recently active eligible session when the workspace role is Orchestrator, else a
+  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
+  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
+  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
+  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
+  It is healed only on a definitive harness loss. New REST `GET/PUT
+  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
+  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
+
+### Changed
+
+- agentd sidecar mode now runs US-72.4 relay liveness, started from the
+  shared authority-loop table (`relay_liveness` row) in every topology.
+  Before, sidecar healthz/readyz/statusz carried no `relay` slice, so the
+  controller's `SecretsDelivery` never saw a relay degrade code or the
+  applied relay revision. Semantics: no relay-marked batch entries
+  (relay-only off, or a migration-mode raw batch) report `present=false`
+  with no warning and no degrade; relay-only on reports reachability and
+  the degrade code as a `degraded:<code>` warning and the SecretsDelivery
+  reason. Healthy and Ready never flip on relay state. **Rollout:** every
+  sidecar pod's healthz gains the `relay` slice at its next recycle; with
+  relay-only off that is `present=false` and no condition changes state
+  (a pod with no spawn-env mirror yet gains an empty `SecretsDelivery`);
+  with relay-only on, `CredentialStale` / `CredentialRejected` and the
+  §4.2 lineage conjunct (rotate escalation) start acting on sidecar pods.
+  The parity walker (`topology_loop_parity_test.go`) now expands the
+  shared table row by row, and the `startRelayLiveness` GAP rows are gone.
+- agentd: single-container (`main.go`) and sidecar (`runSidecarCommand`)
+  mode now arm the session-state reseed, watchdog, board presence
+  publisher and harness zombie sweep from one table
+  (`cmd/workspace-agentd/authority_loops.go`), with each per-topology
+  exception written on its row. They were hand-maintained copies, and the
+  0.44.81 P0 was one copy missing the publisher. Both modes also share one
+  notifier/eventbus wiring. A new inventory test
+  (`authority_loops_inventory_test.go`) fails when someone adds a starter
+  to one entry point without declaring how the other topology handles it.
+  No behavior change.
+- **Orphaned sessions are listed, purgeable, and no longer count toward the
+  session limit** (session anti-entropy S5, tsk-wayward-spangle-loses). A
+  history-bearing session the agent no longer has was never auto-deleted, so it
+  stayed in the top-level count (75) forever, and nothing showed it or removed
+  it. This was 11 of the 74/75 in the incident. The reconcile pass now probes
+  each such row by ID. After 2 definitive not-found verdicts on separate passes
+  (a list miss alone never counts) the row is **orphaned**:
+  - it is listed by `GET /workspaces/:id/sessions/orphaned`;
+  - it is shown in the sidebar's new collapsed **"Orphaned (n)"** group, which
+    has a one-click **Purge**;
+  - it is excluded from `CountTopLevelSessions`.
+  `POST /workspaces/:id/sessions/orphaned/purge` (optional `sessionIds`)
+  re-probes each row, then deletes it through the normal session delete. A
+  session that answers alive is never listed as orphaned and never purged.
+  Migration `000077` adds `session_index.orphan_confirmations` and
+  `orphaned_at`. The TLA+ model gains the `ProbeKept` knob (generic, in
+  `AntiEntropy.tla`), the `NoLiveOrphaned` invariant, and the
+  `NEG_OrphanWithoutProbe` counterexample regression; the state space is
+  unchanged (357,732 distinct states, with S4 and ID1).
+### Security
+
+- **CI: the two canary kind downloads are checksum-verified** (follow-up to #2827's GuardDuty risk registry). ci.yml `sdk-canary` and `ci-runner-canary.yml` downloaded kind v0.32.0 from `kind.sigs.k8s.io/dl/` with no checksum. They now download the runner image's pin (`KIND_VERSION`/`KIND_SHA256` in `.github/ci-runner-image/Dockerfile`, v0.33.0) from the GitHub release and run `sha256sum --check` before using it. `tests/ghaworkflows/kind_pin_test.go` requires every kind download to match the Dockerfile pin and be checked. The ten heavy kind legs still download v0.32.0 without a checksum; the test lists them in a shrink-only allowlist until they move to the pin. `runs-on`, routing, `CI_RUNNER`, the trust rules and `ci-runner-image.yml` are unchanged.
+- **CI: mise's GitHub API calls in image builds are authenticated.** The self-hosted runners share two NAT egress IPs, so they share GitHub's 60 requests/hour unauthenticated API limit. kind lanes failed in "Build and load images" when `mise install` (python, node, rust) in `runtimes/base/Dockerfile` got `403 Forbidden: API rate limit exceeded`. The mise step now takes the workflow's read-only `GITHUB_TOKEN` as the BuildKit secret `github_token` (`RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false`). It is never an ARG/ENV and never in a layer, and attestation verification stays on. Every CI build of the image passes the secret: ci.yml and base-image.yml (`secrets:`), the kind "Build and load images" steps in posture-gate, pi-e2e, e2e-nightly, us-70-delivery-pool and e2e-attachments-single-container, and the scripts behind workspace-lifecycle, us2-kind and s5-overlay (`--secret id=github_token,env=GITHUB_TOKEN`). Workflow permissions stay `contents: read`. Without the secret (forks, local builds) the build is unauthenticated, as before. `tests/ghaworkflows/mise_github_token_test.go` and `local/runtime_dockerfiles_test.go` pin both sides.
+- **Workspace network sandbox: internal ranges are denied, DNS-rebind names refused** (tsk-mild-uniform-reviews, GuardDuty P0 2027-01). Workspace internet egress stays unfiltered.
+  - The workspace egress NetworkPolicy now subtracts `0.0.0.0/8` and the new `networkPolicy.clusterCIDRs` (VPC, node, pod, service, kube API) from `0.0.0.0/0`, adds `::/0` minus ULA (incl. the IPv6 IMDS `fd00:ec2::254`), link-local, loopback and multicast, and skips ports 53/853 on the internet rule.
+  - `networkPolicy.cilium.enabled` renders the CiliumNetworkPolicy `<release>-workspace-internal-deny`: `egressDeny` rules (which override every allow) for the host, remote nodes, the kube-apiserver, health/unmanaged endpoints, the internal CIDRs, every non-platform pod and DNS to the world. It renders even with `workspaceEgress.enabled=false`.
+  - Disabling the egress NetworkPolicy without `networkPolicy.cilium.enabled` or a declared `workspaceEgress.externalPolicies` fails the render. `networkPolicy.profile: production` requires the cluster CIDRs.
+  - New workspace DNS resolver (`workspaceDNS`, a dedicated CoreDNS, default on). Workspace pods get `dnsPolicy: None` pointing at it, and it answers REFUSED for names carrying a private/link-local/CGNAT address (`169.254.169.254.nip.io`, `a9fea9fe.nip.io`).
+  - Controller: `--required-sandbox-policies` holds workspace pods in Creating (condition `PodBuildFailed`, retried every 30 s) until every sandbox policy and the resolver exist. Per-workspace egress policies send DNS to the resolver.
+  - Upgrade note: pods created before the upgrade still use kube-dns. Set `workspaceDNS.legacyClusterDNSEgress: true` for the first release, recycle the workspaces, then remove it.
+  - Tests: `helm/networkpolicy_sandbox_test.go` (per-IP evaluation of every internal target, the rebind patterns), `controller/internal/workspace/sandbox_network_test.go`, and the kind + Cilium e2e `scripts/workspace-egress-sandbox-e2e.sh` (four policy modes, positive controls first).
+  - Docs: `docs/operator/networking.md` "Workspace network sandbox".
+
+- **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
+- **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
+- **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.
+
+- **CI: runner image with hosted-toolset parity for `llmsafespaces-ci`.** The first self-hosted runs (2027-01-01) failed with `missing required binary: kubectl`: the bare `actions-runner` image lacks the ubuntu-24.04 hosted tools. `.github/ci-runner-image/Dockerfile` adds them (kubectl 1.35, build-essential, psql, redis-cli, node 22, yq, docker compose, helm, kind, buf, protoc, shellcheck and CLI utilities), with a digest-pinned base, a fixed Ubuntu snapshot and sha256-checked downloads. `ci-runner-image.yml` builds it on GitHub-hosted runners (amd64, SBOM + provenance) and pushes `ghcr.io/lenaxia/llmsafespaces-ci-runner`; ops-prod pins the digest. `ci-runner-canary.yml` gains a toolset check.
+- **CI: workflows ready for the self-hosted EKS runners** (tsk-quaint-noodle-mines).
+  - The heavy jobs (Go suites, kind/e2e legs, Posture, Workspace lifecycle, pi e2e, TLA, Secrets Integration) now take `runs-on` from one repo variable, `vars.CI_RUNNER`. It is resolved by the new reusable `.github/workflows/ci-runner.yml`. The default is GitHub-hosted `ubuntu-24.04`; setting `CI_RUNNER=llmsafespaces-ci` switches those jobs, and deleting the variable rolls back.
+  - The self-hosted label is used only when the run is trusted: the PR head repo is this repo and the author and actor are on one allowlist in `hack/ci-trusted-actor.sh` (`lenaxia`, `agentic-actor-coder[bot]`, `ai-workflows-propagation[bot]`, `renovate[bot]`, `github-actions[bot]`). Other runs stay on GitHub-hosted runners. `pull_request_target` never gets a self-hosted runner. Jobs pinned to a self-hosted label (canary, `lenaxia-dind-runner` lanes) are now gated on the same check.
+  - Publishing jobs (image push, manifest merges, release, signing, chart/SDK publishes, docs deploy) always stay GitHub-hosted.
+  - Every workflow declares a read-only top-level `permissions:` block. Write grants moved to the jobs that need them.
+  - Every third-party action is pinned to a full commit SHA with a `# vX.Y` comment.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` checks all of the above.
+  - Docs: `docs/ci/self-hosted-runners.md` (runner model, trust boundary, rollback).
+- **CI: no runner-selector job** (tsk-early-javelin-refrains). The `runner / Select runner` job (`.github/workflows/ci-runner.yml`) is gone.
+  - It ran GitHub-hosted once per workflow, and every heavy job waited on it. So each PR still spent about six hosted jobs (against the cap of about 20 concurrent) and queued behind the hosted backlog before any self-hosted work started.
+  - Each heavy job now picks its runner in `runs-on` with one shared expression: `vars.CI_RUNNER` for trusted same-repo runs, else `ubuntu-24.04`. The canary and `lenaxia-dind-runner` lanes gate `if:` on the same predicate. No job `needs: runner` any more.
+  - The trust rules are unchanged, and the allowlist is still the one `TRUSTED_ACTORS` array in `hack/ci-trusted-actor.sh`. The script now renders the expression; `sync` rewrites the workflow copies and `check` catches drift.
+  - Deleting `vars.CI_RUNNER` still rolls everything back to hosted. Publishing jobs stay hosted-literal-only.
+  - `tests/ghaworkflows/self_hosted_runners_test.go` pins the shared expression, the absence of a selector job and of `needs.runner`, and the expression's truth table (through a small GitHub-expression evaluator) with mutation checks.
+
+### Fixed
+
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. If a PR is recorded but the board cannot read its merge state, the resume **fails closed** with `409 merge_state_unknown`. That happens when no PR host is installed, which is production today (`WithPRDriftSource` is unset), or when the host returns an error. In both cases the story stays paused, the refusal names the PR and which record matched, and a `resume_held_pr` event records it with `merge_state`. Close the story as done, or re-run it on purpose. In production, story 28's path (a PR-waited story whose lease lapsed under a pause) is now held, not dispatched.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has **no PR record**, and when every recorded PR is open. A live held claim, epic resume and project resume are unchanged. The cost of failing closed: until a PR host is wired, **every** resume of a pooled story with a PR record holds, open PRs included. `rerun: true` is the way through.
+  - New TLA model `spec/tla/ResumeDispatch.tla`: `MC_ResumeDispatch` (with a host, 2,704 states) and `MC_ResumeDispatchNoHost` (no host, 3,136 states). Two counterexample regressions: `NEG_ResumeNoMergedCheck` (the check removed) and `NEG_ResumeNoHostFailOpen` (an unreadable merge state lets the resume through). Both reproduce story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`:
+    - a merged PR holds the story, and `rerun` dispatches it;
+    - no record resumes as today, and an open PR resumes;
+    - a host error holds fail-closed, and `rerun` overrides it;
+    - a merged PR outranks an unanswerable one;
+    - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
+    - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
+
+- **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
+  `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
+  self-hosted PR runs (53115940479, 53097307127) and forced the
+  `vars.CI_RUNNER` rollback. Its 2 s `Eventually` raced the 30 s breaker:
+  one slow miniredis publish (over the 2 s budget) opened it, and the rest
+  of the flush went to v1.
+  - `api/internal/app/board_bus.go`: test-only options inject the breaker's
+    clock and windows (`withBoardBusClock`, `withBoardBusWindows`), the
+    delivery scope budget (`withBoardBusScopeBudget`), per-delivery hooks
+    (`withBoardBusDeliveryHooks`) and the SSE join's discovery ticks
+    (`withBoardSSEJoinTicks`). The open breaker returns `errBoardBusPaused`.
+    Production callers pass no options; defaults (2 s budget, 30 s pause,
+    5 s scope budget, 30 s discovery) are unchanged.
+  - The publisher tests wait for each delivery through the hook, then
+    assert exact outcomes. The breaker test drives a fake clock (open,
+    fail fast, hold for the full window, reopen) and no longer measures
+    elapsed time. The same fix applies to the stamp, stage-changed,
+    scope-budget (was an `Eventually` against the 5 s budget) and
+    discovery (was a 47 s `Eventually` against the 30 s ticker) tests.
+- **agentd: a board worker's charter now rides the harness client its
+  model stamp was verified on** (tsk-rugged-railroad-wounds). The
+  self-hosted runners reddened
+  `TestPin_MS_V2Generation_FreshSpawnStampVerification` with the
+  charter prompt served before the stamp verification. Within one spawn
+  the order was already strict: the model apply and the stamp
+  verification run synchronously, a failed verification returns the
+  `model_apply_failed` envelope, and only then does the detached
+  charter start. The charter seen on the fake was a previous test's
+  spawn: its detached delivery looked up the agent address and the 2.x
+  generation latch when the goroutine started, not at spawn, so a late
+  goroutine delivered to whatever harness the process pointed at by
+  then. On a pod, a spawn during the boot window could verify on one
+  generation and charter on the other. The spawn now builds one seam
+  client and uses it for the apply, the verification and the charter.
+  The pin no longer reads request-arrival order: the fake holds the
+  verification's row read open (no charter and no spawn answer may
+  exist while it is held), records whether that read was answered when
+  each charter arrived, and attributes charters by the spawn's dedupe
+  key. A new mutant negative
+  (`TestPin_MS_V2Generation_ChartersAfterVerification_MutantNegative`)
+  launches the charter before the verdict and holds the verification
+  open until that charter lands, so the checker reddens on every run.
+  `TestPin_MS_DetachedCharter_RidesTheVerifiedHarness` pins the root
+  cause: it re-points the process at a second harness before the
+  launch, and the charter must still land on the verified one.
+  `scripts/model_stamp_order_mutation_matrix.sh` builds four mutants
+  (charter before the apply, between the apply and the verification,
+  after a failed verification, lazy harness resolution); each one
+  reddens the pins 20/20. A run counts RED only when the pins asserted;
+  a mutant that fails to build fails the matrix instead
+  (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+
+- **An answered question came back after every restart, and then could
+  not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
+  cleanup method" question reappeared 4 times after it was answered. A
+  day later it came back again, and every tap on it returned 404 until
+  someone deleted agentd's copy by hand. After a harness restart agentd
+  shows the ask again from its durable copy (`/platform/pending-asks.json`).
+  Two bugs:
+  - the reply was answered through the API's inbox late-answer path, a
+    chat message that never reached agentd, so its copy stayed and came
+    back at every reseed and restart;
+  - once the inbox record expired, reply, reject and permission reply
+    looked for the ask only in the harness registry and the inbox, and
+    both had lost it, so they returned 404.
+
+  Now:
+  - the API also looks up the ask's session in agentd's pending set;
+  - an ask agentd still holds is answered through agentd, ahead of the
+    late-answer path. agentd resumes the session once with the answer and
+    deletes its copy. We routed the answer to agentd rather than also
+    telling agentd about late answers because agentd's answer path already
+    resumes the session and retires the copy, with an idempotent resume id.
+    A separate "forget" signal would need a new action in the frozen ABI
+    union, and sending both the chat message and agentd's resume would
+    deliver the answer twice;
+  - dismissing the ask's inbox record rejects agentd's copy too;
+  - as a backstop, a recovered ask expires 24 hours after it was first
+    asked. This is a fixed constant, `recoveredAskTTL`, not a setting, and
+    it matches the inbox record TTL. agentd then retires the ask (at a
+    reseed or restart, in the lost-input reaper, or for a card already on
+    screen) instead of showing it again. A live ask never expires.
+    Retirements are counted as
+    `llmsafespaces_durable_asks_total{outcome="expired"}`.
+
+  pi has no question or permission surface, so only opencode is affected.
+  The handlers and agentd's ask store are harness-neutral.
+- **Session index, observations minted rows for sessions the harness never
+  held** (session anti-entropy ID1, tsk-wooden-nutmeg-stencils; absorbs S6 and
+  S7's birth half): `PUT /seen`, `PUT /title`, the busy snapshot, usagestream,
+  the message record, the title/parent bridge and the board gap sweep all
+  created a `session_index` row for any id they saw, so a stale URL or a
+  foreign-harness id (the 55 hex rows of the 74/75 incident) became a
+  permanent ghost, and subagent rows were born parentless and counted as
+  top-level. There is now one session-registry writer API in
+  `sessionindex.Service`: `Create` is the only row birth (it needs existence
+  evidence — the harness create response, the pod's report, the harness list
+  or a by-id probe — and writes the parent in the birth statement); the
+  observation legs are update-only and tombstone-gated in-statement, and an
+  unknown id is queued for an adopter that probes the harness by id and
+  creates the row (with the harness's parent) only for a live session; the
+  board sweep's blind re-mint became that probe-gated adoption; `Reap` is a
+  state transition that writes a durable tombstone for every harness-side
+  death the reconciler confirms (pass and read-path reap). `/seen` and
+  `/title` on an unknown session answer 404. The pod `session-register`
+  endpoint probes for the parent and refuses a session the harness has lost.
+  TLA+: new knob `ReapTombstones`, invariant `ReapedTombstoned` and
+  `NEG_ReapWithoutTombstone` (357,732 distinct states).
+- **pi, a re-drive during an abort's restart no longer queues a message twice**
+  (tsk-savvy-leopard-supports; the CI flake in
+  `TestPiAbort_ChildRestartBetweenDrainAndRequeue`). When the child restarted
+  between an abort's drain and its re-queue, the new child's dedupe ledger did
+  not hold the drained keys until each re-queued follow_up had been answered.
+  A held re-drive landing in that window reached the child, and the message
+  was delivered twice. The bridge now answers a drained key's re-drive as a
+  deduped "queued" no-op in any child generation until the re-queue restores
+  it (past the restore grace the re-drive still re-prompts, as before). The
+  restore re-admits the key before it clears the drained mark, so no re-drive
+  falls between the two. A pause-mode hold whose child restarts now waits
+  for the grace like any other drain, and its late RESUME re-queue is
+  swallowed rather than delivered a second time.
+- **A workspace lost all presence for ~2 minutes after an agentd restart**
+  (tsk-salted-shanty-stencils, workspace aacdc929, 2026-12-30). The boot
+  re-derivation published a `suspended_ask` row with no `turnStartedAt`
+  (a reseeded ask has no busy-mark), the board writer refused it, and one
+  bad row refused its whole 50-row chunk — seven consecutive 400s. agentd
+  now sends the interrupted turn's start read from the harness store tail
+  (the open turn's user prompt); with no clock at all the row publishes
+  the boot rule's `unknown`. The presence endpoint now validates rows
+  individually: the valid rows and the beat land, refused rows come back
+  per row in `rejected` (index, session, error), and only a publication
+  whose rows are all refused is a 400. agentd treats a refusal as a
+  partial outcome: only landed rows are marked published, refused rows
+  re-send next tick, and refused dead reaps re-queue.
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - S3 left `MC_SessionIndexReconcile` unchanged (369,044 states at the
+    time, four NEGs red); ID1 above later brought it to 357,732 states and
+    a fifth NEG.
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
+
+- **Stop and Force Stop now stop a pi session whose agent process is wedged**
+  (tsk-ember-pelican-supports). Before, Stop was three RPC calls to the pi
+  child (clear_queue, abort, clear_queue). A child blocked inside a tool call
+  never answered them, nothing killed it, and the turn kept running. The
+  admin force-abort only cleared the API's busy marker: agentd still showed
+  the turn in flight and the child kept running. Now:
+  - On pi, if the abort does not complete or the turn does not go idle
+    (the bridge's status says it is still busy) within the stop bound (`LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default
+    10 s), agentd kills the session's child: SIGTERM, a 2 s grace, then
+    SIGKILL, along with the tool processes the child started. The session
+    file is kept, and a fresh child resumes from it. agentd's live state
+    clears: the bridge folds an aborted settle for the turn, so a send
+    waiting on the turn returns and the session shows idle. Queued messages
+    still arrive, in order, exactly once. Whatever the first drain took is
+    re-queued into the fresh child, and anything that died in the killed
+    child's queue is re-sent from its held ledger row. The stop latch keeps
+    auto-resume from restarting the stopped turn.
+  - Force Stop (chat header and sidebar) sends `{"force": true}`, which
+    skips the abort and kills the child at once.
+  - The admin force-abort sends agentd a forced interrupt first, then clears
+    the busy marker. If agentd is unreachable, or its stop fails, only the
+    marker is cleared, and the response says so (`outcome: "marker_only"`).
+    An admin force-abort now also holds off auto-resume.
+  - `POST .../sessions/{id}/abort` keeps #2771's answers (204 aborted, 202
+    `{"latched": true}`) and adds 200 `{"outcome": "killed", "detail": ...}`
+    when the stop killed the agent process. The chat's Stop banner shows
+    "Stopped — the agent process was restarted to stop it". The banner's
+    Force stop button sends `force` too. The ABI's `InterruptAction` gains
+    `force`, and `InterruptResult` gains `outcome` (ABORTED / KILLED)
+    beside #2771's `latched`.
+  - opencode is unchanged: one opencode process serves every session, and
+    its HTTP abort is not blocked by a running tool. Force is answered with
+    the normal abort. A wedged opencode process is handled by the
+    process-wide restart (#2045 canary, #2761 watchdog).
+  - New metric `agentd_stop_requests_total{outcome=applied|escalated_kill|latched|refused|stale|failed}`.
+    A stop refused or latched at the admission lock is logged with the
+    session, reason and lock wait.
+  - The #2761 in-flight stall watchdog's interrupt step goes through the
+    same actor, so it gets the same kill. There is one escalation, not two.
+
+### Security
+
+## [0.44.84] - 2027-01-01
+
+### Fixed
+
+- Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
+
+### Changed
+
+- **Board, a reviewer's fail verdict re-queues the story to backlog**
+  (tsk-torrid-pulley-types, owner decision 2026-12-30). It used to bounce the
+  story in_review → in_progress with a fresh implementer claim, and #2720 made
+  that claim exempt from the slot gate, so a project could run over its
+  `worker_slots`. Now:
+  - the fail verdict ends the reviewer's claim and moves the story to backlog.
+    Nothing is minted, so #2720's slot-gate exemption and board_health's
+    `verdict_bounces` column are removed. A refused verdict still costs no
+    strike, and the verdict response still says why it was refused;
+  - dispatch picks re-queued stories ahead of never-started stories in the
+    same project, first-in first-out (`requeued_at`, an ordering key in the
+    candidate query, not a priority field). Fair share between projects is
+    unchanged, and the claim passes every normal gate;
+  - the next claim resumes the previous implementer's session when it is
+    still alive; otherwise it spawns a fresh worker. It never waits for that
+    session. The latest fail findings lead the worker's turn and charter;
+  - a requeue is not a failure (`failure_count` unchanged) and the next claim
+    uses no attempt. A per-story review-round cap (`board.reviewRoundCap`,
+    default 5) ends the loop: the round that reaches it fails the story for a
+    human ("review-round cap reached"). `rearm` resets the count;
+  - if the implementer's turn is still running when the fail verdict lands,
+    it gets the pause-mode abort and a HALT before the story moves;
+  - RC2's closed-unmerged drift re-entry re-queues the same way, and the
+    dead-implementer fallback is gone (a fresh spawn is the normal path);
+  - migration `000074_board_fail_requeue` adds `tasks.requeued_at` and
+    `tasks.review_rounds`;
+  - design 0082 drops the bounce and the drift re-entry from the continuation
+    class (§13.7); TLA+: SprintBoard's fail transition is in_review → backlog
+    (`NEG_RequeueNeverRepicked`), and `RequeueFairness.tla` checks that
+    neither re-queued nor never-started stories starve (`NEG_RequeueUncapped`).
+
+### Fixed
+
+- **Chat Stop shows every outcome and never drops queued messages**
+  (tsk-basic-abbey-rambles). On 2026-12-31 the owner pressed Stop eight times
+  and got eight 502s. The UI showed only 409s, so the Stop button looked dead.
+  It also cleared the queue on every Stop, even a failed one. Now:
+  - a banner shows the result of each Stop: stopping, stopped, latched (a
+    turn was being admitted and will be stopped as soon as it starts, #2746),
+    already finished (409), or failed (with **Retry stop**, plus **Force
+    stop** when the failed stop was the turn-conditional one);
+  - a conditional stop that fails retryably (5xx, 429, or a network error)
+    is retried once unconditionally, which does not wait on the admission
+    lock. A 409 is not retried automatically, because 0081 §3A forbids
+    stopping the next turn; Force stop offers that instead;
+  - Stop keeps queued messages, which run after the stop. **Stop and discard
+    queued messages** is a separate choice next to the queue, and it clears
+    the queue only once the stop is accepted;
+  - `POST …/abort` answers **202 `{"latched":true}`** for agentd's latch
+    answer (new ABI field `InterruptResult.latched`) and 204 for an executed
+    stop, as before. The header **Force Stop** reports through the same banner
+    instead of `window.alert`.
+
+- **A worker that had just answered its lease nudge was reaped as a stale
+  lease, and its next stage write read "backlog→in_review is not
+  enumerated"** (tsk-solvent-sunrise-verifies). After a workspace restart
+  the worker's heartbeat extended its lease, and 7s later the stale-lease
+  chain reconcile reaped the claim for "no live-process evidence"; the
+  story was re-dispatched as duplicate work although its PR was CI-green.
+  A heartbeat inside the reap window now counts as live-process evidence:
+  the scan skips the claim, and the reap's write re-checks under the row
+  lock that the token, the lease, and the heartbeat clock are the ones the
+  scan acted on. A worker whose claim was reaped now gets a 409
+  `claim_reaped` on its next stage write or heartbeat, naming when and why
+  and telling it to stop (the story was re-queued). New TLA+ model
+  `StaleLeaseReap.tla` with the counterexample regression
+  `NEG_ReapAfterHeartbeat`.
+
+- **Session-index reconcile: probes make progress across passes** (session
+  anti-entropy S3, finding F1, `tsk-dual-snorkel-covers`). The pass used to probe its reap
+  candidates one at a time, in the same index order, under a 15 s deadline.
+  It re-probed permanently indeterminate rows on every pass, so a slow pod
+  never reached the tail. Now each pass makes at most 64 by-ID probes, 8 at a
+  time. Candidates are probed oldest-served first, and that order persists
+  across passes in wsstate. Decided rows (kept for the operator, confirmed
+  live, or reaped) leave the probe queue. 200 ghost rows against a 500 ms
+  probe converge in 4 probe passes.
+  - New metrics: `session_index_reconcile_deferred_rows{workspace_id}` and
+    `session_index_reconcile_oldest_deferred_passes{workspace_id}`.
+  - New outcomes: `reap_probe_budget_deferred` and `reap_deferred_overdue`.
+    `reap_deferred_overdue` counts once per pass for every row still
+    undecided after 10 passes.
+  - New alerts: `LLMSafeSpacesSessionReconcileDeferredOverdue`, and
+    `LLMSafeSpacesSessionReconcileDeferredReapedFlat` (`reap_deferred_probe`
+    grows while `reaped` stays flat).
+  - `MC_SessionIndexReconcile` is unchanged (369,044 states) and its four
+    NEGs stay red.
+
+- **session_list, session_metadata and the controller now give one busy
+  answer per session** (tsk-fossil-trinket-cheers, found restarting workspace
+  aacdc929 on 2026-12-30). The three disagreed: session_list rows only carried
+  the 2.x `time.busy`/`time.idle` stamps, which stay busy > idle after a turn
+  is killed mid-flight; session_metadata read the 2.x presence word `running`
+  as not busy, so it said `busy:false` for live turns; and statusz (which the
+  controller's restart drain and idle-suspend veto count) could keep a stale
+  tracker or authority busy mark after the harness had no turn running. Now:
+  - the harness live registry (V1 `/session/status`, 2.x
+    `/api/session/active`) is the one source, classified by the lane-6 table
+    (which now includes `running`) with the pending-ask carve-out
+    (`cmd/workspace-agentd/busy_source.go`);
+  - every session_list row carries `busy` from that verdict (`busy_unknown`
+    when the registry cannot be read);
+  - statusz uses the registry as a ceiling as well as a floor: a session the
+    registry does not list renders idle and its stale tracker mark is
+    cleared, unless the tracker saw that turn start after the registry read;
+  - the controller's drain snapshot and idle-suspend count read statuses
+    through `agentd.SessionStatusIsBusy`.
+
+- **A Stop pressed while a turn was being admitted was refused, then
+  auto-resume restarted the session** (tsk-spatial-coach-picnics). On a pi
+  session the owner's Stop got a 502 ("a turn is being admitted for this
+  session; retry the stop"). Four seconds later the pi turn auto-resume
+  started a turn that ran for 2 h 45 min. agentd now remembers the user's
+  Stop:
+  - A user Stop that cannot take the admission lock in time is accepted
+    (200) and latched. If the turn it named is live, it is aborted at once.
+    Otherwise the turn being admitted is aborted as soon as the harness
+    reports it busy. The latch aborts one turn, expires after 5 minutes,
+    and clears on the next new send. A stop aimed at a turn that already
+    ended still gets the 409.
+  - Auto-resume (pi and opencode) never starts a turn while a stop is
+    latched, or within 10 minutes of any user Stop on the session. The
+    first suppression is logged once. On pi, the tail the user stopped
+    stays settled after the window ends; only a new turn can be resumed.
+  - The chat's queue shows "Waiting for the running turn — sends when it
+    finishes" on a message queued behind a delivery in flight. The server
+    already reported this (`blockedByInFlight`); the UI did not show it.
+
+- **The Security scan's Trivy job failed on every PR**: js-yaml 4.3.2 in
+  `frontend/package-lock.json` has HIGH CVE-2026-162278. Bumped js-yaml to
+  4.3.3 in the lockfile only (`package.json`'s `^4.3.1` already allows it).
+
+
+
+- **Deleting a ghost chat now works** (tsk-lacy-henna-squeals, session
+  anti-entropy S5). A ghost is a session_index row whose session the harness
+  no longer has. `HardDeleteSession` sent the agent-side delete first and
+  stopped on its not-found answer, so the UI delete, the MCP `delete_session`
+  tool and the orphaned-row purge all failed on exactly these rows. A
+  definitive not-found (the 404 / `SessionNotFoundError`, the 2.x 400 for a
+  non-`ses` id, pi's gone session, agentd's `not_found`) on a row the index
+  holds now counts as already gone: the delete tombstones the row, removes it
+  and succeeds, and the tombstone keeps it from coming back. An indeterminate
+  answer (timeout, 5xx, harness down) still fails the delete and leaves the
+  row with no tombstone. An id the index does not hold keeps its not-found
+  answer. Live deletes are unchanged.
+
+- **SECURITY: a password reset could leave a stolen session valid**
+  (tsk-level-zinc-thirsts). Session revocation lived only in Redis
+  `revoked` markers. A cache read error at reset time counted as success,
+  marker write errors were ignored, only the last 50 logins were tracked,
+  and once the markers were evicted the token validated again. Revocation
+  is now a durable per-user epoch (`users.sessions_revoked_at`, migration
+  000075). `RevokeAllUserSessions` writes it first and returns its error.
+  The auth middleware's per-request user lookup rejects any JWT issued at
+  or before the epoch. Tokens carry a millisecond `iat_ms` claim, so a
+  login right after the reset still works. The Redis markers remain as a
+  fast path. A failed revocation is logged at Error and counted
+  (`llmsafespaces_password_reset_session_revocation_failures_total`).
+
+- **A question form showed up read-only, and busy/streaming were dead on
+  a second tab or device** (tsk-senior-yacht-speeds). The API holds one
+  pod contract stream per workspace and only the first subscriber got
+  its snapshot. Anyone who joined after that got deltas first, and the
+  browser dropped and rejoined the same held stream forever, so its view
+  never seeded (in prod only 4 of 166 connections started with a
+  snapshot). Now a subscriber that joins a seeded stream makes the API
+  reconnect upstream. The new snapshot goes to every subscriber, and
+  joiners get no deltas until they have one. Joiners arriving together
+  share a single reconnect. The browser also backs off delta-first
+  reconnects (250ms doubling to 30s) and logs
+  `contract-stream.unseeded` after 5 tries.
+
+- **Org admins can rotate an org trigger's webhook secret and read org fire
+  and run history** (tsk-crimson-border-scores, code dive 2026-12-31). The
+  handlers existed but had no route, so a leaked org webhook secret could only
+  be fixed by deleting and recreating the trigger. New routes, behind the
+  same auth and org-admin check as the other org trigger and workflow routes:
+  `GET /api/v1/orgs/{id}/triggers/{triggerId}/fires`,
+  `POST /api/v1/orgs/{id}/triggers/{triggerId}/rotate-secret` and
+  `GET /api/v1/orgs/{id}/workflows/{workflowId}/runs`. They are documented in
+  `sdks/openapi.yaml`.
+
+- **A claim waiting on CI could be struck as a phantom after its session
+  was pruned** (tsk-thematic-cathedral-squeals). The worker-session
+  retainer (cap 50 per workspace, 1h grace) could hard-delete the session
+  of a reviewer or worker idling on a declared event-wait, and the
+  phantom reap then struck the live claim. The retainer now never deletes
+  a session that a non-terminal task names (design 0082 §12 Q8 condition
+  2). As a second safety net, when the phantom reap or the chain check
+  finds a claim whose session is gone while its event-wait is still active
+  (declared, younger than EventWaitMax), it releases the claim and
+  re-queues the story without a strike, logging "session lost while
+  waiting on …". A gone session without an active wait is reaped with a
+  strike, as before.
+
+- **A reviewer waiting on CI was reaped every 5 minutes as a stale lease**
+  (tsk-tonal-sitar-generates). `board_wait` refused event-waits outside
+  `in_progress`, so an idle reviewer on an `in_review` claim could not say
+  it was waiting on `ci_green(<pr>)`. The stale-lease chain check reaped it
+  300 s after its claim clock (+1 strike), and each replacement reviewer hit
+  the same wall up to the attempts cap. A reviewer can now declare
+  `board_wait{waitOn:event}` on its `in_review` claim (token-checked; user
+  waits stay `in_progress`-only). While the wait is active, the persona
+  lease lapse is held in place and the chain check holds the claim. Past
+  `EventWaitMax` the claim is released (the owner question's exits would
+  move the story without a verdict). The reviewer's verdict clears the wait
+  whether it applies or is refused, so an answered reviewer is still
+  released without a strike. A reviewer without a wait is reaped as before.
+  `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
+  `NEG_ReviewerEventWaitReaped`.
+
+### Added
+
+- Real-binary IRSA credential-delivery leg
+  (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
+  It boots the pinned opencode 2.x with an IRSA-backed `amazon-bedrock`
+  provider against a fake SigV4 endpoint, then runs a runtime
+  `env_secrets_changed` reload, a restart onto a damaged store, and a
+  V1→2.x generation flip. After each step `GET /api/credential` must hold
+  no empty key and a turn must authenticate. Reverting #2534, #2540 or
+  #2569 makes it fail. The agentd credential stager and boot sweep now
+  address opencode through `getAgentAddr()` (still `localhost:4096` in
+  production).
+
+### Fixed
+
+- **pi: an owner message queued during a long turn could be lost when the
+  turn was aborted** (tsk-level-seasoning-seizes). agentd marked a pi
+  delivery admitted, and the outbox removed its entry, when pi had only
+  queued the message in the child's memory: on the settle the send was
+  waiting for (an abort's settle ends that wait with the message still
+  queued), or on the bridge's dedupe answer to a re-drive. pi's in-memory
+  queue then held the only copy, and an abort's drain that missed it, a
+  failed re-queue, the idle reap or a crash dropped it.
+  - A pi delivery is admitted only once pi has written the user entry.
+    Until then the agentd ledger row stays held (ledgered; the outbox keeps
+    its entry). Held re-drives do not use up the retry ladder and are not
+    swept to failed. If the child is replaced, the re-drive re-prompts the
+    new child.
+  - `Abort` drains again after the abort, so a message that reached pi
+    during the abort is restored behind the older ones. The re-queue runs
+    on its own budget, retries each message against a freshly attached
+    child, and returns an error naming every message it could not restore
+    instead of only logging.
+  - The pi bridge forgets a dedupe key when pi refuses the prompt, and
+    carries keys across an abort's drain and re-queue, so a re-drive
+    neither drops nor duplicates a re-queued message.
+  - The idle reap and the fleet cap never release a child that holds
+    queued input.
+  - The pause-mode abort (`agent.WithPauseAbort`) still does not re-queue
+    drained input, but an owner message is no longer dropped: the bridge
+    releases a drained key nobody re-queued within 30 s to the held
+    ledger row, which re-delivers it once. New `pi.Adapter.AbortHold` /
+    `Requeue` for a RESUME-carried hold (design 0082 §4.7).
+
+## [0.44.83] - 2026-12-30
+
+### Fixed
+
+- **"This workspace is recovering from a fault … (1 remaining)" stayed on
+  for a day** (tsk-windy-magnet-pearls). agentd's boot re-derivation
+  recounted a session's whole message history (50 × 40 pages, a hard
+  2000-message ceiling); any longer session (the orchestrator's own
+  ~2950-message one) stayed `unknown` until agentd restarted, and the
+  sessions list counted that one re-published row as a workspace fault.
+  - agentd now reads only the session's newest ≤10 messages (one page,
+    metadata only) at boot. A failed read keeps the row `unknown` (never
+    `idle`) and retries with backoff; after 5 failures the row publishes
+    the store-attested state (`PresenceRederiveDegraded`). A 404 reaps the
+    session. An open turn with no live owner ends as interrupted.
+  - `reaction_seq` / `turn_seq` are now timestamp-based ordinals, not
+    counts: every update is `max(prev + 1, ts_ms)`, floored across
+    restarts by `presence-ordinals.json` in the platform dir. They still
+    only increase on new activity.
+  - The recovery banner now shows only for rows whose `unknown` state
+    began within the last 15 minutes (a real re-derivation window).
+  - **Rollback hazard:** the upgrade raises the ordinals from counts
+    (~thousands) to epoch milliseconds (~1.8e12). Rolling agentd back to a
+    count-based build lowers them again. The board's reaction rung now
+    treats any ordinal motion, including a decrease (a reset), as
+    reaction evidence, so a rollback can cause one extra renewal but
+    never a false wedge. The next nudge re-anchors in the new epoch.
+
+- **pi on Bedrock showed a 128k context for Claude Opus 5.5 (1M expected)**
+  (tsk-gilded-harvest-notices). The IRSA Bedrock credential carried bare
+  model IDs. pi's models.json entry replaces pi's built-in catalog entry
+  and defaults an undeclared `contextWindow` to 128000. A platform table of
+  cited Bedrock model limits (`pkg/secrets/bedrock_model_specs.go`; Opus
+  5.5 = 1M context / 128K output per the AWS model card, no request flag
+  needed) now fills name, limits and image input at the seed and at
+  agentd's provider seam. Credentials seeded earlier are fixed when agentd
+  rolls out.
+- **pi's `/pi-agent` tmpfs filled up and silently truncated pi's files.**
+  The supervisor now links pi's npm package root onto the PVC home
+  (`LLMSAFESPACES_PI_AGENT_STATE_DIR`). Credential-bearing files stay on
+  the memory medium. A near-full agent dir is now reported as a statusz
+  warning and as the `agentd_pi_agent_dir_used_ratio` metric.
+
+### Added
+
+- Five kind-backed failure journeys in e2e-nightly
+  (`local/s4-failure-journeys-e2e.sh`, coverage audit S4). Each asserts
+  the error state the user sees:
+  - J1: a pod refused by the tenant-quota admission webhook (status
+    message plus the `PodCreateFailed` condition; `sessions/new` returns
+    422 `workspace_pod_refused`).
+  - J2: workspace-limit exceeded on create (429 `workspace quota
+    exceeded`, and the list does not grow).
+  - J3: an OOM kill mid-turn (the interrupted turn is marked failed in
+    the transcript; the workspace returns to Active and answers again).
+  - J4: a persistent provider 503 (`provider_error` with the upstream
+    text) and a hung provider (the user's abort ends the turn as
+    `aborted`).
+  - J5: cross-user actions (403 `workspace access denied`, no list leak,
+    the owner's workspace intact).
+  The nightly install now enables the tenant-quota pod webhook at
+  32768Mi per tenant.
+- The secrets-integration (Postgres) lane now runs the `keyrewrap`
+  integration suite, including the CAS race pins
+  (`TestCompareAndSwapWrappedDEK_ConcurrentRaceExactlyOneWins`,
+  `…_StaleExpectedLoses`), which ran in no lane before. The keyrewrap and
+  rotate-kek steps run verbose, so each pin, including the L2 pin
+  `TestIntegration_Rotate_ConcurrentCredentialUpdateNotLost`, shows up by
+  name in the log. A handler that imports a `database/sql` subpackage now
+  also triggers the lane, matching the gate's own pin.
+
+- `TestTopologyLoopParity` (`cmd/workspace-agentd/topology_loop_parity_test.go`,
+  `-short` lane): builds the loop set of each agentd topology
+  (single-container `main()`, sidecar-opencode, sidecar-pi) from source
+  and fails when a loop is started in one but not another without an
+  entry in `topologyLoopExceptions` that carries a reason. Stale or
+  mismatched exceptions also fail. Method-call starters (such as
+  `stager.startStagingSweeper`) count too. This is the guard that would have
+  caught the 2026-12-29 P0 (#2688), where the opencode sidecar never
+  started the board presence publisher.
+
+- **The SessionIndexReconcile TLA+ model** (`spec/tla/SessionIndexReconcile.tla`
+  + `MC_SessionIndexReconcile.cfg`, #2610, tsk-marble-rosemary-dines): the
+  session-index ↔ harness anti-entropy root-cause model for the "Sessions
+  74/75 against a harness holding 8" incident (#1340 / #1850 / #1882 /
+  #1901). TLC-complete at 368,784 distinct states (bound 480,000):
+  `NoLiveReap` plus the `EventuallyConverges`, `QuotaCountsOnlyReal` and
+  `DeleteTombstones` liveness properties for the fixed protocol. Four
+  lane-enforced counterexample regressions (`negatives.tsv`), one per defense
+  the incident removed: `NEG_ListOnlyReap`, `NEG_ProbeIndeterminateForever`,
+  `NEG_SidebarOnlyTrigger` and `NEG_DeleteWithoutTombstone`. Modeling finding F1:
+  decided rows must not consume the per-pass probe budget. The root-cause
+  analysis is in the worklog `session-index-antientropy-root-cause`.
+
+### Fixed
+
+- **Idle board workers without a declared wait are no longer reaped as
+  refresh ghosts** (tsk-olive-drifter-verifies). The chain reconcile's
+  live-process leg is the wsstate ACTIVE set, but only the user proxy
+  path admits sessions to it, so agentd-spawned workers had no evidence
+  once their turn went idle. The presence publisher now stamps the
+  harness generation (one run of the supervised opencode/pi child:
+  `harnessGeneration` + its age, migration `000074`). The reconcile
+  treats a non-dead presence row from the workspace's current, fresh
+  generation as liveness when that generation started before the claim
+  was minted. A worker killed by a child respawn or a pod refresh is
+  still reaped, because the new generation started after the mint. A
+  sidecar-only restart re-derives the same generation from the
+  supervisor, so its live workers are kept. Admitting workers to the
+  ACTIVE set was rejected because it is the turn-concurrency set (see
+  `pkg/board/resume_reconcile.go`).
+- **A dead wake subscriber releases its claims' event-waits** (#2699 review
+  residual). Since #2699 the stale-lease chain check holds an event-waiting
+  claim while its session has a `session_index` row. When that row outlived
+  the harness session, the wake's POST got a 404 and dropped the subscriber,
+  but `wait_on='event'` stayed set, so the claim and its worker slot were held
+  until `EventWaitMax` (24h). Now a provable dead verdict (a session-index miss
+  or a harness 404/410) clears the dead session's event-waits in the same
+  transaction as the edge drop (`board.Service.DropDeadSubscriber`, audited
+  `wait_cleared {cleared: subscriber_dead}`), and the next sweep's chain check
+  reaps the claim. Transient errors (5xx, transport errors, a phrase-registry
+  outage) keep the wait. A registry outage used to count as a dead verdict
+  and now takes the bounded retry. `boardPhraseLookupFor` now filters
+  `session_index.deleted_at IS NULL`, so a tombstoned phrase counts as a miss
+  before any POST.
+- **Session index, ghosts converge without the sidebar** (session anti-entropy
+  S2, tsk-ember-nutmeg-covers): the convergence pass used to run only from the
+  sidebar's `GET /sessions`, so a workspace nobody viewed never reaped its
+  ghosts and the top-level quota stayed full of them. The API now runs the
+  pass on a per-workspace 30 s background tick for every Active workspace,
+  under the same cross-replica cadence claim the sidebar uses. At the
+  top-level cap, `POST /sessions/new` first runs one bounded (5 s) synchronous
+  pass and recounts, so a cap that only ghosts fill no longer refuses. Every
+  trigger holds a per-workspace pass lock, so the miss counters keep a single
+  writer. The miss threshold and the by-ID probe are unchanged.
+  `count_pass_ran` is now recorded for every pass whose harness list
+  succeeded, including ghost-only workspaces, and the new outcomes
+  `pass_tick`, `pass_gate` and `pass_skipped_in_flight` name the trigger.
+- **Board, a refused verdict cost the story a strike** (tsk-salted-hurdle-covers):
+  a reviewer's fail verdict on a project at `worker_slots` was refused by the
+  bounce's slot gate (HTTP 200, `applied=false`, `refused:backpressure`). The
+  idle reviewer was then reaped by the stale-lease reaper with a strike, and
+  fresh reviewers re-failed the story up to the attempts cap
+  (tsk-dual-snorkel-covers: 4 reaps in 23 minutes). An approve refused by the
+  Done guard looped the same way (tsk-wooden-nutmeg-stencils). Now:
+  - the fail-verdict bounce is exempt from the slot gate (ruling 2026-12-29:
+    it continues an already-admitted story). The manager-surface bounce and
+    normal dispatch stay gated, and board_health's `project_slots` reports
+    `verdict_bounces`; the slot-gate condition is stated over the gated claims;
+  - a reviewer claim that already answered with a refused verdict is ended by
+    the resume reconcile, the phantom reap and the persona lapse without a
+    failure increment (reclaim reason `verdict_answered`);
+  - the verdict response carries `verdict.refusalReason`, `verdict.nextStep`
+    and a top-level `notice` saying the story did not move and what to do;
+    the reviewer charters and tool descriptions say to read them;
+  - `board_health.verdict_loops` lists in_review stories with two or more
+    refused verdicts since entering review, and
+    `board_verdict_transition_refusals_total{verdict,code}` counts refusals;
+  - `SprintBoard.tla` models the gated bounce and the reaper, with the
+    born-red `NEG_VerdictBounceGated` and `NEG_RefusedVerdictStrike`.
+
+- **Session index, ghost rows for ids opencode 2.x can never hold**
+  (session anti-entropy S1, tsk-glassy-geyser-reviews): opencode 2.5.1 answers
+  `GET`/`DELETE /api/session/<id>` for a non-`ses` id (the 32-hex pi-format
+  rows) with `400 InvalidRequestError … at ["sessionID"]` (kind `Params`), not
+  the tagged 404. `classifyV2Error` now classifies exactly that rejection as
+  `ErrSessionNotFound`, and `SessionDeleteV2` treats it as the idempotent
+  miss. The reconcile pass reaps such rows instead of deferring them forever,
+  and `DELETE /sessions/<id>` answers 204 and tombstones the row instead of
+  502. Other 400s, 5xx answers and transport failures stay indeterminate.
+
+- **Session index, deleted sessions came back as ghost rows** (session
+  anti-entropy S4, tsk-upland-spangle-reviews): the delete tail hard-deleted
+  the row together with its `deleted_at` mark, and the only other death mark
+  was the 30-minute wsstate tombstone, so any later row-creating writer (a late
+  `RecordMessage`, `Register` from `/seen` or `/title`, the board gap sweep,
+  usagestream, the count rebuild) re-minted the row; with history it was kept
+  for the operator and counted in the top-level quota forever. A new
+  `session_tombstones` table (migration `000073`) holds a durable tombstone:
+  the delete tail writes it and removes the tree's rows in one statement;
+  `EnsureSessionRegistered` and every `execWithMintedPhrase` upsert insert only
+  where no tombstone exists; the register LRU is evicted on delete; the quota
+  count, the sidebar listing and the board gap sweep exclude tombstoned ids;
+  the reconcile pass hard-cleans tombstoned and legacy death-marked rows.
+  `/seen` and `/title` on a deleted session answer 404. A DB fault in the
+  delete tail is now returned (`DELETE` answers 502) instead of being logged
+  while the delete reported done. The TLA+ model gains the pass's tombstone
+  hard-clean, the `DeleteEffectsFault` action and the `TombNeverLive`
+  invariant (369,044 distinct states); `NEG_DeleteWithoutTombstone` still fails.
+- **Session quota counted platform-spawned sessions** (session anti-entropy S8,
+  tsk-vibrant-sweater-blooms, #2625): `CountTopLevelSessions` filtered only on
+  `parent_session_id`, so parent-less board workers (retained up to 50) and
+  every preserved routine session used up the user's 75-session quota and
+  locked them out of new chats. The count now also excludes any session with a
+  `session_origins` mark of `worker`, `routine` or `workflow` (on top of the S4
+  tombstone exclusion). Preserved routine sessions get their own retention cap,
+  enforced after each fire through the new `Scheduler.RetainPreserved` hook and
+  by the periodic sweep. A PG integration pin checks that 50 retained workers
+  plus 10 routine sessions leave only the user's own sessions counted.
+
+## [0.44.82] - 2026-12-29
+
+### Fixed
+
+- **P0, board:** the stale-lease chain check (`rcResumeReconcile`) no longer
+  reaps a claim whose worker is in a declared event-wait (`board_wait`
+  `waitOn:event`, e.g. waiting for CI or a merge). Such a worker ends its
+  turn and goes idle by design; the reaper read that as "no live-process
+  evidence", reaped the claim, charged a failure and re-fed the story,
+  so every CI wait cost a strike. Its sibling arms already excluded
+  event-waits.
+
+## [0.44.81] - 2026-12-29
+
+### Fixed
+
+- **P0, sidecar mode:** opencode workspaces running the agentd sidecar
+  now publish board presence. `runSidecarCommand` armed the session-state
+  reseed and watchdog but never the presence publisher (the pi leg did),
+  so after the 0.44.80 sidecar re-flip the API's presence watchdog saw
+  the channel down and froze every claim, escalating them to
+  `stale_presence` owner questions after 2h. The sidecar now arms reseed →
+  watchdog → publisher, the same order as single-container mode.
+
+- The e2e-nightly (kind) lane's 2026-12-21→24 red (runs 50875779497,
+  51114720536, 51384336140, 51625545452) — two distinct classes, both
+  diagnosed from the run logs (tsk-heavy-tourist-ambles):
+  - Bootstrap (12-21, 12-22; also 12-08, 12-17): the runtime-base image
+    build died building `runtimes/base/Dockerfile` step [3/13] — GitHub's
+    release-asset CDN answered the hosted-runner's gh-CLI tarball fetch
+    (cli/cli v2.74.1) with HTTP 403 on all six attempts (~15s window).
+    The fetch now walks a bounded exponential-backoff helper (`gh_fetch`:
+    8 attempts, ~3.5 min ceiling) while keeping the integrity contract
+    (per-attempt `--fail` + `--retry-all-errors`, the checksums.txt
+    comparison still gating the install).
+  - Test-stage (12-23, 12-24): the opencode 2.4.5 → 2.5.1 automated bump
+    (#2350, merged 2026-12-23 11:01 UTC) deleted the V1 GET
+    /global/health route — 2.x's web-app HTML catch-all answers it with
+    the SPA shell (a 200 that is NOT a health verdict), so
+    `local/test.sh`'s probe died on every 2.5.1 nightly with "opencode
+    serve did not respond healthy". The probe now mirrors the
+    supervisor's own dispatch (cmd/workspace-agentd/client.go IsHealthy):
+    2.x verdict = GET /api/info (200 + strict-decodable version), V1
+    verdict = GET /global/health stays for the mixed-fleet posture.
+  - And the long-red row underneath both: us-70 AC-1b
+    (`local/us-70-secret-delivery-e2e.sh`, red on every nightly since
+    #1575 shipped 2026-10-06 — observed live 11-14→12-24 across the
+    1.18.15/1.18.35/2.4.5/2.5.1 pins): the row created its stub
+    credential with an unreachable baseURL on the PRE-#1575 premise that
+    "the enricher's /models fetch fails and the allowlist render is the
+    model source". #1575's as-built contract is the opposite — no
+    synthesis on fetch failure; a custom-endpoint credential's model is
+    delivered iff the provider's live catalog vouches for it. The row
+    now binds against the mock upstream serving a live /v1/models
+    catalog (shared by AC-1b/1c/1d, deployed before AC-1b), keeping
+    every original assertion (XDG copy-not-symlink, the registry vs
+    lying-view distinction); AC-1c/1d ride the same reachable catalog.
+  - Review round 1 (tsk-scenic-whistle-mines): the mock upstream moved
+    into a shared `deploy_mock_llm` helper (`local/lib/us70-common.sh`)
+    so the faults suite's F6 registry row — which carried the identical
+    dead unreachable-stub class — binds the same live catalog;
+    `create_stub_credential` now REQUIRES its baseURL. The `gh_fetch`
+    backoff is now executed by a behavior test, which caught a cap bug
+    (the 7th delay was 64s, not the documented 60s cap).
+- OOM kill mid-turn (#2596, J3): after the workspace container was
+  OOM-killed, the session stayed `busy` forever, the user's turn silently
+  vanished, and `/status` reported zero restarts. Now the session reads
+  idle (the 2.x row's busy stamp is checked against the live registry),
+  the interrupted turn ends with an `aborted_system` assistant error, and
+  the container restart is counted (the supervisor's per-boot id makes it
+  visible to agentd). The controller attributes it as `oom` from kubelet's
+  `OOMKilled`. TurnLifecycle.tla gains `NEG_RestartUnobserved`. The
+  interrupted verdict brackets the registry read with two row reads (same
+  busy stamp on both sides), so a turn that starts or ends between the
+  reads is never marked; a real-binary arm on the 2.5.1 pin proves normal
+  completions are never served `aborted_system`.
+
+## [0.44.80] - 2026-12-28
+
+### Security
+
+- Automations could run in a workspace their owner has no access to.
+  A trigger's `workspaceId`, a workflow's `targetWorkspaceId` and the
+  `workspaceId` override on `POST …/workflows/:id/runs` were only
+  checked for existence. Nothing on the fire path checked ownership, so
+  a row that named another user's workspace UUID ran its prompt or
+  script in that pod. One shared check (`AuthorizeWorkspaceTarget`) now
+  runs in two places:
+  - **On create, update and run.** A target the owner cannot access is
+    refused with `404 target workspace not found`. This is the same
+    response a missing workspace gets, so a caller cannot tell whether
+    the workspace exists. With the ownership check wired (production),
+    a missing target now returns 404 instead of 400. A UUID-form
+    `targetWorkspaceId` the caller cannot access returns 404, not 403.
+  - **When the trigger or workflow fires.** The cron route, the webhook
+    and pending-fire drain, and the reconciler's run pickup all run the
+    check. A row stored before this fix is recorded as a failed fire or
+    run with reason `target_workspace_forbidden`, its workspace is never
+    activated, and the failure counts toward auto-disable. A fire whose
+    workspace no longer exists also fails closed, with reason
+    `target_workspace_not_found` (a workflow run with `on_missing=create`
+    still provisions a fresh workspace for its owner). The API refuses
+    to boot if the engine is built without this check wired.
+
+  User-owned automations follow the workspace access rule: creator
+  (still an org member) or org admin. Org-owned automations may only
+  target workspaces that belong to their org, and the acting user must
+  also have access. Found by the coverage S5 authz matrix (#2644).
+- Board routes no longer reveal whether another user's project, epic or
+  task exists. A foreign id now gets the same 404 and body a missing id
+  gets. Before, epic and task actions answered 403. Some actions also
+  answered before checking ownership:
+  - epic activate returned its inactive-dependency 409;
+  - task start returned its wrap-up 400;
+  - adding a dependency on another user's task returned the
+    cross-workspace 409.
+
+  The read routes also returned a body that differed from a real miss.
+  The board's own manager and worker flows are unchanged.
+
+- Workflow run endpoints (`GET /me/runs/{runId}`, `GET .../nodes`,
+  `POST .../cancel`) now check that the caller may see the run's
+  workflow: its user owner, or an admin of the owning org. Any other
+  caller gets 404, the same answer as for a run that does not exist, and
+  the run is left unchanged. `GET /me/workflows/{id}/runs` is now
+  owner-scoped the same way.
+- Declining an organization invitation now requires the signed-in
+  account's email to match the invited email, the same check Accept
+  applies. A mismatch returns 403 and the invitation stays pending.
+
+- The legacy-PVC repair from #2620 now touches an explicit allowlist of
+  named agentd state files only (`seq-cursor`, `ledger.wal`,
+  `session-subscriptions.json`, `last-restart-reason.json`,
+  `pi-delivery/<session>.jsonl`, the `/exchange/.opencode-board-*` files,
+  and their temps). Every other name is refused and left untouched, an
+  unlisted directory is never entered, and a credential-shaped name
+  (`secret`, `password`, `token`, `credential`, `mint`, `auth`, `.key`,
+  `.pem`) is refused even if listed. init-fs logs the refused count.
+  Pinned by `TestCrossUIDBootMatrix_SharedModeNeverTouchesCredentialPlane`
+  across all four init-fs legs, including the rollback of a sidecar-created
+  PVC (#2672).
+
+### Added
+
+- Nightly flake lane for the real-binary integration legs
+  (`flake-nightly.yml`). Every Go leg of the origin-plugin freeze pin
+  runs `-count=5` under `GOMAXPROCS=1`, again with a cgroup CPU quota,
+  and again with 100ms of loopback latency. Per-test failure rates over a
+  14-night window are published to the run summary and the
+  `flake-summary` artifact. A test above 1% gets a `flaky-test` issue.
+  Scheduled runs fail on a failing test. Pull-request runs of the lane
+  fail only when the harness itself breaks; test failures there are
+  reported, not gating.
+- The nightly mutation lane (`mutation.yml`) actually runs now. Each target
+  has a recorded score floor in `.github/mutation-thresholds.json`
+  (gremlins test efficacy minus 5: `pkg/secrets` 83, `pkg/agentd/secrets`
+  81, `api/internal/services/auth` 68). A PR job refuses to lower a floor
+  or drop a target. The non-existent `pkg/credentials` target is gone.
+  Before this, every run had failed at flag parsing
+  (`unknown flag: --output-format`), so no report was ever produced.
+- The secrets-integration (Postgres) lane now also runs for PRs that touch
+  the MCP auto-apply handler, `pkg/mcp`, `pkg/types`, or any API handler
+  that imports a Postgres-backed store. Before, such a PR skipped the
+  MCP store-scope suite. The path rules live in
+  `hack/secrets-integration-paths.sh`.
+- Positive-capability permission legs on the real opencode binary
+  (`TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo`): under the
+  production permission floor the agent can read every file the binary
+  tells it to read (background shell output, truncated shell output,
+  truncated tool output under `tool-output/`), and the credential files
+  beside them stay denied. `TestPermissionTier_LiveShellOutputCarveOut`
+  no longer skips off-pod: the floor is rebased onto a synthetic data dir
+  (`permissionRulesV2ForDataDir`), so both legs run on GitHub runners, and
+  the CI step fails unless both report PASS.
+- Workspace storage GC for the agent harness's data dir
+  (`/workspace/.local/opencode`). agentd now runs a maintenance pass every
+  30 minutes while the harness is idle, and again after an agent deletes
+  sessions. The pass:
+  - removes snapshot repos of worktrees that no session uses any more
+    (opencode 2.x never prunes them);
+  - bounds `opencode.db` with an online incremental vacuum. The one-time
+    conversion VACUUM runs only between opencode restarts, and never while
+    the file is open;
+  - ages out `shell/` and `tool-output/` files older than
+    `AGENTD_OPENCODE_OUTPUT_MAX_AGE_DAYS` (default 7).
+
+  New MCP tools `workspace_storage_report` (sizes per category, never
+  contents) and `workspace_storage_gc` (runs a pass and returns the bytes
+  freed). New metrics `workspace_agentd_opencode_storage_bytes`,
+  `…_gc_freed_bytes_total` and `…_gc_passes_total`. Agents may now
+  inspect the `snapshot/` subtree from the shell. `auth.json`,
+  `opencode*.db` and `..` traversal stay denied.
+- Pin-bump gate (`ci.yml` job `pin-bump-gate`, `scripts/pin-bump-gate.sh`).
+  A change to `OPENCODE_VERSION` or `PI_VERSION` passes CI only if the
+  real-binary legs (`origin-plugin-pin`) ran green against the new pin.
+  A pi bump also needs `test` and `lint`, and either bump needs its
+  fixture refresh. A skipped leg counts as not run. The opencode and pi
+  bump workflows now dispatch `ci.yml` on the bump branch: they open PRs
+  with GITHUB_TOKEN, which starts no `pull_request` run, so #2350 and
+  #2351 merged with no CI at all.
+- Scheduled-lane red tracker: when the e2e-nightly (kind) or
+  us2-kind-integration scheduled run fails, `hack/nightly-red-tracker.sh`
+  opens the lane's tracking issue (labels `e2e-nightly-red` /
+  `us2-kind-red`). Each later red run comments there with the failed
+  steps and a streak count, and the first green run closes it. Both lanes
+  had been red since 2026-08-27 with no issue filed.
+
+- `pkg/board`: board backpressure is now visible everywhere and
+  starvation is never read as a wedge (2026-12-27: three working stories
+  were wedge-failed under 100% CPU / 98% memory while 12 ready stories sat
+  unclaimed with nothing shown). One board-level pressure state per
+  workspace (`pressure_state.go`) is debounced over the existing
+  spawn-admission guard (60s start dwell, 2m clear dwell, 5m minimum
+  episode). It appears on `board_health` (`backpressure`), on every
+  project read and `board_list` (`pressure`), and as
+  `backpressure_started` / `backpressure_cleared` board events delivered to
+  `subscribe_board` project watchers. Three metrics are exported:
+  `board_backpressure_active_workspaces` (gauge),
+  `board_backpressure_transitions_total{transition}`, and
+  `board_backpressure_progress_credits_total`. While the state is active, a
+  lapsed lease is held in place (`source=backpressure`) instead of
+  entering the nudge/wedge ladder, and the heartbeat-lapse arm leaves the
+  pressured time out of the progress clock's age. The UI shows a story
+  badge, a project banner and a sidebar workspace indicator. The SprintBoard
+  TLA+ model adds IC-BP1..3.
+
+- Metering: the billing export's partial-failure warning logged its error
+  as a stray key (`INVALID_KEY_0` … `MISSING_VALUE`), so the failure cause
+  and the retry counters were unreadable. It now logs `error=<cause>` with
+  `reported_so_far`, `pending` and `attempt`.
+- Chat: a message refused by the usage quota (429 `quota exceeded`) now
+  says the quota is used up ("Usage quota reached (LLM token limit) …").
+  Before, it showed "Session limit reached — retrying in 60s" and then
+  hid the banner without retrying. A failed quota check (the fail-closed
+  503) is also named, instead of "The agent is not responding".
 - kind lanes and `make demo` on amd64 hosts: since #2538 made arm64 the
   Workspace CRD default, every workspace created without an explicit
   architecture stayed Pending forever on amd64 kind nodes. e2e-nightly
@@ -53,8 +1097,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helm install. It runs in e2e-nightly, e2e-attachments-single-container,
   us-70-delivery-pool and `local/bootstrap.sh`. The shipped CRD and the
   production default are unchanged.
+- Pending input survives restarts (design 0081 §3C). agentd records every
+  question or permission it projects in `pending-asks.json` on the
+  workspace PVC. After a harness or pod restart it re-surfaces the asks the
+  fresh harness lost, and answering a recovered ask resumes the session.
+  An ask whose tool already completed is treated as answered and is never
+  resurrected (#2563).
+- Server-authoritative interrupt (design 0081 §3A). `POST …/abort` takes
+  an optional `{ifTurnSeq, ifRevision}`; agentd executes the stop only
+  while that turn is still in flight and the revision is unchanged, else
+  the API answers 409 `stale_turn` / `stale_revision`. An empty body is
+  still the unconditional user stop (#2559).
+- Workspace CPU and memory are explicit guaranteed (request) and maximum
+  (limit) values: `workspace.defaultResources.{cpu,memory}` and the new
+  `{cpuLimit,memoryLimit}` (defaults 500m / 2Gi guaranteed, 4.0 / 16Gi
+  maximum). The hidden 4x request-to-limit multiplier is removed, and a
+  one-time leader-elected controller backfill writes each existing
+  workspace's previous effective limit into its CR. Admin saves that put
+  the maximum below the guaranteed value or above the cluster caps get a
+  422 naming the field. Workspaces can be resized individually (#2548).
+- Image factory providers (design §8 S1–S4). A provider interface with a
+  conformance suite (#2575); the provider-agnostic `buildsvc` core with
+  guarded status transitions and a build reconciler, plus migration 000071
+  (#2576); the existing GitHub Actions path moved verbatim behind it as the
+  `github-runner` provider, with generic `imageFactory.provider` /
+  `providers` chart config (#2582); and the new `codebuild-ecr` provider:
+  one AWS CodeBuild batch build per image (native amd64 + arm64, then a
+  manifest-list merge to ECR), polled completion, IRSA as the only
+  credential (#2617).
+- Admin `POST /api/v1/admin/workspaces/apply-defaults` (and an "Apply
+  defaults" action on the admin Settings page) re-stamps the auto-suspend,
+  TTL and CPU/memory defaults on every non-terminal workspace. Only the
+  spec changes; CPU/memory apply at each workspace's next pod start
+  (settings audit S2, #2580).
+- Lint: `txacquire` flags a pool acquire inside a live `pgx.Tx` (the #2535
+  deadlock class); the three remaining sites are fixed (#2577).
 
 ### Changed
+
+- **pi is supported by default.** The `harness.enabled` instance setting
+  now defaults to `["opencode", "pi"]` (was `["opencode"]`). A value an
+  operator stored is kept as set, including `["opencode"]` written to
+  withdraw pi. The one stored value that changes is the old default seeded
+  at first boot and never edited since: the API's boot-time seed upgrades
+  it to the new default (`updated_at = created_at`). Settings schema
+  version 24.
+  The offer is filtered by what the controller can build (#2660, which
+  ships in the same change), so on a single-container controller pi is
+  enabled but not offered, and create/bind with it is refused with 422
+  `workspace_harness_unbuildable`, until the sidecar topology is on.
+  Rollback note: an API binary without that filter would offer pi
+  unbuildable on such a controller; withdraw pi
+  (`harness_enabled_set ["opencode"]`) before rolling back past it.
+- **The first-session harness picker names an enabled harness it cannot
+  offer.** `GET /api/v1/harnesses` entries carry a new `withheld` flag:
+  `harness.enabled` lists the harness, but the controller reports it
+  cannot build it (`buildable: false`, #2660), so it is not offered. The
+  picker lists each withheld harness under the choices with the
+  controller's reason (for example, pi needs the agentd sidecar topology)
+  instead of omitting it silently. An unbuildable harness the setting
+  does not list gets no note.
+- **A pi end-to-end CI lane** (`.github/workflows/pi-e2e.yml`, kind,
+  agentd sidecar topology): it creates a pi workspace, sends a turn and
+  gets a reply, restarts the pod, confirms the session survives, and
+  sends a second turn. It runs on PRs that touch pi or harness delivery,
+  and nightly.
 
 - The Go build cache moved to the workspace PVC. `GOCACHE` is now
   `/home/sandbox/.cache/go-build` and `GOTMPDIR` is `/tmp`. The
@@ -67,6 +1174,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `min(PVC size / 5, 8Gi)` by deleting the least recently used entries
   (never entries used in the last 2 hours). The disk-pressure notice now
   tells the agent that `go clean -cache` is safe.
+
+- Image factory: the multi-arch contract is enforced in the core for every
+  provider. A provider's "succeeded" no longer marks a build Ready by
+  itself: the core verifies that the registry index carries both
+  `linux/amd64` and `linux/arm64`, an incomplete or missing image fails the
+  build as `infra`, and both platforms are always dispatched. The
+  github-runner deadline is 45m (image-factory S3b, #2603).
+- Storage class is enforced policy (settings audit S5). With a Helm pin
+  set, a create naming a different class gets 422; an unset
+  `allowedStorageClassNames` renders to the pinned class; refresh-compute
+  no longer rewrites `spec.storage.storageClassName`; and saving a
+  `workspace.defaultStorageClass` that does not exist returns 422 (#2564).
+- The idle-suspend timer counts agentd-reported busy sessions, starts from
+  `creationTimestamp` when no activity was ever recorded (a never-touched
+  workspace now suspends), and bounds every deferral by
+  `controller.idleSuspendMaxDeferral` (default 24h), after which the
+  workspace suspends with an `IdleSuspendDeferralExpired` Event. The
+  board veto counts only active backlog, in-progress, and live review
+  claims (settings audit S3, #2594).
 
 ### Removed
 
@@ -105,6 +1231,145 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `NoEscalationWhileWaitingOnEvent` and `EventWaitExpiryEscalates`,
   with two lane-enforced counterexample configs (`NEG_EventWaitNoHold`,
   `NEG_EventWaitUnbounded`). New metric `board_event_wait_holds_total{outcome}`.
+
+- Settings: inert instance settings are wired or removed (settings audit S6,
+  F12–F16). A new test asserts every Tier-2 key has a non-test reader
+  outside `pkg/settings` (statically read-only Helm projections excepted,
+  and those must be projected by a `SetHelmOverrides` call).
+  - **Wired (read live):** `workflows.workspaceActivationTimeoutSec`
+    replaces the hard-coded 120s at all three activation sites (workflow
+    run, on-missing-create retry, routine fire). `workflows.maxRunDurationSec`
+    is now a hard deadline on a run's node dispatch: a run that outlives it
+    ends `timed_out` (error code `timed_out`, which regains an emitting
+    path) and counts as a trigger failure. **Behavior change:** runs
+    longer than the default 3600s, which used to run unbounded, now time
+    out; raise the setting (max 86400) if you rely on them.
+    `triggers.cronMinIntervalSec` rejects (400) a cron create/update whose
+    shortest gap between fires is below the floor (existing triggers are
+    not re-checked; the 60s default admits every valid schedule).
+    `triggers.webhookRateLimitPerSec` replaces the hard-coded 10/s (burst
+    = 2× rate) and is read per delivery.
+  - **Removed:** `credentials.autoProvision` (seeding was always
+    unconditional), `workspace.defaultSecurityLevel` (only a metric label;
+    no longer stamped into new or refreshed workspaces — the CRD default
+    `standard` applies) and `workflows.maxNodeOutputBytes` (node output is
+    uncapped by design). Migration 000072 deletes their stored rows.
+  - **`email.*` are Helm-only:** statically read-only projections of the
+    Helm `email` block, pinned on every boot. `PUT` returns 409 even when
+    Helm sets nothing, the admin UI shows "Not configured" for empty
+    values, the seed job writes no rows for them, and migration 000072
+    deletes stored ones (they were never read). The false "restart the
+    API" schema comment is gone.
+  - **Restart-only keys:** `SettingDef.requiresRestart` is set on
+    `credentials.bedrockEnabled` and `devPreview.*`; the admin settings
+    form shows a "Restart required" badge. The Bedrock status panel now
+    says a restart applies the setting instead of "refresh in a moment".
+  - **Rate limiting:** `rateLimiting.defaultLimit` now says it is requests
+    per second per API replica under `token_bucket`; `windowMinutes`
+    says it only applies to the window strategies. The shadowed
+    `api.config.rateLimiting` Helm block, the `rateLimiting` config
+    struct and the `LLMSAFESPACES_RATELIMITING_*` / `LLMSAFESPACES_AUTH_LOCKOUT*`
+    env reads are deleted; the instance settings are the single source
+    (schema defaults cover a settings outage). `SchemaVersion` 22 → 23,
+    canary twins in lockstep.
+
+- `rotate-kek` no longer overwrites a credential that changes while the
+  rotation runs (coverage audit L2). The runbook calls the rotation
+  zero-downtime, with the API live, but the re-wrap was a blind
+  `UPDATE … WHERE id = $3`: an API update landing between the CLI's read and
+  its write was replaced by the re-wrapped *old* plaintext, silently losing
+  the new secret. The re-wrap is now a compare-and-swap on the ciphertext the
+  CLI read. A changed row is left untouched and reported as failed with
+  `row changed concurrently since it was listed; not overwritten — re-run the
+  rotation to re-wrap it`; it is still below the target version, so a plain
+  re-run rotates it.
+- A cron tick that the scheduler claimed but never fired now leaves an
+  audit row (coverage audit L3). The claim commits the trigger's
+  `last_fired_at`/`next_fire_at` before the scheduler writes the fire. If
+  the replica stopped in between, or a transient workflow lookup failed
+  (that path writes no row by design), the tick was lost with no
+  `trigger_fires` row. That broke the promise that ticks the platform did
+  not run are "skipped but logged". The next claim of the trigger now
+  checks the previous tick in the same transaction. If that tick recorded
+  no fire, a `skipped` row is written at the tick's time with
+  `{"reason":"tick_not_fired"}`. The tick is still not re-run (at most once,
+  as for missed ticks), and the row does not count toward auto-disable.
+- A Valkey command failing mid-delivery can no longer drop an accepted
+  prompt from the outbox (coverage audit L6). The outbox moves an entry
+  between its queue and its staging list by copying first and removing
+  second, so a crash between the two steps leaves a duplicate, never a
+  loss. But the copy's result was never checked. If the copy failed and the
+  removal succeeded, the entry was in neither list. This happened in three
+  places: the stage-out before a send (lost if the API then died during the
+  send), the restore after a failed send (lost outright), and boot recovery.
+  The removal now runs only after its copy succeeded, and an entry left
+  staged is requeued by recovery. Each abandoned move increments the new
+  `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
+  counter. A `restore`/`recover` increment means an entry waits in staging
+  until the next API start.
+- A suspend or resume requested while the controller is acknowledging the
+  previous one is no longer lost (coverage audit L5). After acting on
+  `Spec.Suspend`, the controller cleared the field whatever it held. So a
+  user who suspended a workspace before it became Active and then resumed
+  it as soon as it read Suspended could have the resume wiped, and the
+  workspace stayed suspended. Direct writers of the Workspace resource
+  (kubectl, operators) could lose either request the same way. The clear is now a compare-and-swap
+  on the value the controller acted on. A different, newer request is left
+  in place and handled on the next reconcile.
+- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
+- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
+
+- The memory guard's reason now says "recovering — available X, admission
+  reopens above Y" when it defers in the hysteresis band. Before, it said
+  "below the floor" for an available figure that was above the floor.
+  agentd's 'available' now counts reclaimable page cache (`inactive_file` +
+  `active_file`) as available and still counts shmem/tmpfs and kernel
+  memory as used. The 2.4 GiB floor is unchanged.
+- `api`: the reconciler's Service now shares the API Service's pressure
+  samples (`board.WithPressureHub`). Before, agentd's pushes landed only on
+  the API instance.
+
+- Legacy single-container PVCs work after the agentd sidecar flip. agentd's
+  PVC state files are created group-accessible and init-fs repairs the
+  modes on existing PVCs (in both directions, so the rollback works too);
+  the sidecar gets a private writable `/tmp`; BootReady is persisted on the
+  Running+Ready transition; and the pi MCP entry takes the sidecar
+  password from the env fallback. The first sidecar canary failed on all
+  four (#2620; narrowed by #2672 above).
+- Board: the per-user claim cap counts live claims only. A
+  `pending_input` park or a row on an archived project no longer holds a
+  cap seat, and a ready story's `waiting_on` now names its real gate
+  (`epic_draft`, `project_paused`, `cooldown`, …) with a
+  `waiting_detail` count. A row inside its retry cooldown no longer reads
+  as ready (#2636).
+- Provider policy refusals (Bedrock `cyber_policy`, OpenAI
+  `content_filter`, Anthropic content filtering, …) end the turn with the
+  non-retryable `provider_policy_refusal` outcome and are never
+  auto-resumed. Only platform-infrastructure losses resume a failed turn
+  (#2609).
+- A workspace pod the apiserver refuses (LimitRange, ResourceQuota, policy
+  webhook) sets `PodCreateFailed=True` with the apiserver's message, and
+  `sessions/new` returns 422 `workspace_pod_refused` at once instead of a
+  60s wait and a 500 `workspace_timeout`. A spec the namespace LimitRange
+  would refuse is rejected before any pod is built (#2568).
+- The API never offers, enables, creates with or binds a harness the
+  controller cannot build (for example pi without the agentd sidecar). A
+  deterministic pod-build configuration error sets `PodBuildFailed`,
+  returns 422 `workspace_harness_unbuildable`, and parks the workspace
+  until its spec or the controller configuration changes, instead of a
+  5-minute retry loop (#2660).
+- `workspace.autoSuspend.enabled = false` now takes effect (it was
+  dropped on the wire and the CRD default put it back). TTL deletion,
+  which deletes the workspace volume, is deferred while board work targets
+  the workspace or the board cannot be read, with a `TTLDeletionDeferred`
+  condition and a Warning Event. Setting descriptions say they are
+  defaults for new workspaces (settings audit S2, #2580).
+
+- CI: the secrets-integration path gate now treats any `database/sql/...`
+  import (e.g. `database/sql/driver` in sqlmock handler tests) as a
+  PG-store signal, matching its own drift test. `main` had been red on
+  `TestSecretsIntegrationPathGate_EveryPGStoreHandlerRunsTheLane` since
+  #2580 added `admin_workspace_defaults_test.go` (a merge race with #2599).
 
 ## [0.44.79] - 2026-12-27
 
@@ -151,24 +1416,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Admin UI:** platform-admin → Settings has a new **Harnesses** control. It lists every registry harness, keeps opencode locked on, lets the admin toggle the others, saves through the admin settings PUT, then shows the effective list. It also says that workspaces already bound keep their harness.
   - **Catalog:** `GET /api/v1/harnesses` (any authenticated user) returns every harness with `enabled` and `locked` flags.
   - **MCP:** `harness_list` (any user) and `harness_enabled_set` (platform admin only; takes the full list, always keeps opencode, rejects unknown ids) exist on the platform MCP server and on the in-workspace agent registry. The agent registry uses the new pod-identity routes `/internal/v1/harnesses*`, and the API applies the workspace owner's role there.
-- `pkg/board`: board backpressure is now visible everywhere and
-  starvation is never read as a wedge (2026-12-27: three working stories
-  were wedge-failed under 100% CPU / 98% memory while 12 ready stories sat
-  unclaimed with nothing shown). One board-level pressure state per
-  workspace (`pressure_state.go`) is debounced over the existing
-  spawn-admission guard (60s start dwell, 2m clear dwell, 5m minimum
-  episode). It appears on `board_health` (`backpressure`), on every
-  project read and `board_list` (`pressure`), and as
-  `backpressure_started` / `backpressure_cleared` board events delivered to
-  `subscribe_board` project watchers. Three metrics are exported:
-  `board_backpressure_active_workspaces` (gauge),
-  `board_backpressure_transitions_total{transition}`, and
-  `board_backpressure_progress_credits_total`. While the state is active, a
-  lapsed lease is held in place (`source=backpressure`) instead of
-  entering the nudge/wedge ladder, and the heartbeat-lapse arm leaves the
-  pressured time out of the progress clock's age. The UI shows a story
-  badge, a project banner and a sidebar workspace indicator. The SprintBoard
-  TLA+ model adds IC-BP1..3.
 
 ### Changed
 
@@ -195,52 +1442,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The session list now shows the session-quota caps and live counts.
 
 ### Fixed
-
-- `rotate-kek` no longer overwrites a credential that changes while the
-  rotation runs (coverage audit L2). The runbook calls the rotation
-  zero-downtime, with the API live, but the re-wrap was a blind
-  `UPDATE … WHERE id = $3`: an API update landing between the CLI's read and
-  its write was replaced by the re-wrapped *old* plaintext, silently losing
-  the new secret. The re-wrap is now a compare-and-swap on the ciphertext the
-  CLI read. A changed row is left untouched and reported as failed with
-  `row changed concurrently since it was listed; not overwritten — re-run the
-  rotation to re-wrap it`; it is still below the target version, so a plain
-  re-run rotates it.
-- A cron tick that the scheduler claimed but never fired now leaves an
-  audit row (coverage audit L3). The claim commits the trigger's
-  `last_fired_at`/`next_fire_at` before the scheduler writes the fire. If
-  the replica stopped in between, or a transient workflow lookup failed
-  (that path writes no row by design), the tick was lost with no
-  `trigger_fires` row. That broke the promise that ticks the platform did
-  not run are "skipped but logged". The next claim of the trigger now
-  checks the previous tick in the same transaction. If that tick recorded
-  no fire, a `skipped` row is written at the tick's time with
-  `{"reason":"tick_not_fired"}`. The tick is still not re-run (at most once,
-  as for missed ticks), and the row does not count toward auto-disable.
-- A Valkey command failing mid-delivery can no longer drop an accepted
-  prompt from the outbox (coverage audit L6). The outbox moves an entry
-  between its queue and its staging list by copying first and removing
-  second, so a crash between the two steps leaves a duplicate, never a
-  loss. But the copy's result was never checked. If the copy failed and the
-  removal succeeded, the entry was in neither list. This happened in three
-  places: the stage-out before a send (lost if the API then died during the
-  send), the restore after a failed send (lost outright), and boot recovery.
-  The removal now runs only after its copy succeeded, and an entry left
-  staged is requeued by recovery. Each abandoned move increments the new
-  `llmsafespaces_outbox_step_failures_total{step=stage_out|restore|recover}`
-  counter. A `restore`/`recover` increment means an entry waits in staging
-  until the next API start.
-- `PUT /api/v1/admin/settings/harness.enabled` now rejects unknown harness ids with a 400. The message names every rejected value and the valid ones, and the response carries `validValues`. Before, unknown ids were stored and silently ignored on read. opencode is always kept, and the stored value is the effective list. The settings schema version moves to 20 (`SettingDef.locked`, plus `enum` on `strings` settings).
-- A failed read of the harness enabled set no longer falls back to opencode-only without a trace. It now increments `llmsafespaces_harness_enabled_read_fallback_total`, which drives the new `LLMSafeSpacesHarnessEnabledReadFallback` alert (warning; it needs the fallback to recur for 10m, so a single blip does not fire), and the catalog, admin control and `harness_list` show `fallback` with the read error.
-- The memory guard's reason now says "recovering — available X, admission
-  reopens above Y" when it defers in the hysteresis band. Before, it said
-  "below the floor" for an available figure that was above the floor.
-  agentd's 'available' now counts reclaimable page cache (`inactive_file` +
-  `active_file`) as available and still counts shmem/tmpfs and kernel
-  memory as used. The 2.4 GiB floor is unchanged.
-- `api`: the reconciler's Service now shares the API Service's pressure
-  samples (`board.WithPressureHub`). Before, agentd's pushes landed only on
-  the API instance.
 
 - `pkg/agent/opencode` permission floor: agents can read their own
   shell output again. opencode 2.x writes every background command's
@@ -519,6 +1720,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The B6 ssereconnect suite's world-level born-red pin
+  (`tests/harness/ssereconnect`):
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` drives the
+  2026-12-14 stale-busy-after-reconnect shape THROUGH the real
+  machinery — the scripted `markDefect` suppresses ONE state mark (the
+  turn-open BUSY mark / the turn-end IDLE declaration) while the
+  harness's actual phase (the busy-truth oracle) advances regardless —
+  and the defect SURVIVES the pipeline (the production
+  `sessionstate.Authority`, its REAL ABI surface, the REAL client
+  fold) into the surfaces the suite asserts: the reconnecting fold
+  reads stale-idle mid-turn across a forced disconnect + honored
+  resume (the owner-observed "not properly reconnect its sse stream to
+  show busy status" class — the live path trusts the harness-attested
+  mark by contract; the authority's busy-from-data arm independently
+  covers its own surface), and a suppressed idle declaration reads
+  phantom-busy on ALL three surfaces (the 2026-12-18 storm shape).
+  Both arms red with the named diagnosis on every registered harness;
+  the episode's fold accounting still verifies clean (the defect
+  suppresses a MARK, never the ledger). Comparator-only born-red
+  evidence (the assertion-layer pins + the ledger red matrix) is
+  unchanged.
 - The pending_input lifecycle's completing suite (the 2026-12-16 owner
   directive "what about questions/callbacks?" — the platform's
   question/callback mechanism asserted at behavior level):
@@ -550,6 +1772,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their class's cells — the record in the worklog. Rides the tier-1
   battery (typed skip on absent TEST_DATABASE_URL) and the CI PG board
   lane as its own -v step.
+
+- The B6 `HarnessSSEReconnectBusyTruth` suite's world-level born-red
+  pin: `tests/harness/ssereconnect`
+  `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` — the
+  2026-12-14 stale-busy-after-reconnect shape (the owner-observed
+  "opencode not properly reconnect its sse stream to show busy
+  status" class) driven THROUGH the suite's real machinery (the
+  production `sessionstate.Authority`, its REAL ABI HTTP surface, the
+  REAL `abiclient` fold — not merely at the comparator layer, where
+  `TestBusyTruthPin_StaleBusyAfterReconnectGoesRed` already pinned
+  it): the scripted `markDefect` suppresses ONE state mark while the
+  harness's ACTUAL phase — the busy-truth oracle — advances
+  regardless (the incident substrate: a harness whose truth the
+  stream's consumers never learn). Arm 1 (the suppressed turn-open
+  BUSY mark): the reconnecting fold reads stale-idle across a forced
+  mid-turn disconnect + honored replay while the turn runs; the
+  suite's own busy-truth contract names the violation
+  ("stale-idle-after-reconnect", the live-turn never-idle guard) on
+  both registered harness handles. Arm 2 (the suppressed turn-end
+  IDLE declaration — the 2026-12-18 storm shape): the settle witness
+  lands, the harness's ACTUAL phase settles, and every surface (the
+  reconnecting fold, the authority projection, a fresh GetSnapshot)
+  still answers busy — phantom busy named on all three. Born-red A/B
+  recorded first-hand in the suite's verification worklog: the honest
+  harness (defect off) reds the pin at exactly the violation-naming
+  assertions on both handles — the green is defect-driven, the
+  defects demonstrably SURVIVE the pipeline into the surfaces the
+  suite asserts.
 
 ### Fixed
 
@@ -594,6 +1844,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed — the B4 longchain endurance suite's closure verification (tsk-glassy-sitar-snorts)
 
 - The suite's task-closure leg ran (the suite itself landed 2026-12-18 via #2410; the task's evidence + records were missing): all five acceptance criteria verified FIRST-HAND against the landed `tests/harness/longchain` — the ≥200-turn + ≥100-tool-call depth witness green on both handles (`VerdictComplete`, ledger `Complete()` clean, contiguity 1..200); the no-progress timeout + diagnostic dump content-asserted (cap/run/ledger-tail/last-events) AND reproduced against the REAL harness binary at the Dockerfile/nightly pin (opencode v2.5.1, `generation2=true version=2.5.1` asserted in the spawn log — the fleet's pin since #2491; an earlier capture also ran GREEN at localspawn's download pin 2.4.5, whose drift from the Dockerfile is recorded in the worklog) via the stub-relay arm (the hung stream → typed `NoProgressError`, the stall's provider pattern ONE call then silence, the prompt delivered exactly once); the per-turn ledger completeness pins (contiguity, the unresolved-halt naming, transcript reconciliation, the carried-ledger resume/corrupt-refusal discipline); the 20-turn mocked smoke green in the credential-free tier-1 battery; and the born-red A/B — the no-progress detection mutated out (scratch-only, reverted) reddens `TestLedger_InjectedHaltStaysUnaccounted` + `TestNoProgress_TimeoutFiresWithDump` on both handles: the stall misfiles as a generic typed failure, exactly the 2026-12-14 "mid-chain halts invisible" class the suite exists to catch. The real-LLM nightly evidence read from CI (run 51572587158, 2026-12-24: the opencode leg DROVE a real-LLM segment, 86.92s, PASS; the stub-relay real-stall arm PASS 26.32s; green daily 2026-12-20→24). The criterion-1 reconciliation stands recorded (the #2387 posted decision: the 200+ turn depth rides tier-1's mocked lane, the real-LLM legs segmented under the posted caps with the carried ledger; the nightly's green-night artifact upload being failure-only is the recorded cross-run boundary). No suite code changed — verification + closure records only.
+
+### Fixed
+
+- Issue #2469 (the /compact family) — two user-invisible compaction defects
+  closed at both ends of the pipe. (1) **The busy branch's detached fire no
+  longer fails silently to the user**: `cmd/workspace-agentd/compact.go`'s
+  busy arm fired `SessionSummarize` detached in a goroutine, and the fire's
+  failure surfaced ONLY as the sidecar WARN ('compact: background summarize
+  failed') while the caller's /compact had already been answered "scheduled" —
+  the 2026-12-07 claret-persimmon finding's exact shape (the refusal drowned
+  in a WARN; the comment itself warned about it). The fire's outcome is now a
+  TYPED fact on the session's live surface through the authority's
+  `PublishNotice` — the ONE platform-authored typed emission API (the
+  429-retry-visibility mechanism): `compact-start` marks the compaction's
+  happening, `compact-done` its completion, `compact-failure` carries the
+  verbatim error ("⚠️ Compaction failed: …") — never an `EVENT_TYPE_ERROR`
+  (that arm is a session-state transition: the fold would clear busy and mark
+  the record ERROR for a turn that actually succeeded, and the settle
+  machinery would notify an error settle — synthetic harness state the
+  PublishNotice contract forbids). The pi boundary watcher's fire
+  (`compact_pi_boundary.go` — the second swallow site) and both synchronous
+  idle branches ride the same lifecycle. Late-bound publisher wired in both
+  sessionstate wiring constructors beside the provider-429 publisher's
+  identical posture; nil publisher (the authority never came up) degrades to
+  the WARN-only posture, never a panic. (2) **The compaction's execution now
+  renders**: the frontend /compact notified "Compaction requested — runs when
+  the current turn ends" and NOTHING after — the compaction executed
+  invisibly (the owner's report: "sometimes I don't see any indication that
+  compaction is happening"; the request notice also auto-dismissed after 4s).
+  ChatPage now renders a compaction-execution indicator
+  (`data-testid="compaction-indicator"`, a spinner banner in the existing
+  banner stack, beside the S36.4 post-hoc compaction banner) keyed off the
+  contract stream's compact-* notice parts: start → present; done → cleared;
+  failure → cleared AND surfaced on the sessionErrors ⚠️ surface with the
+  verbatim reason (the B2 live failure arm's shape). The notice arms
+  early-return BEFORE `confirmSessionBusy` — a compaction notice on an idle
+  session is not a turn (the false-busy class). Born-red per #2416, executed
+  first-hand: the Go pins
+  (`cmd/workspace-agentd/compact_2469_test.go`, four pins over the real
+  loopback seam + the scripted pi boundary watcher) BUILD-FAIL pre-fix
+  (`undefined: compactNoticePublisher` — the emission seam's absence IS the
+  swallowed-WARN shape); the frontend pins
+  (`frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx`, five
+  pins) run 4 RED / 1 guard-green pre-fix and 5/5 GREEN post-fix. The
+  hook-count stability pin consciously bumped 85→86 (the new indicator
+  `useState`). (3) **The success notice no longer lies on the 2.x generation**
+  (review round 0's correctness finding): `SessionSummarize`'s 2.x arm
+  (`pkg/agent/opencode/loopback_v2.go sessionSummarizeV2`) returned nil after
+  `awaitTurnEndV2` observed the compaction TURN END — but the 2.x compaction
+  turn ends execution.succeeded even when the compaction itself failed (the
+  port spike §3), so the arms' "Session history compacted." fired on failures
+  too; the failure detail rides ONLY `session.compaction.failed` on the event
+  stream (the message layer the await polls never carries it). The 2.x arm
+  now pairs the await with a session-scoped event-stream watch
+  (`pkg/agent/opencode/compact_watch_v2.go watchCompactionFailureV2` NEW — the
+  same data:-only SSE framing and auth as the adapter's stream arm): the
+  failure frame overrides the turn-end verdict and surfaces as the method's
+  error, so ALL THREE compact arms' typed failure notices fire with the
+  verbatim detail instead of the false success. Best-effort by contract — a
+  watcher connect failure leaves the await verdict standing (the V1/pi arms
+  have no such stream). Pins: `pkg/agent/opencode/compact_watch_v2_test.go`
+  (NEW, five pins over the real client against a stubbed 2.x pod: the failure
+  frame wins over the resolved await, the failure arriving after the await
+  still wins through the bounded drain, the clean turn reports no failure,
+  another session's failure frame is ignored, the vocabulary constant is
+  pinned). Review round 1 hardened the fix: the watch rides the NO-TIMEOUT
+  client posture (`newTunedHTTPClient` — a client-level Timeout covers body
+  reads, so the production seam client's 10m bound would have killed the
+  subscription silently and reinstated the false success past the mark; the
+  timeout pin drives a 1s client with the frame at 1.5s and still surfaces),
+  the connect moved inside the watch goroutine (the await's select enters at
+  once — the drain window's arrival-order semantics are real), and the
+  production publisher binding is observed by a REAL-WIRING pin
+  (`cmd/workspace-agentd/compact_wiring_2515_test.go`: newStateAuthority
+  binds the real PublishNotice, a failing compactSession drives the busy
+  branch, the compact-failure frame must land on the authority's real
+  Stream; born-red verified — deleting the wiring assignment reddens the
+  pin). The compact consumer's no-probe contract pin is amended to the new
+  recorded posture: the single-wire-call rationale yields to the
+  failure-visibility charter.
 
 ## [0.44.74] - 2026-12-24
 
@@ -1609,8 +2939,6 @@ old-wave-5's accumulation (1091 agentd-tracked vs 185 indexed; 69 live charters 
 
 ### Fixed — the govuln story's post-merge citation truth + the duplicate-version-header guard (tsk-inky-almanac-rambles)
 
-- **The #2344 merge's citation residue repaired:** the post-approval branch rewrite (64172f2d2→7bf60726b, 20:32:28–36Z) had doubled the whole CHANGELOG (every version header 256×, +37,059 lines) into main and resurrected the round-0-flagged stale bullet; main's header collapse (45017cd48) restored the headers but kept BOTH "the bump" bullets — the stale one (citing job 151796493646 as "the PR head's run", its head_sha 68b253ab8 rewritten away) is now deleted, the surviving citation is re-pointed to run 49386057148 / job 151997295553 on head 7bf60726b (the exact tree squash-merged to main as f7f1bc7fb — tree-identical, verified), and the two superseded runs stay as labeled history. The worklog reference in the [0.44.47] entry corrected NNNN → 1409 (the repolint-assigned number).
-- **The review-demanded pin:** `pkg/repolint` grows the duplicate-version-header check (`ChangelogDuplicateHeadersCheck` + its test family, wired into cmd/repolint as `runChangelogDuplicateHeaders`) — any CHANGELOG.md `## [ … ]` heading appearing more than once outside a fenced block is a lint failure naming the header, its count, and the #2344 incident. Born-red: the fixture reproduces the shipped stacked-header shape (3×) and fails; the live-tree pin redds the suite at the exact commit that ever doubles the ledger again.
 - **Layer 1, symlink delivery (harness-agnostic):** the render target MOVES to a sidecar-owned dir (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR`, controller-wired on the pi sidecar to `/sandbox-runtime/agent-config/pi`, 0750 + the shared gid 1000); the harness config paths become boot-created symlinks to the targets (`pkg/agent/configdelivery` Store — established once at the sidecar's boot, re-checked per batch apply), and **Apply writes ONLY the targets** — it never unlinks, renames, or creates inside the user-writable harness dir, so cross-uid unlink contention becomes structurally impossible for any harness (the opencode writer gets the same `WithConfigStore` mechanism; its production topology keeps the mount-integrity shape). Pre-existing real files at link paths (flat-layout residue, hostile/hand-written files) are quarantined + replaced loudly, with construction-time reads preserving the user's content contribution to the next render.
 - **Layer 2, per-file fail-soft with loud conflicts:** every writable entry applies; a refused/failed entry folds into a typed `ConfigFileConflict` (`cross_uid_unreplaceable` | `write_failed`) and `Apply` returns `*ConfigApplyError` (`ErrConfigEntryConflict`) with the sources kept (the retry must re-render the same intent), and the batch pipeline treats it like the materializer's `ErrPartialFailure` — the other entries' state holds, the response carries the structured `conflicts` array, the rev anchor stays unset. Every conflict surfaces on healthz (a warning line per record, relayed into the AgentHealthy condition message) AND the Workspace CRD's `secretsDelivery.configConflicts[]` (file, original path, reason, quarantine destination) — silence was the pre-fix behavior and is pinned red.
 - **Layer 3, cross-uid quarantine escalation:** on a typed cross-uid conflict the writer NEVER self-serves a rename it is not POSIX-entitled to — it escalates to the uid-1000 supervisor side (the new control-socket `agent_config_quarantine` method, served by both supervisor arms; an in-process rename in single-container mode), which quarantines the foreign file into `.agentd-quarantine/` (same-dir atomic rename, ownership and mode preserved, surfaced with the original path) so the entry retry lands the platform-owned file. The two uids cooperate instead of deadlocking; at sidecar boot (supervisor not yet up) the conflict persists loudly and the batch's ensure-before-Apply converges it on the first resync.
@@ -1658,11 +2986,6 @@ old-wave-5's accumulation (1091 agentd-tracked vs 185 indexed; 69 live charters 
 - **The flag (the agent seam's project overview):** a NEW `board_list_projects` manager tool (the external MCP's verb name, converging the two MCP vocabularies) with a closed scope enum: default `scope=workspace` lists THIS workspace's unarchived (`status='active'`) projects — the pod-resolved binding, a foreign workspace unaddressable by construction — and `scope=user` lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones (target workspace soft-deleted; the workspace row survives `workspaces.deleted_at`, so the name still renders). The engine read is the ONE new query `Service.ListProjectsForScope(ctx, actor, scope)` (the `user` arm's `user_id` predicate is FIRST — `idx_projects_user_status` (000036:38) serves it): another user's projects are structurally absent, never filtered client-side. Any other scope value refuses with `GuardInput` ("scope must be workspace or user") at the engine edge AND the pod REST twin (`GET /internal/v1/automation/board/projects?scope=`, the actor the SA-resolved owner via `resolveManager`, validated like `board_list`'s stage/failed params). `ListProjects(ctx, userID)` — the REST `/me/projects` read — keeps its all-statuses shape untouched (design 0078 §2's stale-premise correction: the user surfaces were already user-scoped; only the agent seam needed the flag).
 - **The provenance (derived at the read edge, never stored):** the shared `Project` DTO gains `target_workspace_name` (`coalesce(w.name,'')`) and `target_workspace_orphaned` (`w.id IS NULL OR w.deleted_at IS NOT NULL`), computed by the `projectColumns` projection's workspaces LEFT JOIN (`projectFrom`) every project read carries — additive + omitempty, so every Project-serializing surface (the new tool, `/me/projects`, GetProject, the UI swimlane headers, the OpenAPI/TS SDK) inherits them and unset rows render byte-identically. `decorateProject` carries the fallback derivation for rows that reach the service without the JOIN (the underived signature skips any row the scan already answered). The UI renders the row's OWN workspace name (replacing the `workspacesApi.list()`-derived name whose list never carried deleted workspaces) plus an "orphaned" badge — the adopt affordance is the adoption story's (tsk-atomic-magnet-rambles).
 - **Pins (born-red, verified RED pre-implementation — compile-red on the DTO/method, behavioral red on the wire):** `pkg/board/listflag_2309_integration_test.go` — PIN 1 the default workspace arm's response shape (key-set pinned incl. the two designed additions) + the untouched `ListProjects(user_id)` all-statuses shape field-for-field; PIN 2 user A's projects in live ws1/live ws2/soft-deleted ws3 + user B's in ws4: `scope=user` returns exactly A's actives with orphan=true + name on the ws3 row, `scope=workspace` exactly wsX's; PIN 3 B's rows structurally absent from A's user arm (and A's from B's); plus the closed-enum refusal. `api/internal/handlers/board_manager_list_projects_test.go` — the seam: default arm, the SA-resolved owner as the actor (never a client-supplied user id), the 400 scope validation; `TestBoardParity_AgentColumn`'s route table + matrix carry the new route/tool. `cmd/workspace-agentd/mcp_board_list_projects_test.go` — the catalog shape (enum, no required args, the leak guarantee in the description), the dispatch wire discipline (scope rides the query, default stamped `workspace`, the resolved caller on the wire, verbatim passthrough), the stamp-set mirror (`boardStampSetTools` + the origin plugin's `INJECTED_SESSION_TOOLS`, both directions parity-locked).
-- **The incident (owner-observed):** an orchestrator session held project-level and epic-level board subscriptions (`prj-*`/`epc-*` edges). Between 07:35 and 08:48, FOUR stories under those entities failed (attempts exhausted) and the orchestrator received ZERO notifications — exactly one wake arrived all day (an unrelated session-idle ping), and the failures were discovered 7.5 hours later only because the owner asked. Root cause: the subscription vocabulary was read per-kind as a wall — project edges fired only on `paused/resumed/archived/unarchived`, epic edges only on `drained/completed/paused`, and story events (`stage_changed`, `done`, `failed`) fired only for per-story edges; story events never propagated to containing-epic or containing-project subscribers. Owner expectation (the spec for the default behavior): "subscribing to a project/epic is expected to surface the story-level movements within it."
-- **The fix — hierarchical fan-out:** the matcher's consult (`SubscriptionStore.EdgesForEntity`) now resolves the containing PROJECT's watch edges in the same one indexed read (via the task row's `project_id`), beside the parent epic's; and the matcher mints the STORY's wake to every containing epic/project edge after the direct edges — the SAME wake (entity context = the story: kind/id/short id/from/to/event id), so no new event kind is minted and the closed per-kind vocabulary stays closed (9 kinds, unchanged). **Design decision (recorded): containing-entity wakes are restricted to the story vocabulary (stage_changed + the done/failed refinements) and are NOT gated by the containing edge's lifecycle events filter** — there is no story event name in the epic/project filter vocabulary to opt in with, so the events list governs the entity's OWN lifecycle transitions only, and story movements always surface (an epic/project watch IS a watch of its stories). Epic→project propagation is out of scope (an epic's own lifecycle stays on its direct edges; the boundary is pinned).
-- **Dedupe is mandatory and structural:** the outbox's `{subscriber}:{eventID}` key dedupes across ALL statuses, so a session holding a story edge plus containing epic/project edges receives exactly ONE wake per transition — direct edges mint first and win the key; no N-fold wakes.
-- **Docs and tool descriptions state the propagation unambiguously:** the `subscribe_board` MCP description carries the HIERARCHICAL FAN-OUT paragraph (a manager reading it cannot repeat today's blind spot), and design 0076 §5 carries the dated amendment with the incident, the decision, the dedupe, and the boundary.
-- **Class-level born-red pin:** `TestBoardSubscriptionMatcher_HierarchicalPropagation` — parametrized over the story vocabulary's event kinds (stage_changed/done/failed) and the subscriber nesting shapes: containing epic/project subscribers wake exactly once per transition with the story's identity; the multi-edge subscriber dedupes to ONE wake and one delivered POST; a narrowed lifecycle filter (e.g. an epic edge listing only `drained`) still receives the story wake; the propagation is per-transition (a second story wakes again) and the containing edges survive the story's terminal sweep; an epic's OWN lifecycle does not propagate to project watchers. Every propagation leg verified RED against the pre-fix code (containing-entity subscribers receive nothing), green after. The real-SQL consult arm is pinned in `pkg/board`'s integration suite (the project edges resolve beside the epic's in one read).
 - **The incident (2026-12-13):** when a workspace's configured model could not resolve against the rendered provider catalog, the pi config writer SILENTLY OMITTED settings.json's default ("an unresolvable id is omitted from settings.json" — the pre-fix package contract at configwriter.go:78) and the apply SUCCEEDED. Spawned sessions fell back to the harness default (opencode-relay/big-pickle), whose free tier was exhausted (429 on every relay model): workers were born dead, produced consecutive zero-part assistant turns, the board burned attempts through lease-quiet/nudge cycles, and four stories hit the failure terminus ~7.5h before the operator noticed. Degradation was invisible at every layer — writer (omit), spawner (minted doomed sessions), runtime (turns "completed" empty).
 - **The class: config that cannot resolve must never degrade silently to a fallback.** (1) Both harness writers now uphold the fail-loud contract: `pkg/agent/pi` refuses the render when the model source CLAIMED by the writer lifetime (Apply with a non-nil Model) does not resolve against the rendered provider set — a typed `agent.UnresolvedModelError` naming the unresolvable id AND the available provider/model catalog; apply fails, files untouched, state rolled back (the omission path is gone). `pkg/agent/opencode` gains render-time verification with the boot resolver's semantics verbatim (`resolveModelWithProvider`): a set-but-unresolvable model source is a render error at every rebuild (pre-fix it re-rendered verbatim and poisoned opencode per-prompt, ProviderModelNotFoundError on every turn), so a provider rotation orphaning the selection surfaces as the resync's loud 500, never a poisoned re-render. `agent.ModelSourceState` gains `UnresolvedModel` (the id named for statusz and the gate). The ONE sanctioned degrade-shape is pinned where batch atomicity demands it: a pi writer lifetime that INHERITED an unresolvable selection from disk (pre-fix population / provider rotation since the last render) renders on — a hard render error there would wedge the boot before the model leg could re-claim — but stays loud: the default keys leave settings.json, the model-resolution marker records the failed selection (healthz → AgentHealthy condition), ModelSourceRouted names the id, and the boot chain (`applyModel`) writes/removes the marker on apply failure/success so the healthz surface survives the writer-side change.
 - (2) **Spawn pre-flight:** agentd's agent-node execution gains a model gate BEFORE the session create (model_preflight.go, wired from the runtime writer + the harness-keyed marker path — the same surfaces statusz/healthz read): a pod whose model leg does not route refuses the dispatch with error_code `model_unresolved` in the 200 envelope. **The design-review refinement (folded): the gate validates against the HARNESS IMAGE's live catalog, not the last successful render** — leg (c) probes the seam's `AvailableModels` (opencode GET /provider dual-stack 2.x; pi get_available_models; connected-credential filtered — what the image can actually serve) and refuses `model_not_in_image_catalog` when the resolved id is served by the render but not by the image (an image bump that dropped the model, a credential that stopped resolving, a config the harness failed to load — all false-green a render-only check); the render-vs-image disagreement is itself surfaced loudly on BOTH sides ("provider %q is served but does not list the model" / "provider %q is not in the image catalog either — an image bump likely dropped it" on the image leg; "DISAGREEMENT: the harness image's catalog DOES serve this id — the rendered config is stale" on the config leg). Probe failures fail loud (`model_catalog_failed`, the A8 agent_list_failed twin); the probe is TTL-cached (60s) and invalidated at the writer Apply sites (credential resync, relay injection). The board spawner maps the refusal family (`agentd.IsModelRefusalCode`) and returns the typed `board.SpawnRefusedError` — NO degrade arm (a model problem is not persona-shaped). The board service (`pkg/board`) classifies the refusal in spawnSync: the failed-fire event classifies the episode `spawn_refused` (with the refusal code + detail in the payload — a config defect to fix, distinct from `spawn_error` outages) and the STORY's wait_reason is dressed with the typed refusal (`spawn_refused (<code>): <the disagreement>`), guarded on the claim token, cleared by the next mint. Spawn refusal costs ~100ms (in-memory probes + one small marker read; the image-catalog probe TTL-cached and only when a model id is in play); the incident cost hours of attempt burn.

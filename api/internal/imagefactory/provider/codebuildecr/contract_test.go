@@ -16,6 +16,7 @@ import (
 // Change both repositories together or neither (design §5.4).
 var contract = struct {
 	envNames          []string
+	optionalEnvNames  []string // OPTIONAL_CONTRACT_ENV_NAMES (story S7, IAM-allowed only with the base mirror)
 	exportedDigestVar string
 	stagingTagPrefix  string
 	platforms         []string
@@ -25,6 +26,7 @@ var contract = struct {
 	logGroup          string   // IMAGE_FACTORY_LOG_GROUP_NAME
 }{
 	envNames:          []string{"BUILD_ID", "IMAGE_REPO", "IMAGE_TAG"},
+	optionalEnvNames:  []string{"BASE_CONTEXT"},
 	exportedDigestVar: "IMAGE_DIGEST",
 	stagingTagPrefix:  "staging-",
 	platforms:         []string{"linux/amd64", "linux/arm64"},
@@ -37,6 +39,9 @@ var contract = struct {
 func TestBuildspecContract(t *testing.T) {
 	if !slices.Equal(EnvNames, contract.envNames) {
 		t.Errorf("EnvNames %v, contract %v", EnvNames, contract.envNames)
+	}
+	if !slices.Equal(OptionalEnvNames, contract.optionalEnvNames) {
+		t.Errorf("OptionalEnvNames %v, contract %v", OptionalEnvNames, contract.optionalEnvNames)
 	}
 	if ExportedDigest != contract.exportedDigestVar {
 		t.Errorf("ExportedDigest %q, contract %q", ExportedDigest, contract.exportedDigestVar)

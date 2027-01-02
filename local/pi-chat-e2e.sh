@@ -177,8 +177,14 @@ POD=$(pod_of "${WS_ID}")
 # harnessName source). A missing var silently degrades the pod to the
 # opencode arm — every seam then mis-routes — so it is asserted
 # directly, not left to the block to catch implicitly.
-HARNESS_ENV=$(kc get pod "${POD}" -o jsonpath='{range .spec.containers[*]}{.name}{"="}{.env[?(@.name=="AGENTD_HARNESS")].value}{"\n"}{end}' 2>/dev/null || true)
-AGENTD_HARNESS_WIRED=$(echo "${HARNESS_ENV}" | grep '=pi$' | head -1)
+# The agentd sidecar is a NATIVE sidecar (spec.initContainers with
+# restartPolicy: Always — controller/internal/workspace/agentd_sidecar.go),
+# so the scan covers initContainers too: a containers-only range never
+# saw it, and the no-match grep then killed the script SILENTLY under
+# set -e/pipefail right after R1 (#2597, probe 52152397089) instead of
+# reaching the die below. `|| true` keeps a genuine miss on the loud path.
+HARNESS_ENV=$(kc get pod "${POD}" -o jsonpath='{range .spec.initContainers[*]}{.name}{"="}{.env[?(@.name=="AGENTD_HARNESS")].value}{"\n"}{end}{range .spec.containers[*]}{.name}{"="}{.env[?(@.name=="AGENTD_HARNESS")].value}{"\n"}{end}' 2>/dev/null || true)
+AGENTD_HARNESS_WIRED=$(echo "${HARNESS_ENV}" | grep '=pi$' | head -1 || true)
 [[ -n "${AGENTD_HARNESS_WIRED}" ]] || die "agentd container not wired AGENTD_HARNESS=pi (pod ${POD}; env dump: ${HARNESS_ENV:-<none>})"
 ok "pod ${POD} agentd wired AGENTD_HARNESS=pi"
 

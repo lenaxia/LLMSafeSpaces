@@ -497,6 +497,19 @@ type SessionInfo struct {
 	ContextUsed int64          `json:"contextUsed"`
 }
 
+// SessionStatusBusy is the SessionInfo.Status value statusz renders for a
+// session with a live turn. agentd renders it from the harness live
+// registry (cmd/workspace-agentd/busy_source.go), the same verdict MCP
+// session_list and session_metadata serve.
+const SessionStatusBusy = "busy"
+
+// SessionStatusIsBusy is the one reader-side test of a rendered statusz
+// session status. The controller's drain snapshot and idle-suspend busy
+// count, and agentd's own SessionsActive count, all call it.
+func SessionStatusIsBusy(status string) bool {
+	return status == SessionStatusBusy
+}
+
 // CPUUsage reports cumulative CPU consumption from cgroup v2 cpu.stat.
 type CPUUsage struct {
 	// UsageMicros is cumulative CPU microseconds consumed (cpu.stat usage_usec).
@@ -613,6 +626,13 @@ type StatuszResponse struct {
 	// check (US-44.5). The controller reads this to set the
 	// WorkspaceConditionMemoryPressure condition.
 	MemoryPressure bool `json:"memory_pressure,omitempty"`
+	// MemorySourceUnavailable (2026-12-28 sidecar cgroup fix) is true
+	// while agentd cannot read the workspace's memory (sidecar: the
+	// supervisor's control socket is not answering cgroup metrics;
+	// single-container: no cgroup v2 and no /proc/meminfo). The FAIL-LOUD
+	// state: MemoryPressure=false then means "unknown", never "no
+	// pressure" — the board's reporter defers claims meanwhile.
+	MemorySourceUnavailable bool `json:"memory_source_unavailable,omitempty"`
 	// Warnings mirrors HealthzResponse.Warnings: boot-time degradation
 	// notices (ModelResolutionWarningPath). The deep-status scrape feeds
 	// the controller's AgentHealthy condition message, so the warning

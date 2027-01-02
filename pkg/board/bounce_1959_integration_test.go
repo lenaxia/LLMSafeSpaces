@@ -137,8 +137,10 @@ func (s *BoardSuite) TestBounce1959_VerdictFiresInsideMintStampWindow() {
 
 	// #1959 fix shape: the bounce FIRES (today, born RED: the live
 	// refusal was applied:false, transition "refused:stage_transition").
-	s.Require().True(v.Applied, "the fail verdict must fire the bounce (live refusal: applied:false transition=%q)", v.Transition)
-	s.Require().Equal(board.StageInProgress, out.Stage)
+	s.Require().True(v.Applied, "the fail verdict must apply inside the window (live refusal: applied:false transition=%q)", v.Transition)
+	s.Require().Equal(board.StageBacklog, out.Stage, "tsk-torrid-pulley-types: the fail verdict re-queues to backlog")
+	s.Require().Nil(s.rawTask(task.ID).ClaimToken, "the reviewer's claim ended with the verdict")
+	s.reclaimRequeued(svc, ws, task)
 
 	bounced := s.rawTask(task.ID)
 	s.Require().NotNil(bounced.ClaimToken, "a fresh claim was minted")
@@ -233,6 +235,8 @@ func (s *BoardSuite) TestBounce1959_RedispatchReachesOriginalImplementer() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.Require().Empty(redispatch.to, "the verdict itself delivers nothing: the story re-queued")
+	s.reclaimRequeued(svc, ws, task)
 
 	s.Require().Len(redispatch.to, 1, "exactly one re-dispatch delivery")
 	s.Require().Equal(implementer, redispatch.to[0], "the re-dispatch reaches the ORIGINAL implementer's session")
@@ -278,6 +282,7 @@ func (s *BoardSuite) TestBounce1959_FallbackOnDeadOriginal_NeverTurned() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 	s.Require().Empty(redispatch.to, "a never-turned original is never messaged")
 	s.Require().Len(spawner.claims, spawnsBefore+1, "the fallback spawns a FRESH implementer")
 	fresh := spawner.claims[len(spawner.claims)-1]
@@ -316,6 +321,7 @@ func (s *BoardSuite) TestBounce1959_FallbackOnDeadOriginal_DeliveryFailure() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 	s.Require().Len(redispatch.to, 1, "delivery was attempted")
 	s.Require().Len(spawner.claims, spawnsBefore+1, "the failed delivery falls back to a FRESH implementer spawn")
 }
@@ -350,9 +356,10 @@ func (s *BoardSuite) TestBounce1959_NoIdentityFallsBackToFreshSpawn() {
 		Findings: []board.VerdictFinding{{Severity: board.SeverityMajor, Pointer: "criterion 0: no evidence"}},
 	}, "")
 	s.Require().NoError(err)
-	s.Require().True(v.Applied, "no-identity bounces fall back to a fresh spawn — never the live refusal")
-	s.Require().Equal(board.StageInProgress, out.Stage)
-	s.Require().Len(spawner.claims, spawnsBefore+1, "the fallback spawns a FRESH implementer")
+	s.Require().True(v.Applied, "no-identity requeues apply — never the live refusal")
+	s.Require().Equal(board.StageBacklog, out.Stage)
+	s.reclaimRequeued(svc, ws, task)
+	s.Require().Len(spawner.claims, spawnsBefore+1, "the claim spawns a FRESH implementer")
 }
 
 // TestBounce1959_Round2RecapturesImplementer — the repeat-bounce
@@ -388,6 +395,7 @@ func (s *BoardSuite) TestBounce1959_Round2RecapturesImplementer() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 	s.Require().Equal(implementer, redispatch.to[len(redispatch.to)-1], "round 1 re-dispatched the original")
 	bounceToken := s.rawTask(task.ID).ClaimToken
 	s.Require().NotNil(bounceToken)
@@ -418,6 +426,7 @@ func (s *BoardSuite) TestBounce1959_Round2RecapturesImplementer() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v2.Applied)
+	s.reclaimRequeued(svc, ws, task)
 	s.Require().Len(redispatch.to, 1, "round 2 delivered exactly one re-dispatch")
 	s.Require().Equal(implementer, redispatch.to[0], "the recaptured identity is the ORIGINAL implementer (convergence)")
 	chainText := redispatch.texts[0]
@@ -426,3 +435,15 @@ func (s *BoardSuite) TestBounce1959_Round2RecapturesImplementer() {
 }
 
 func intPtr1959(i int) *int { return &i }
+
+// reclaimRequeued is the step a fail verdict now hands to the dispatch
+// (tsk-torrid-pulley-types): the verdict re-queued the story to backlog;
+// the next claim (the drive) serves it — the implementer-affinity claim
+// whose delivery these pins assert. Returns the granted claim.
+func (s *BoardSuite) reclaimRequeued(svc *board.Service, ws string, task *board.Task) *board.Claim {
+	s.Require().Equal(board.StageBacklog, s.rawTask(task.ID).Stage, "the fail verdict re-queued the story to backlog")
+	c, err := svc.ClaimNext(context.Background(), "w-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().Equal(task.ID, c.TaskID, "the re-queued story is the next pick")
+	return c
+}

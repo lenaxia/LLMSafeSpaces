@@ -44,6 +44,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/keyrewrap"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metering"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/passkey"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/policy"
@@ -324,6 +325,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	}
 	proxyHandler.SetSessionIndex(sessionIndexSvc)
 	proxyHandler.SetSessionRefs(svc.Database)
+	// Session anti-entropy ID1: observations never mint a row; an
+	// observed id with no row is adopted only after this by-id harness
+	// probe answers live (then Created with the harness's parent).
+	sessionIndexSvc.SetAdopter(sessionindex.AdoptProbe(proxyHandler.SessionProbe()))
 
 	// D6 (#998) finding 4: persist hung-session escalations so alerts
 	// survive SSE disconnects and remain queryable (GET /workspaces/:id/alerts).
@@ -434,21 +439,31 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 
 	// Initialize settings services (backed by the same DB service).
 	dbSvc := svc.Database.(*database.Service)
+
+	// tsk-junior-henna-wounds: the workspace orchestrator pointer. The
+	// proxy wires its harness provisioner and prober; every automatic
+	// delete (DeleteSessionAuthorized) and the board archiver consult the
+	// guard. IsOrchestrator fails closed (an unreadable pointer skips).
+	if dbSvc.DB != nil {
+		orchestratorSvc := orchestrator.New(&orchestrator.Store{DB: dbSvc.DB}, nil, nil)
+		proxyHandler.SetOrchestrator(orchestratorSvc)
+		apiwf.SetProtectedSessionGuard(orchestratorSvc.IsOrchestrator)
+	}
+
 	instanceSettings := settings.NewInstanceService(dbSvc, log)
 	userSettings := settings.NewUserService(dbSvc, log)
 
-	// US-49.2: When email is helm-managed (email block present in config.yaml),
-	// mark the email.* instance settings as read-only and pin their values
-	// from the helm config. The admin UX will show them disabled with a
-	// "Managed by Helm" badge; PUT attempts return 409.
-	if cfg.Email.Provider != "" || cfg.Email.FromAddress != "" || cfg.Email.BaseURL != "" {
-		instanceSettings.SetHelmOverrides(map[string]any{
-			"email.provider":    cfg.Email.Provider,
-			"email.sesRegion":   cfg.Email.SESRegion,
-			"email.fromAddress": cfg.Email.FromAddress,
-			"email.baseUrl":     cfg.Email.BaseURL,
-		})
-	}
+	// US-49.2 / settings audit S6 (F13): email delivery is Helm-only — the
+	// mailer (newEmailMailer) and every link builder read cfg.Email and
+	// nothing else. The email.* instance settings are statically ReadOnly
+	// projections of it, pinned here on EVERY boot (empty values = not
+	// configured; the admin UI says so). PUT attempts return 409.
+	instanceSettings.SetHelmOverrides(map[string]any{
+		"email.provider":    cfg.Email.Provider,
+		"email.sesRegion":   cfg.Email.SESRegion,
+		"email.fromAddress": cfg.Email.FromAddress,
+		"email.baseUrl":     cfg.Email.BaseURL,
+	})
 
 	// workspace.defaultStorageClass is infrastructure policy (settings
 	// audit S5): a non-empty Helm value pins the setting read-only (PUT
@@ -479,7 +494,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// namespace LimitRange would refuse at pod create.
 		if cs := k8sClient.Clientset(); cs != nil {
 			wsSvc.SetLimitRangeLister(workspace.ClientsetLimitRangeLister(cs))
+			// 2026-12-27 57d76dfa: never offer, enable, or bind a harness
+			// the controller reports it cannot build.
+			wsSvc.SetHarnessBuildabilityReader(workspace.ClientsetHarnessBuildabilityReader(cs))
 		}
+		instanceSettings.SetValueValidator(settings.KeyHarnessEnabled.Name(), wsSvc.HarnessEnabledValidator())
 	}
 
 	// Wire version sync: whenever the watcher observes a workspace becoming
@@ -813,6 +832,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 			userTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			orgTriggersHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			// Authz matrix finding (PR #2644): the same shared target
+			// predicate gates workflow targetWorkspaceId create/update
+			// and the manual-run workspaceId override.
+			userWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
+			orgWorkflowsHandler.SetWorkspaceOwnershipAuthorizer(wsSvc)
 			// #1757: phrase-form targetWorkspaceId acceptance (the
 			// database service resolves phrases to UUIDs).
 			userTriggersHandler.SetWorkspacePhraseResolver(svc.Database)
@@ -822,7 +846,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				errors.New("svc.Workspace type assertion failed"))
 		}
 		webhookReceiverHandler = handlers.NewWebhookReceiverHandler(wfStore, providerCredsProv, 1<<20)
-		webhookReceiverHandler.SetRateChecker(svc.GetRateLimiter(), 10, 20)
+		// triggers.webhookRateLimitPerSec, read per delivery (settings
+		// audit S6 — formerly a hard-coded 10/20).
+		webhookReceiverHandler.SetRateChecker(svc.GetRateLimiter(), instanceSettings)
 
 		// Epic 64: Construct the workflow engine (reconciler + scheduler).
 		// Started as background goroutines in Start() — same pattern as
@@ -845,6 +871,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				wfStore: wfStore,
 			},
 			Logger: engineLogger,
+			// Settings audit S6: workflows.workspaceActivationTimeoutSec
+			// and workflows.maxRunDurationSec, read per run.
+			Settings: instanceSettings,
 			// #1476 DAG adoption: the node-retry cleanup shares the
 			// scheduler's authorized-delete wiring (password + default
 			// mux port; the honest 204/502 route).
@@ -852,6 +881,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// #1882: a confirmed node-retry delete propagates the
 			// platform-side teardown (tombstone + index row + SSE).
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the fire-time ownership backstop — a run
+			// whose workspace its workflow's owner may not target fails
+			// before activation (the write-time handlers' predicate).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
 		}
 		wfScheduler = &apiwf.Scheduler{
 			Store: wfStore,
@@ -862,6 +895,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			AgentdClient:     newWorkflowAgentdExecutor(proxyHandler),
 			Logger:           engineLogger,
 			PasswordProvider: proxyHandler,
+			// Settings audit S6: workflows.workspaceActivationTimeoutSec,
+			// read per routine fire.
+			Settings: instanceSettings,
 			// #1452: preserved routine sessions land in the sidebar's
 			// session_index at fire completion — the routine path never
 			// rides the adapter routes that otherwise populate it.
@@ -870,7 +906,74 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// observes (agentd-reported ephemeral teardowns) converges
 			// on the user route's teardown — no more ghost rows.
 			SessionDelete: proxyHandler,
+			// PR #2644 finding: the routine fire-time ownership backstop
+			// (cron + webhook drain both converge on executeRoutine).
+			TargetAuthz: svc.Workspace.(*workspace.Service),
 		}
+		// PR #2650: never build the engine with the fire-time
+		// workspace-target ownership backstop unwired — a stored
+		// foreign-target routine/run would execute. Fail boot closed.
+		if err := apiwf.RequireTargetAuthz(wfReconciler, wfScheduler); err != nil {
+			cancel()
+			return nil, fmt.Errorf("workflow engine: %w", err)
+		}
+		// S8 (session anti-entropy root cause, inventory-A G2): the
+		// preserved-routine retention cap. Preserved routine sessions
+		// no longer count toward the user's top-level quota, so this
+		// cap is their bound: the on-preserve prune (the scheduler's
+		// hook) plus the 15-minute sweep below.
+		routineRetainer := newRoutineSessionRetainer(
+			wfStore,
+			func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
+				return apiwf.DeleteSessionAuthorized(ctx, engineLogger,
+					wfStore, proxyHandler, proxyHandler, 4097,
+					workspaceID, podIP, sessionID, deletePurposeRoutineRetention)
+			},
+			cfg.Board.RoutineSessionCap, cfg.Board.RoutineSessionGraceSecs,
+		)
+		// S8 criterion 3: the quota surface shows each cap's count —
+		// the class census rides the same predicates the retainers
+		// enforce, against the retainers' own clamped caps.
+		proxyHandler.SetRoutineRetentionCap(routineRetainer.cap)
+		proxyHandler.SetSessionClassCounts(func(ctx context.Context, workspaceID string) (handlers.SessionClassCounts, error) {
+			c, err := wfStore.CountSessionClasses(ctx, workspaceID)
+			return handlers.SessionClassCounts{RetainedWorkers: c.RetainedWorkers, PreservedRoutines: c.PreservedRoutines}, err
+		})
+		wfScheduler.RetainPreserved = func(ctx context.Context, workspaceID, podIP, keepSessionID string) {
+			routineRetainer.prune(ctx, workspaceID, podIP, keepSessionID)
+		}
+		// THE ROUTINE RETENTION SWEEP: the on-preserve prune misses a
+		// cap lowered after the fact and the backlog preserved before
+		// S8. Every 15m, every workspace holding a preserved routine
+		// session is pruned (keepSessionID empty; the grace floor
+		// guards recent sessions; a workspace with no pod is skipped —
+		// the delete leg has no target, the next tick retries).
+		go func() {
+			ticker := time.NewTicker(15 * time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				sweepCtx, sweepCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				wsIDs, err := wfStore.ListRoutineSessionWorkspaces(sweepCtx)
+				if err != nil {
+					sweepCancel()
+					log.Warn("routine retention sweep: workspace listing failed", "error", err.Error())
+					continue
+				}
+				v1Client, v1Err := k8sClient.LlmsafespacesV1()
+				if v1Err != nil {
+					sweepCancel()
+					continue
+				}
+				for _, wsID := range wsIDs {
+					ws, err := v1Client.Workspaces(cfg.Kubernetes.Namespace).Get(sweepCtx, wsID, metav1.GetOptions{})
+					if err != nil || ws.Status.PodIP == "" {
+						continue
+					}
+					routineRetainer.prune(sweepCtx, wsID, ws.Status.PodIP, "")
+				}
+				sweepCancel()
+			}
+		}()
 		// #1901 carrier reap bypass (discriminated): the #1340 reconcile
 		// reaps CARRIER-class origin-marked routine carriers
 		// (kind='carrier' — platform-deleted ephemerals) absent at the
@@ -1102,6 +1205,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		} else if imageFactorySel.Disabled != nil {
 			log.Info("image factory builds disabled", "reason", imageFactorySel.Disabled.Error())
 		}
+		// Image-factory S5: the read-only admin health view (provider,
+		// probe, in-flight count) and the admin build view (logs link,
+		// failure class). Both are AdminGuard'd routes.
+		imageFactorySel.Health = handlers.NewImageFactoryHealth(imageFactorySel.Provider, imageFactorySel.Explicit, imageFactorySel.Disabled)
+		imageFactoryAdminHandler.SetHealth(imageFactorySel.Health, dbSvc)
 
 		if cfg.ImageFactory.LLMExplainer.BaseURL != "" {
 			imageFactoryHandler.SetFailureExplainer(
@@ -1146,6 +1254,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// Epic 64: deferred audit wiring for workflow + trigger handlers.
 		if userWorkflowsHandler != nil {
 			userWorkflowsHandler.SetAudit(pgOrgStore)
+			// /me/runs/:runId owner check, org leg: an org-owned run is
+			// visible to that org's admins (the org workflow routes'
+			// OrgAdminGuard scope). Unwired → org runs answer 404.
+			userWorkflowsHandler.SetOrgAdminChecker(pgOrgStore)
 		}
 		if orgWorkflowsHandler != nil {
 			orgWorkflowsHandler.SetAudit(pgOrgStore)
@@ -1346,20 +1458,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		securityCfg.ContentSecurityPolicy = addTurnstileToCSP(securityCfg.ContentSecurityPolicy)
 	}
 
+	// The rateLimiting.* instance settings are the single source (read per
+	// request by the middleware); this static config — the schema
+	// defaults — applies only while settings are unreadable. The shadowed
+	// api.config.rateLimiting / LLMSAFESPACES_RATELIMITING_* plumbing was
+	// removed (settings audit S6, F15).
 	rateLimitCfg := server.DefaultRouterConfig().RateLimitConfig
-	rateLimitCfg.Enabled = cfg.RateLimiting.Enabled
-	if cfg.RateLimiting.DefaultLimit > 0 {
-		rateLimitCfg.DefaultLimit = cfg.RateLimiting.DefaultLimit
-	}
-	if cfg.RateLimiting.DefaultWindow > 0 {
-		rateLimitCfg.DefaultWindow = cfg.RateLimiting.DefaultWindow
-	}
-	if cfg.RateLimiting.BurstSize > 0 {
-		rateLimitCfg.BurstSize = cfg.RateLimiting.BurstSize
-	}
-	if cfg.RateLimiting.Strategy != "" {
-		rateLimitCfg.Strategy = cfg.RateLimiting.Strategy
-	}
 
 	// Create terminal handler (Epic 14 — WebSocket terminal proxy).
 	//
@@ -2010,6 +2114,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}(),
 				cfg.Board.WorkerSessionCap, cfg.Board.WorkerSessionGraceSecs,
 			)
+			// S8 criterion 3: the retained-worker count is displayed
+			// against the retainer's own clamped cap.
+			proxyHandler.SetWorkerRetentionCap(workerRetainer.cap)
 			// THE RECONCILIATION SWEEP (the owner's 2026-12-21 ruling):
 			// the create-triggered prune's blind spot is a cap LOWERED
 			// after the fact or a worker created outside the spawn path
@@ -2507,7 +2614,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardSubWakeStore != nil {
 				wakeWorker := newBoardWakeWorker(boardWakeWorkerDeps{
 					Store:  boardSubWakeStore,
-					DB:     newBoardWakeDB(boardPool),
+					DB:     newBoardWakeDB(boardPool, boardSvc),
 					Sender: boardSender,
 					Logger: log,
 				})
@@ -2654,9 +2761,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// (create_session). Same pod-identity contract; the database
 		// service is the single mint owner.
 		podSessionRegistryHandler = handlers.NewPodSessionRegistryHandlerFromClientset(
-			k8sClient.Clientset(), dbSvc, dbSvc, dbSvc, cfg.Kubernetes.Namespace,
+			k8sClient.Clientset(), dbSvc, sessionIndexSvc, dbSvc, cfg.Kubernetes.Namespace,
 		)
 		podSessionRegistryHandler.SetLogger(log)
+		podSessionRegistryHandler.SetSessionProbe(proxyHandler.SessionProbe())
 	} else {
 		log.Error("session-archive wiring: workspace service is not the concrete type; the pod session routes are NOT installed",
 			errors.New("svc.Workspace type assertion failed"))
@@ -3023,7 +3131,7 @@ func (a *App) Run() error {
 	// Design §3.6 step 5: one non-fatal readiness probe for an explicitly
 	// selected provider (the legacy path keeps today's no-call boot).
 	if sel := a.imageFactorySel; sel.Explicit && sel.Provider != nil {
-		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger)
+		go probeImageFactoryProvider(a.ctx, sel.Provider, a.logger, sel.Health.RecordProbe)
 	}
 
 	// Board reconciler (design 0067 §4.5): the convergence sweep. Any API
@@ -3072,17 +3180,13 @@ func (a *App) Run() error {
 		a.logger.Info("presence watcher started (lane 4b, v3-gated)")
 	}
 
-	// Start instance settings (loads cache from DB).
-	if err := a.instanceSettings.Start(); err != nil {
-		a.logger.Warn("Instance settings failed to start (will use defaults)", "error", err.Error())
-		// Non-fatal: settings will fall back to schema defaults.
-	}
-
-	// Seed instance settings defaults (idempotent).
-	if result, err := settings.Seed(a.ctx, a.services.Database.(*database.Service), a.logger); err != nil {
+	// Seed instance settings defaults (idempotent, may upgrade an
+	// untouched superseded default), THEN load the cache, so the first
+	// reads see the upgraded rows (settings.SeedThenLoad).
+	if result, err := settings.SeedThenLoad(a.ctx, a.services.Database.(*database.Service), a.instanceSettings, a.logger); err != nil {
 		a.logger.Warn("Settings seed failed", "error", err.Error())
 	} else {
-		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "orphaned", len(result.Orphaned))
+		a.logger.Info("Settings seed complete", "inserted", result.Inserted, "skipped", result.Skipped, "upgraded", result.Upgraded, "orphaned", len(result.Orphaned))
 	}
 
 	if err := a.k8sClient.Start(); err != nil {
@@ -3621,8 +3725,11 @@ func quietWakeThresholdOf(seconds int) time.Duration {
 
 func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 	return board.EngineConfig{
-		AttemptsCap:   cfg.Board.AttemptsCap,
-		LeaseDuration: time.Duration(cfg.Board.LeaseSeconds) * time.Second,
+		AttemptsCap: cfg.Board.AttemptsCap,
+		// tsk-torrid-pulley-types: the per-story review-round cap (<=0
+		// falls back to the engine default, 5).
+		ReviewRoundCap: cfg.Board.ReviewRoundCap,
+		LeaseDuration:  time.Duration(cfg.Board.LeaseSeconds) * time.Second,
 		// #2043 two-clock split: the progress clock's staleness
 		// bound; <=0 falls back to the engine's 90m default.
 		HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,

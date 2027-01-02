@@ -194,6 +194,44 @@ func TestAgentdSidecar_Enabled_Mounts(t *testing.T) {
 	require.Equal(t, "workspace", wsMnt.SubPath)
 }
 
+// TestAgentdSidecar_Enabled_PrivateWritableTmp: the sidecar's rootfs is
+// read-only and nothing backed os.TempDir() — the session authority's
+// degraded-mode fallback died on "mkdir /tmp: read-only file system"
+// (2026-12-27 canary), disabling the module instead of degrading it.
+// The sidecar gets a private Memory emptyDir at /tmp; the uid-1000
+// workspace container never sees it.
+func TestAgentdSidecar_Enabled_PrivateWritableTmp(t *testing.T) {
+	ws := newWorkspaceForSecurity(t)
+	r := reconcilerWithAgentdSidecar(t)
+
+	pod, err := r.buildPod(context.Background(), ws)
+	require.NoError(t, err)
+
+	sc := sidecarInitContainer(pod, "agentd")
+	require.NotNil(t, sc)
+	tmp := sidecarVolumeMount(sc, agentdTmpVolumeName)
+	require.NotNil(t, tmp, "the sidecar must mount a writable /tmp")
+	require.Equal(t, "/tmp", tmp.MountPath)
+	require.False(t, tmp.ReadOnly)
+
+	var vol *corev1.Volume
+	for i := range pod.Spec.Volumes {
+		if pod.Spec.Volumes[i].Name == agentdTmpVolumeName {
+			vol = &pod.Spec.Volumes[i]
+		}
+	}
+	require.NotNil(t, vol)
+	require.NotNil(t, vol.EmptyDir)
+	require.Equal(t, corev1.StorageMediumMemory, vol.EmptyDir.Medium)
+	require.NotNil(t, vol.EmptyDir.SizeLimit, "bounded scratch")
+
+	for _, c := range pod.Spec.Containers {
+		for _, m := range c.VolumeMounts {
+			require.NotEqual(t, agentdTmpVolumeName, m.Name, "container %s must not mount the sidecar's private tmp", c.Name)
+		}
+	}
+}
+
 func TestAgentdSidecar_Enabled_StartupProbeGatesStampBeforeRead(t *testing.T) {
 	ws := newWorkspaceForSecurity(t)
 	r := reconcilerWithAgentdSidecar(t)

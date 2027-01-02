@@ -133,16 +133,46 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 		// (V1) turn admission in progress, and the stop is refused as
 		// retryable rather than aimed at a turn it cannot identify. The
 		// unconditional Force Stop (no precondition) never waits.
+		//
+		// tsk-spatial-coach-picnics: a USER stop is never only refused.
+		// Every user stop is remembered (auto-resume stands down after
+		// it), and a turn-conditional user stop that times out on the
+		// lock is accepted and latched (latchUserStop): the turn being
+		// admitted is aborted as it starts.
+		user := isUserInterrupt(ia)
+		if holdsAutoResume(ia) {
+			a.noteUserStop(m.GetSessionId())
+		}
 		if ia.IfTurnSeq != nil || ia.IfRevision != nil {
 			lock := a.sessionLock(m.GetSessionId())
+			lockStart := time.Now()
 			if !lockWithin(lock, a.interruptLockWait()) {
+				waited := time.Since(lockStart)
+				if user && ia.IfTurnSeq != nil {
+					// Logged after the latch decides: it can still find the
+					// named turn already ended (stale), and the log line must
+					// agree with the counted outcome.
+					res, err := a.latchUserStop(m.GetSessionId(), ia)
+					outcome := StopOutcomeLatched
+					if err != nil {
+						outcome = StopOutcomeStale
+					}
+					a.noteStopAtLock(m.GetSessionId(), ia, waited, outcome)
+					return res, err
+				}
+				a.noteStopAtLock(m.GetSessionId(), ia, waited, StopOutcomeRefused)
+				a.countStop(StopOutcomeRefused)
 				return nil, connect.NewError(connect.CodeUnavailable, errText("a turn is being admitted for this session; retry the stop"))
 			}
 			defer lock.Unlock()
 		}
 		if err := a.checkInterruptPrecondition(m.GetSessionId(), ia); err != nil {
+			a.countStop(StopOutcomeStale)
 			return nil, err
 		}
+	}
+	if m.GetSend() != nil {
+		a.clearStopIntent(m.GetSessionId()) // the user sent again
 	}
 	if m.GetInterrupt() == nil && m.GetSend() == nil {
 		lock := a.sessionLock(m.GetSessionId())
@@ -152,11 +182,22 @@ func (a *Authority) act(ctx context.Context, m *abiv1.ActionRequest) (*abiv1.Act
 
 	res, err := a.cfg.Actor.Act(ctx, m.GetSessionId(), m)
 	if err != nil {
+		if m.GetInterrupt() != nil {
+			a.countStop(StopOutcomeFailed)
+		}
 		var cerr *connect.Error
 		if errors.As(err, &cerr) {
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	// Design 0081 §3C: a user stop abandons the turn's open asks — they
+	// must never be re-surfaced as "recovered" after a later restart.
+	if m.GetInterrupt() != nil {
+		a.forgetSessionAsks(m.GetSessionId())
+		// tsk-ember-pelican-supports: counted by outcome; a killed
+		// harness process clears the session's live state.
+		a.noteInterruptResult(m.GetSessionId(), res)
 	}
 	if res == nil {
 		res = &abiv1.ActionResult{}
@@ -183,6 +224,20 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 	}
 	fctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+
+	// Design 0081 §3C: a RECOVERED ask no longer exists in the harness —
+	// its answer resumes the session instead of forwarding to nothing.
+	sid, inputID := m.GetSessionId(), m.GetAnswerQuestion().GetInputId()
+	a.mu.Lock()
+	isRecovered := a.sessions[sid] != nil && a.sessions[sid].recovered[inputID]
+	durableIn, durable := a.durableAskLocked(sid, inputID)
+	a.mu.Unlock()
+	// Only a RE-SURFACED ask resumes: a same-generation harness absence
+	// (a stale second click, the #2127 deny bound, an expired ask) keeps
+	// the S6 resolve-by-absence semantics.
+	if isRecovered && durable {
+		return a.answerRecovered(ctx, sid, durableIn, m.GetAnswerQuestion())
+	}
 
 	res, err := a.cfg.Actor.Act(fctx, m.GetSessionId(), m)
 	if err != nil {
@@ -215,12 +270,31 @@ func (a *Authority) actAnswer(ctx context.Context, m *abiv1.ActionRequest) (*abi
 			// clear on the resolved event) and succeed. Answer-only:
 			// every other verb's NotFound stays a typed error.
 			if cerr.Code() == connect.CodeNotFound {
-				return a.resolveByAbsence(m.GetSessionId(), m.GetAnswerQuestion().GetInputId())
+				ans := m.GetAnswerQuestion()
+				// TurnLifecycle.tla G3/A3: the harness dropped an ask agentd
+				// still holds durably (no generation change seen). A real
+				// answer resumes the session with it — never dropped; a
+				// dismissal (reject — the user's or the #2127 deny bound's)
+				// abandons the ask. Without a resume seam, S6 as before.
+				if durable && a.cfg.AnswerResumer != nil && ans.GetReply() != "reject" {
+					return a.answerRecovered(ctx, sid, durableIn, ans)
+				}
+				if ans.GetReply() == "reject" {
+					a.mu.Lock()
+					a.forgetAskLocked(inputID)
+					a.mu.Unlock()
+				}
+				return a.resolveByAbsence(m.GetSessionId(), ans.GetInputId())
 			}
 			return nil, cerr // harness seams may return typed errors; pass through
 		}
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	// Design 0081 §3C: the harness accepted the answer — the durable ask
+	// is resolved by agentd's own completed answer path.
+	a.mu.Lock()
+	a.forgetAskLocked(inputID)
+	a.mu.Unlock()
 	if res == nil {
 		res = &abiv1.ActionResult{}
 	}

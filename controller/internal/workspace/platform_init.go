@@ -186,13 +186,13 @@ func buildBootstrapTokenVolume() corev1.Volume {
 	}
 }
 
-// buildPlatformDirsInit returns the sidecar-mode platform/ init (Epic 69
+// buildPlatformDirsInit returns the uid-2000 platform/ init (Epic 69
 // US-69.2): runs the agentd image as uid 2000 so the platform/ PVC subPath
-// is OWNED by the sidecar's uid (a uid-1000 process cannot chown across
-// uids; ownership follows the creator). Creates the directory only —
-// mode 0750; payload files (seq cursor, ledger) are 0640 per design 0055
-// M2 (a directory needs the x bit to traverse — the design's "0640"
-// applies to files).
+// is OWNED by the sidecar's uid in sidecar mode (a uid-1000 process cannot
+// chown across uids; ownership follows the creator). Present in BOTH modes
+// (pod_builder.go): it also re-modes the agentd state entries uid 2000
+// owns onto the pkg/agentd/sharedmode rule — platform/ dirs 0770 / files
+// 0660, shared gid 1000 — the rollback leg of the legacy-PVC migration.
 //
 // Design 0070 §2.4a: the same init creates the exchange/ subPath (the
 // board payload exchange dir) alongside platform/. exchange/ is the

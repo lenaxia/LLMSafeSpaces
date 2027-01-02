@@ -102,6 +102,9 @@ type fakeAWS struct {
 	lastStart  *codebuild.StartBuildBatchInput
 	putBodies  map[string]int // key → PutObject count
 	logQueries []cloudwatchlogs.GetLogEventsInput
+	// noMirrorStack models a stack deployed without the base mirror: IAM
+	// then denies BASE_CONTEXT.
+	noMirrorStack bool
 }
 
 var _ providertest.FakeBackend = (*fakeAWS)(nil)
@@ -228,8 +231,10 @@ func startFingerprint(in *codebuild.StartBuildBatchInput) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// iamDenies applies ImageFactoryApiRole's Deny statements.
-func iamDenies(in *codebuild.StartBuildBatchInput) string {
+// iamDenies applies ImageFactoryApiRole's Deny statements. mirrorStack
+// models a stack deployed with imageFactoryBaseMirrorEnabled, whose
+// OnlyContractEnvNames also allows OptionalEnvNames (BASE_CONTEXT).
+func iamDenies(in *codebuild.StartBuildBatchInput, mirrorStack bool) string {
 	switch {
 	case in.BuildspecOverride != nil:
 		return "codebuild:source.buildspec"
@@ -243,7 +248,8 @@ func iamDenies(in *codebuild.StartBuildBatchInput) string {
 		return "OnlyFactoryContexts"
 	}
 	for _, v := range in.EnvironmentVariablesOverride {
-		if !slices.Contains(EnvNames, aws.ToString(v.Name)) {
+		name := aws.ToString(v.Name)
+		if !slices.Contains(EnvNames, name) && (!mirrorStack || !slices.Contains(OptionalEnvNames, name)) {
 			return "OnlyContractEnvNames"
 		}
 	}
@@ -263,7 +269,7 @@ func (f *fakeAWS) StartBuildBatch(_ context.Context, in *codebuild.StartBuildBat
 	if aws.ToString(in.ProjectName) != fakeProject {
 		return nil, &cbtypes.ResourceNotFoundException{Message: aws.String("project not found")}
 	}
-	if deny := iamDenies(in); deny != "" {
+	if deny := iamDenies(in, !f.noMirrorStack); deny != "" {
 		return nil, apiErr("AccessDeniedException", smithy.FaultClient)
 	}
 	fp := startFingerprint(in)

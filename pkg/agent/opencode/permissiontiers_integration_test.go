@@ -1024,19 +1024,18 @@ func TestPermissionTier_WebFetchGrantlessRunsUngated(t *testing.T) {
 // read it; pre-fix the data-dir tripwire denied that read. With the
 // production render: a bash read of a shell/ output file RUNS, and the
 // data-dir credential names stay denied — alone and riding alongside a
-// carve-out path. Pod-qualified: the rules name the pod's literal data
-// dir, so the probe file must live there. The credential probes name
-// NONEXISTENT files (".tier-probe-missing" suffix) — the string gate
-// denies them before execution, and a regression would print only a
-// "No such file" error, never a credential.
+// carve-out path. Runs everywhere (audit S3): the production render is
+// rebased onto a synthetic pod layout (permissionRulesV2ForDataDir —
+// project root R, XDG_DATA_HOME R/.local), so the probe file lives in the
+// data dir the booted binary really uses and the rules name it. It used
+// to skip off-pod (the rules named the pod's literal path), i.e. on every
+// GitHub runner. The credential probes name NONEXISTENT files
+// (".tier-probe-missing" suffix) — the string gate denies them before
+// execution, and a regression would print only a "No such file" error,
+// never a credential.
 func TestPermissionTier_LiveShellOutputCarveOut(t *testing.T) {
-	const dataDir = "/workspace/.local/opencode"
-	if _, err := os.Stat("/sandbox-runtime"); err != nil {
-		t.Skip("not the LLMSafeSpaces sandbox (no /sandbox-runtime) — the data-dir rules name the pod's literal path")
-	}
-	if _, err := os.Stat(dataDir); err != nil {
-		t.Skipf("no opencode data dir at %s", dataDir)
-	}
+	root, dataDir := tierPodLayout(t)
+	rules := tierProductionRulesAt(t, dataDir)
 	probeDir := dataDir + "/shell/tier-carveout-probe-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	require.NoError(t, os.MkdirAll(probeDir, 0o700))
 	t.Cleanup(func() { _ = os.RemoveAll(probeDir) })
@@ -1052,7 +1051,7 @@ func TestPermissionTier_LiveShellOutputCarveOut(t *testing.T) {
 		provSrv := &httptest.Server{Listener: mustListener(t, port), Config: &http.Server{Handler: prov.handlerTool(t, "bash", callID)}}
 		provSrv.Start()
 		t.Cleanup(provSrv.Close)
-		srv := tierBootRulesV2(t, provSrv, PermissionRulesV2(platformPermissionTiers))
+		srv := tierBootRulesV2At(t, provSrv, rules, root)
 		c := srv.ResolvedLoopbackClient()
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
@@ -1077,5 +1076,60 @@ func TestPermissionTier_LiveShellOutputCarveOut(t *testing.T) {
 		res := run(14581+i, "call_carveout_deny_"+strconv.Itoa(i), cmd)
 		assert.True(t, tierDenied(res), "the data-dir credential guard must still deny %q (got: %.160s)", cmd, res)
 		assert.NotContains(t, res, "SHELL-OUTPUT-CARVEOUT-PROBE", "the denied command must not execute")
+	}
+}
+
+// TestPermissionTier_LiveSnapshotCarveOut — the snapshot/ twin of the
+// shell-output leg (tsk-rainy-gondola-exhales) on the REAL engine: a
+// bash listing of a snapshot/ repo RUNS, while auth.json, opencode.db's
+// -wal and parent traversal out of the subtree stay denied. Same
+// pod-qualified posture and nonexistent-credential-probe discipline as
+// the shell/ leg above.
+func TestPermissionTier_LiveSnapshotCarveOut(t *testing.T) {
+	const dataDir = "/workspace/.local/opencode"
+	if _, err := os.Stat("/sandbox-runtime"); err != nil {
+		t.Skip("not the LLMSafeSpaces sandbox (no /sandbox-runtime) — the data-dir rules name the pod's literal path")
+	}
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Skipf("no opencode data dir at %s", dataDir)
+	}
+	probeDir := dataDir + "/snapshot/tier-carveout-probe-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	require.NoError(t, os.MkdirAll(probeDir+"/0123456789abcdef0123456789abcdef01234567", 0o700))
+	t.Cleanup(func() { _ = os.RemoveAll(probeDir) })
+	require.NoError(t, os.WriteFile(probeDir+"/0123456789abcdef0123456789abcdef01234567/HEAD", []byte("SNAPSHOT-CARVEOUT-PROBE\n"), 0o600))
+
+	run := func(port int, callID, cmd string) string {
+		t.Helper()
+		args, err := json.Marshal(map[string]string{"command": cmd})
+		require.NoError(t, err)
+		prov := tierProbeProvider{}
+		prov.calls = []string{string(args)}
+		provSrv := &httptest.Server{Listener: mustListener(t, port), Config: &http.Server{Handler: prov.handlerTool(t, "bash", callID)}}
+		provSrv.Start()
+		t.Cleanup(provSrv.Close)
+		srv := tierBootRulesV2(t, provSrv, PermissionRulesV2(platformPermissionTiers))
+		c := srv.ResolvedLoopbackClient()
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		id, err := c.SessionCreate(ctx, "tier-snapshot-carveout")
+		require.NoError(t, err)
+		_, err = c.SessionSend(ctx, id, "run the command", "", nil)
+		require.NoError(t, err)
+		out := lastBashResult(t, c, id)
+		t.Logf("%q -> %q", cmd, out)
+		return out
+	}
+
+	res := run(14590, "call_snap_allow", "cat "+probeDir+"/0123456789abcdef0123456789abcdef01234567/HEAD")
+	assert.False(t, tierDenied(res), "a snapshot/ repo file must be readable via shell (got: %.160s)", res)
+	assert.Contains(t, res, "SNAPSHOT-CARVEOUT-PROBE", "the carve-out read must actually run")
+
+	for i, cmd := range []string{
+		"cat " + probeDir + " " + dataDir + "/auth.json.tier-probe-missing",
+		"cat " + probeDir + "/../../opencode.db-wal.tier-probe-missing",
+		"cat " + probeDir + "/../../log/tier-probe-missing",
+	} {
+		res := run(14591+i, "call_snap_deny_"+strconv.Itoa(i), cmd)
+		assert.True(t, tierDenied(res), "the data-dir credential guard must still deny %q (got: %.160s)", cmd, res)
 	}
 }

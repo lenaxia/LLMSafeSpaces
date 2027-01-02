@@ -238,7 +238,7 @@ func (h *PodAutomationHandler) BoardRecordVerdict(c *gin.Context) {
 		renderBoardError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"task": task, "verdict": v})
+	c.JSON(http.StatusOK, verdictResponse(task, v))
 }
 
 // BoardTaskGet is board_read's item form: the worker's view of a task

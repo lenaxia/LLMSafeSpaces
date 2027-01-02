@@ -672,6 +672,8 @@ export interface BoardTask {
   pendingInputExit?: string;
   paused: boolean;
   waiting_on?: string;
+  /** The numbers or state behind waiting_on (2026-12-28). */
+  waiting_detail?: string;
   backpressure?: string;
   pending_origin?: string | null;
   /** 000052: the live lease-nudge sentinel's id — set while a nudge
@@ -847,6 +849,14 @@ export interface BoardMoveStageRequest {
 
 export interface BoardLifecycleRequest {
   requestId?: string;
+}
+
+/** The story resume body: `rerun` is the explicit re-run lever — a story
+ * whose recorded PR is already merged refuses 409 `already_merged` (or
+ * 409 `merge_state_unknown` when its merge state cannot be read) and
+ * stays paused unless `rerun` is true. */
+export interface BoardResumeRequest extends BoardLifecycleRequest {
+  rerun?: boolean;
 }
 
 /** #1747: the delete result — orphaned dependents listed; every removal

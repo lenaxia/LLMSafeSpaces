@@ -715,9 +715,10 @@ func (s *Store) ClaimQueuedRuns(ctx context.Context, limit int) ([]*WorkflowRunR
 	return scanWorkflowRunRows(rows)
 }
 
-// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped — run
-// IDs are unguessable UUIDs and the caller has already authorized via the
-// workflow's owner scope.
+// GetWorkflowRun returns a single run by ID, or ErrNotFound. Not scoped:
+// callers serving a user request MUST authorize the run's workflow owner
+// before returning or mutating it (handlers.WorkflowsHandler.authorizeRun
+// for /me/runs/:runId). A run id is not a credential.
 func (s *Store) GetWorkflowRun(ctx context.Context, runID string) (*WorkflowRunRow, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
@@ -790,6 +791,43 @@ func (s *Store) HasInFlightRun(ctx context.Context, workflowID string) (bool, er
 		SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE workflow_id = $1 AND status IN ('queued','running'))
 	`, workflowID).Scan(&exists)
 	return exists, err
+}
+
+// HeartbeatWorkflowRun refreshes a running run's updated_at — the liveness
+// lease the executing replica holds (audit L4). Returns false when the run
+// is no longer running (canceled via the API, or recovered as orphaned by
+// FailStaleRunningRuns): the executor should stop driving it.
+func (s *Store) HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET updated_at = now() WHERE id = $1 AND status = 'running'
+	`, runID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// FailStaleRunningRuns is the orphaned-run recovery sweep (audit L4): runs
+// are driven in-process by the replica that claimed them, and a replica
+// that dies mid-run (OOM, rollout) leaves its rows `running` forever —
+// blocking the workflow behind the single-in-flight index. Every running
+// row whose heartbeat (updated_at) is older than staleAfter is failed with
+// error_code api_restart (design epic-64 edge case 11) and returned so the
+// caller can mirror the outcome onto each run's fire. The status guard
+// makes the sweep safe against a run that finishes concurrently.
+func (s *Store) FailStaleRunningRuns(ctx context.Context, staleAfter time.Duration, errMsg json.RawMessage) ([]*WorkflowRunRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE workflow_runs
+		SET status = 'failed', error_code = 'api_restart', error = $2,
+		    finished_at = COALESCE(finished_at, now()), updated_at = now()
+		WHERE status = 'running' AND updated_at < now() - make_interval(secs => $1)
+		RETURNING id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
+	`, staleAfter.Seconds(), nullableJSON(errMsg))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkflowRunRows(rows)
 }
 
 // GetWorkflowPolicy returns the on_missing_workspace policy + owner for a workflow.
@@ -1401,7 +1439,35 @@ type WorkerSessionRow struct {
 	// UpdatedAt drives the grace floor (never delete rows updated
 	// recently — mid-lease workers).
 	UpdatedAt time.Time
+	// ClaimReferenced: a board task row that is not terminal (stage
+	// neither done nor failed) names this session as its
+	// assignee_session or implementer_session, in either identity form
+	// (the raw harness id or the #1756 phrase). The retainer never
+	// deletes such a session, whatever its age (design 0082 §12 Q8
+	// condition 2): a worker idling on a declared event-wait past the
+	// grace floor still owns its claim, and deleting its session drops
+	// the session_index row the reapers key on. The row still counts
+	// toward the cap.
+	ClaimReferenced bool
 }
+
+// workerClaimReferencedSQL is the claim-reference predicate over
+// session_index alias si, shared by the listing and the single-row
+// re-verification. Cross-table read: tasks/projects are the board's
+// tables in the same database. A raw-id match is workspace-agnostic (the
+// conservative side: a match keeps the session); the phrase form is
+// scoped to the project's target workspace (phrases are unique per
+// workspace only).
+const workerClaimReferencedSQL = `EXISTS (
+			SELECT 1 FROM tasks t
+			JOIN projects p ON p.id = t.project_id
+			WHERE t.stage NOT IN ('done','failed')
+			  AND (t.assignee_session = si.session_id
+			       OR t.implementer_session = si.session_id
+			       OR (COALESCE(si.short_id, '') <> ''
+			           AND p.target_workspace_id::text = si.workspace_id
+			           AND (lower(t.assignee_session) = lower(si.short_id)
+			                OR lower(t.implementer_session) = lower(si.short_id)))))`
 
 // workerSessionPredicate is the SQL worker classifier shared by the
 // listing and the single-row re-verification — deliberately inline in
@@ -1424,7 +1490,8 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 		       COALESCE(si.parent_session_id, '') <> '' AS parented,
 		       si.archived,
 		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
-		       si.updated_at
+		       si.updated_at,
+		       `+workerClaimReferencedSQL+` AS claim_referenced
 		FROM session_index si
 		LEFT JOIN session_origins so
 		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
@@ -1441,7 +1508,7 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 	var out []WorkerSessionRow
 	for rows.Next() {
 		var r WorkerSessionRow
-		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.SessionID, &r.OriginWorker, &r.Parented, &r.Archived, &r.LastActivity, &r.UpdatedAt, &r.ClaimReferenced); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1455,7 +1522,9 @@ func (s *Store) ListWorkerSessions(ctx context.Context, workspaceID string) ([]W
 // immediately before a hard delete, so a classification that flipped
 // or vanished between the listing and the delete refuses the eviction.
 // Archived rows refuse alongside the dead — the archived shield and
-// the re-verification leg agree.
+// the re-verification leg agree. A session a live claim row references
+// refuses too (design 0082 §12 Q8 condition 2): a claim minted between
+// the listing and the delete still shields its session.
 func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
 	var isWorker bool
 	err := s.pool.QueryRow(ctx, `
@@ -1468,9 +1537,154 @@ func (s *Store) IsWorkerSession(ctx context.Context, workspaceID, sessionID stri
 			  AND si.deleted_at IS NULL
 			  AND si.archived = false
 			  AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')
+			  AND NOT `+workerClaimReferencedSQL+`
 		)
 	`, workspaceID, sessionID).Scan(&isWorker)
 	return isWorker, err
+}
+
+// RoutineSessionRow is one candidate of the preserved-routine retention
+// projection (root-cause S8 / inventory-A G2): a routine fire's session
+// that SURVIVED its fire (origin='routine', kind='session' — the
+// #1901 preserved fate). Carries the raw signals so the retainer can
+// re-apply the predicate itself (the #1966 misclassification guard).
+type RoutineSessionRow struct {
+	SessionID string
+	// OriginRoutine: the mark reads origin='routine' AND kind='session'.
+	OriginRoutine bool
+	// Parented: a parent link — a child is never a routine's own
+	// session (the children ride the worker retention); refused.
+	Parented bool
+	Archived bool
+	// TriggerID is the mark's trigger (nil when the trigger was deleted
+	// — ON DELETE SET NULL). Informational: the cap is per workspace.
+	TriggerID *string
+	// LastActivity drives oldest-first eviction order.
+	LastActivity time.Time
+	// UpdatedAt drives the grace floor.
+	UpdatedAt time.Time
+}
+
+// routineSessionPredicate is the ONE SQL definition of "a preserved
+// routine session" the listing, the re-verification and the quota count
+// share (the display matches the enforcement).
+const routineSessionPredicate = `si.deleted_at IS NULL
+		  AND si.archived = false
+		  AND so.origin = 'routine'
+		  AND so.kind = 'session'
+		  AND COALESCE(si.parent_session_id, '') = ''`
+
+// ListRoutineSessions returns the workspace's LIVE preserved routine
+// sessions, oldest activity first (S8 retention projection). Archived
+// rows are excluded (the user's deliberate retirement — the #1966 r2
+// rule the worker retention follows).
+func (s *Store) ListRoutineSessions(ctx context.Context, workspaceID string) ([]RoutineSessionRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT si.session_id,
+		       (so.origin = 'routine' AND so.kind = 'session') AS origin_routine,
+		       COALESCE(si.parent_session_id, '') <> '' AS parented,
+		       si.archived,
+		       so.trigger_id::text,
+		       COALESCE(si.last_message_at, si.created_at) AS last_activity,
+		       si.updated_at
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND `+routineSessionPredicate+`
+		ORDER BY COALESCE(si.last_message_at, si.created_at) ASC, si.session_id ASC
+	`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutineSessionRow
+	for rows.Next() {
+		var r RoutineSessionRow
+		if err := rows.Scan(&r.SessionID, &r.OriginRoutine, &r.Parented, &r.Archived, &r.TriggerID, &r.LastActivity, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// IsRoutineSession is the routine retainer's independent verification
+// leg: a fresh single-row read of the same predicate, taken immediately
+// before the hard delete (a mark that flipped or vanished, an archive,
+// or a parent link refuses the eviction).
+func (s *Store) IsRoutineSession(ctx context.Context, workspaceID, sessionID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_index si
+			JOIN session_origins so
+			       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+			WHERE si.workspace_id = $1
+			  AND si.session_id = $2
+			  AND `+routineSessionPredicate+`
+		)
+	`, workspaceID, sessionID).Scan(&ok)
+	return ok, err
+}
+
+// ListRoutineSessionWorkspaces returns every workspace holding at least
+// one preserved routine session — the routine retention sweep's
+// population (routines run in workspaces with no board claim, so the
+// worker sweep's claim-active listing would miss them).
+func (s *Store) ListRoutineSessionWorkspaces(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT si.workspace_id
+		FROM session_index si
+		JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE `+routineSessionPredicate+`
+		ORDER BY si.workspace_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ws string
+		if err := rows.Scan(&ws); err != nil {
+			return nil, err
+		}
+		out = append(out, ws)
+	}
+	return out, rows.Err()
+}
+
+// SessionClassCounts is the quota surface's per-class census (S8,
+// criterion 3: the strip shows each cap's count). Each count uses the
+// SAME predicate as the cap that bounds it.
+type SessionClassCounts struct {
+	// RetainedWorkers: the #1966 worker-retention projection
+	// (ListWorkerSessions' predicate) — bounded by WorkerSessionCap.
+	RetainedWorkers int
+	// PreservedRoutines: the routine-retention projection
+	// (ListRoutineSessions' predicate) — bounded by RoutineSessionCap.
+	PreservedRoutines int
+}
+
+// CountSessionClasses returns the workspace's per-class session counts
+// for the quota surface.
+func (s *Store) CountSessionClasses(ctx context.Context, workspaceID string) (SessionClassCounts, error) {
+	var c SessionClassCounts
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE si.archived = false
+		                     AND (COALESCE(so.origin, '') = 'worker' OR COALESCE(si.parent_session_id, '') <> '')),
+		  count(*) FILTER (WHERE COALESCE(so.origin, '') = 'routine' AND COALESCE(so.kind, '') = 'session'
+		                     AND si.archived = false AND COALESCE(si.parent_session_id, '') = '')
+		FROM session_index si
+		LEFT JOIN session_origins so
+		       ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
+		WHERE si.workspace_id = $1
+		  AND si.deleted_at IS NULL
+	`, workspaceID).Scan(&c.RetainedWorkers, &c.PreservedRoutines)
+	return c, err
 }
 
 // ListCarrierOriginMarks returns the workspace's CARRIER-class origin

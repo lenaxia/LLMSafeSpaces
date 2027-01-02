@@ -5,6 +5,8 @@ package wsstate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -72,6 +74,14 @@ const DefaultBackfilledTTL = 24 * time.Hour
 // replica churn), short enough that abandoned counters decay instead of
 // accumulating for deleted workspaces.
 const DefaultReconcileMissesTTL = 15 * time.Minute
+
+// DefaultReconcileProgressTTL is the TTL for the reconciliation probe
+// rotation state (session anti-entropy S3). Longer than the miss TTL:
+// the per-row pass streak is what the overdue alert counts, so a cadence
+// gap must not silently reset it. Each pass rewrites the whole map and
+// drops rows that left the candidate set, so the TTL only reclaims the
+// state of workspaces that stopped running passes.
+const DefaultReconcileProgressTTL = 6 * time.Hour
 
 // checkAndAddScript atomically checks the active-session set size and
 // adds the session ID if there's room. The atomicity is what makes this
@@ -580,6 +590,7 @@ func (s *RedisStore) InvalidateAll(ctx context.Context, workspaceID string) {
 	s.InvalidateWorkspaceConfig(ctx, workspaceID)
 	s.DeleteParentBackfilled(ctx, workspaceID)
 	s.SetReconcileMisses(ctx, workspaceID, nil)
+	s.SetReconcileProbeProgress(ctx, workspaceID, nil)
 	if err := s.client.Del(ctx, reconcileTurnKey(workspaceID)).Err(); err != nil && err != redis.Nil {
 		s.recordError("delete_reconcile_turn")
 	}
@@ -1067,6 +1078,56 @@ func reconcileTurnKey(workspaceID string) string {
 	return fmt.Sprintf("ws:{%s}:reconcile-turn", workspaceID)
 }
 
+func reconcilePassKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:reconcile-pass", workspaceID)
+}
+
+// releaseReconcilePassScript deletes the pass lock only while it still
+// carries the releasing holder's token (an expired-and-retaken lock is
+// the new holder's).
+var releaseReconcilePassScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
+func (s *RedisStore) AcquireReconcilePass(ctx context.Context, workspaceID string, ttl time.Duration) (func(), bool) {
+	const op = "acquire_reconcile_pass"
+	start := time.Now()
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return func() {}, true
+	}
+	token := hex.EncodeToString(raw[:])
+	key := reconcilePassKey(workspaceID)
+	ok, err := s.client.SetNX(ctx, key, token, ttl).Result()
+	if err != nil {
+		// Fail OPEN, the ClaimReconcileTurn posture: the pass is
+		// idempotent and every reap is probe-confirmed.
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return func() {}, true
+	}
+	s.observeOp(op, "ok", start)
+	if !ok {
+		return func() {}, false
+	}
+	var once sync.Once
+	return func() { //nolint:contextcheck // the release is detached on purpose: it runs after the pass's own context may be done
+		once.Do(func() {
+			// Detached: the pass's own context may already be done.
+			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := releaseReconcilePassScript.Run(rctx, s.client, []string{key}, token).Err(); err != nil && err != redis.Nil {
+				s.recordError("release_reconcile_pass")
+			}
+		})
+	}, true
+}
+
 func (s *RedisStore) GetReconcileMisses(ctx context.Context, workspaceID string) map[string]int {
 	const op = "get_reconcile_misses"
 	start := time.Now()
@@ -1105,6 +1166,56 @@ func (s *RedisStore) SetReconcileMisses(ctx context.Context, workspaceID string,
 		return
 	}
 	if err := s.client.Set(ctx, reconcileMissesKey(workspaceID), payload, DefaultReconcileMissesTTL).Err(); err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return
+	}
+	s.observeOp(op, "ok", start)
+}
+
+func reconcileProgressKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:reconcile-progress", workspaceID)
+}
+
+func (s *RedisStore) GetReconcileProbeProgress(ctx context.Context, workspaceID string) map[string]ReconcileProbeProgress {
+	const op = "get_reconcile_progress"
+	start := time.Now()
+	raw, err := s.client.Get(ctx, reconcileProgressKey(workspaceID)).Bytes()
+	if err != nil {
+		if err != redis.Nil {
+			s.recordError(op)
+			s.observeOp(op, "error", start)
+		}
+		return nil
+	}
+	var progress map[string]ReconcileProbeProgress
+	if err := json.Unmarshal(raw, &progress); err != nil || progress == nil {
+		s.observeOp(op, "ok", start)
+		return nil
+	}
+	s.observeOp(op, "ok", start)
+	return progress
+}
+
+func (s *RedisStore) SetReconcileProbeProgress(ctx context.Context, workspaceID string, progress map[string]ReconcileProbeProgress) {
+	const op = "set_reconcile_progress"
+	start := time.Now()
+	if len(progress) == 0 {
+		if err := s.client.Del(ctx, reconcileProgressKey(workspaceID)).Err(); err != nil && err != redis.Nil {
+			s.recordError(op)
+			s.observeOp(op, "error", start)
+			return
+		}
+		s.observeOp(op, "ok", start)
+		return
+	}
+	payload, err := json.Marshal(progress)
+	if err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return
+	}
+	if err := s.client.Set(ctx, reconcileProgressKey(workspaceID), payload, DefaultReconcileProgressTTL).Err(); err != nil {
 		s.recordError(op)
 		s.observeOp(op, "error", start)
 		return

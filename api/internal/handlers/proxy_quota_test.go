@@ -202,3 +202,80 @@ type quotaIndexFake struct {
 func (f *quotaIndexFake) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	return f.topLevel, f.err
 }
+
+// TestSessionQuotaHandler_ClassCountsShowEachCap — S8 criterion 3: the
+// quota surface carries EACH cap's count — the top-level (the user's
+// own sessions), the fleet claims, and the two retention classes the
+// top-level count excludes: retained worker sessions against the 50
+// and preserved routine sessions against the routine cap.
+func TestSessionQuotaHandler_ClassCountsShowEachCap(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	h.SetWorkerRetentionCap(50)
+	h.SetRoutineRetentionCap(25)
+	h.SetSessionIndex(&quotaIndexFake{topLevel: 4})
+	h.SetFleetCount(func(ctx context.Context, workspaceID string) (int, error) { return 3, nil })
+	h.SetSessionClassCounts(func(ctx context.Context, workspaceID string) (SessionClassCounts, error) {
+		require.Equal(t, "ws-q", workspaceID)
+		return SessionClassCounts{RetainedWorkers: 50, PreservedRoutines: 10}, nil
+	})
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.EqualValues(t, 4, raw["topLevelSessions"])
+	assert.EqualValues(t, 75, raw["maxTopLevelSessions"])
+	assert.EqualValues(t, 3, raw["workerSessions"])
+	assert.EqualValues(t, 25, raw["maxWorkerSessions"])
+	assert.EqualValues(t, 50, raw["retainedWorkerSessions"])
+	assert.EqualValues(t, 50, raw["maxRetainedWorkerSessions"])
+	assert.EqualValues(t, 10, raw["routineSessions"])
+	assert.EqualValues(t, 25, raw["maxRoutineSessions"])
+	assert.Equal(t, false, raw["creationDisabled"],
+		"50 workers + 10 routines beside 4 user sessions leave creation enabled")
+	_, degraded := raw["degraded"]
+	assert.False(t, degraded)
+}
+
+// A class-count error degrades the surface (rule 3) but keeps the caps
+// displayed; the counts are omitted, never a silent 0.
+func TestSessionQuotaHandler_ClassCountErrorDegrades(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	h.SetWorkerRetentionCap(50)
+	h.SetRoutineRetentionCap(25)
+	h.SetSessionIndex(&quotaIndexFake{topLevel: 4})
+	h.SetSessionClassCounts(func(ctx context.Context, workspaceID string) (SessionClassCounts, error) {
+		return SessionClassCounts{}, errors.New("db down")
+	})
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.Equal(t, true, raw["degraded"])
+	assert.EqualValues(t, 50, raw["maxRetainedWorkerSessions"])
+	assert.EqualValues(t, 25, raw["maxRoutineSessions"])
+	_, hasWorkers := raw["retainedWorkerSessions"]
+	_, hasRoutines := raw["routineSessions"]
+	assert.False(t, hasWorkers, "an unreadable count is omitted, never a silent 0")
+	assert.False(t, hasRoutines)
+}
+
+// Unwired class seam: the class legs are absent (the pre-S8 payload).
+func TestSessionQuotaHandler_UnwiredClassSeamOmitsClassLegs(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	for _, k := range []string{"maxRetainedWorkerSessions", "retainedWorkerSessions", "maxRoutineSessions", "routineSessions"} {
+		_, ok := raw[k]
+		assert.False(t, ok, k)
+	}
+}

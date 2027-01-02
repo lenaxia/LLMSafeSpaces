@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 
@@ -361,4 +362,107 @@ func TestLive_IAMDenies(t *testing.T) {
 			t.Logf("SPIKE denied as expected: %s", errorCode(err))
 		})
 	}
+}
+
+// Story S7, criterion 1: a build with ghcr unreachable still succeeds.
+// It runs against the S7 test project (CDK context
+// imageFactoryBaseMirrorTestProject=true): the factory project whose build
+// tasks first point ghcr.io and its blob CDN at 0.0.0.0 (shared with
+// buildkitd through host networking), prove both are unreachable, and
+// REQUIRE a base-mirror hit. The default base is rendered verbatim
+// (FROM ghcr.io/lenaxia/llmsafespaces/base:<tag>); only BASE_CONTEXT
+// redirects it to the ECR mirror. Run the copy project
+// (llmsafespaces-imagefactory-basemirror) once first.
+//
+//	IMAGEFACTORY_LIVE_BASE_MIRROR=<acct>.dkr.ecr.us-west-2.amazonaws.com/llmsafespaces/base \
+//	IMAGEFACTORY_LIVE_PROJECT=llmsafespaces-imagefactory-mirrortest  (plus the usual variables)
+//	go test -tags imagefactory_live -run TestLive_BaseMirror -v -timeout 90m ./api/internal/imagefactory/provider/codebuildecr/
+//
+// Criterion 2 (the Dockerfile is byte-identical with and without the
+// mirror) is asserted here on the live request too, and in unit tests
+// (mirror_test.go) on the uploaded context zip.
+func TestLive_BaseMirrorGhcrUnreachable(t *testing.T) {
+	mirror := strings.TrimSpace(os.Getenv("IMAGEFACTORY_LIVE_BASE_MIRROR"))
+	if mirror == "" {
+		t.Skip("set IMAGEFACTORY_LIVE_BASE_MIRROR (IMAGE_FACTORY_BASE_MIRROR_REPO_URI) and IMAGEFACTORY_LIVE_PROJECT=llmsafespaces-imagefactory-mirrortest")
+	}
+	raw, timeout := liveEnv(t)
+	plainReq := func() provider.DispatchRequest { // the same request without the mirror, for criterion 2
+		l := newLive(t)
+		base, exts := liveBase(t)
+		rv, err := imagefactory.ResolveSelection(imagefactory.Selection{"poppler-utils"}, exts, base.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.request(rv, base, "mirror")
+	}()
+	defaultBase, _ := liveBase(t)
+	raw["baseMirror"] = []any{map[string]any{"upstream": defaultBase.Image, "mirror": mirror}}
+	p, err := provider.New(Name, provider.Deps{}, raw)
+	if err != nil {
+		t.Fatalf("provider.New with baseMirror: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	cfg := mustConfig(t, raw)
+	c, err := newAWSClients(cfg, provider.Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &live{t: t, p: p, cb: c.codebuild, timeout: timeout}
+	base, exts := liveBase(t)
+	rv, err := imagefactory.ResolveSelection(imagefactory.Selection{"poppler-utils"}, exts, base.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := l.request(rv, base, "mirror")
+	if req.Dockerfile != plainReq.Dockerfile {
+		t.Fatalf("criterion 2: the rendered Dockerfile differs with the mirror:\n%q\n%q", plainReq.Dockerfile, req.Dockerfile)
+	}
+	if bc := cfg.baseContext(req.BaseRef); bc == "" {
+		t.Fatalf("baseMirror does not cover the default base %s", req.BaseRef)
+	} else {
+		t.Logf("BASE_CONTEXT=%s", bc)
+	}
+
+	h, obs := l.run(req)
+	b := l.batch(h.Ref)
+	t.Logf("batch groups: %v", groupStatus(b))
+	if obs.Phase != provider.PhaseSucceeded {
+		t.Fatalf("criterion 1: with ghcr.io DNS-denied the build ended %s/%s, want succeeded; log tail:\n%s", obs.Phase, obs.Class, obs.LogTail)
+	}
+	img, err := l.p.ResolveImage(t.Context(), h.Target)
+	if err != nil {
+		t.Fatalf("ResolveImage: %v", err)
+	}
+	if err := provider.VerifyMultiArch(img); err != nil {
+		t.Fatalf("VerifyMultiArch: %v", err)
+	}
+	// Each arch task logged the deny proof and a mirror hit.
+	for _, g := range b.BuildGroups {
+		id := aws.ToString(g.Identifier)
+		if TaskPlatform(id) == "" || g.CurrentBuildSummary == nil {
+			continue
+		}
+		out, err := l.cb.BatchGetBuilds(t.Context(), &codebuild.BatchGetBuildsInput{Ids: []string{aws.ToString(g.CurrentBuildSummary.Arn)}})
+		if err != nil || len(out.Builds) != 1 || out.Builds[0].Logs == nil {
+			t.Fatalf("BatchGetBuilds(%s): %v", id, err)
+		}
+		lg := out.Builds[0].Logs
+		ev, err := c.logs.GetLogEvents(t.Context(), &cloudwatchlogs.GetLogEventsInput{
+			LogGroupName: lg.GroupName, LogStreamName: lg.StreamName, StartFromHead: aws.Bool(true), Limit: aws.Int32(10000),
+		})
+		if err != nil {
+			t.Fatalf("GetLogEvents(%s): %v", id, err)
+		}
+		var text strings.Builder
+		for _, e := range ev.Events {
+			text.WriteString(aws.ToString(e.Message))
+		}
+		for _, want := range []string{"S7 upstream deny: ghcr.io pkg-containers.githubusercontent.com unreachable", "base mirror: hit " + mirror} {
+			if !strings.Contains(text.String(), want) {
+				t.Errorf("task %s log lacks %q", id, want)
+			}
+		}
+	}
+	t.Logf("S7 criterion 1 resolved: ghcr.io unreachable, build succeeded, index %s platforms %v", img.Digest, img.Platforms)
 }

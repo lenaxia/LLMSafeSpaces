@@ -104,3 +104,5 @@ spec/tla/states/
 spec/tla/mutations/
 spec/tla/tla2tools.jar
 spec/tla/out/
+# TLC counterexample replay modules (written next to the spec by every violating run)
+spec/tla/*_TTrace_*

@@ -1,4 +1,4 @@
--- Revert 000072. Pre-000072 code reads ONLY stored bindings, so the
+-- Revert 000079. Pre-000079 code reads ONLY stored bindings, so the
 -- derived auto-apply bindings are re-materialized as source_type='auto'
 -- rows with the same owner-scope predicate the read path derives them
 -- with (rule in scope of its server's owner; binding in scope of the

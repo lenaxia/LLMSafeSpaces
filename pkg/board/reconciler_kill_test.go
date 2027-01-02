@@ -162,10 +162,11 @@ func (s *BoardSuite) TestKill_MergePRConvergesToDone() {
 	s.Equal(board.StageDone, s.rawTask(prTask.ID).Stage, "unrelated rows untouched")
 }
 
-// KILL-TEST 22 (RC2 closed-unmerged): re-entry to in_progress mints a fresh
-// claim for the recorded assignee — flag=false, attempts unchanged, lease
-// set, row sweep-stable (a worker that misses the nudge heals by lapse, it
-// is never stranded).
+// KILL-TEST 22 (RC2 closed-unmerged): since tsk-torrid-pulley-types the
+// re-entry RE-QUEUES the story to backlog like a fail verdict — no mint,
+// no gate, attempts unchanged, requeued_at set — and the next claim picks
+// it, resuming the recorded implementer (affinity), consuming no attempt,
+// and healing by ordinary lease lapse if that worker never answers.
 func (s *BoardSuite) TestKill_ClosedUnmergedReentryReclaims() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 4)
@@ -177,8 +178,6 @@ func (s *BoardSuite) TestKill_ClosedUnmergedReentryReclaims() {
 	s.Require().NoError(err)
 
 	s.drift.set(7, board.PRState{Closed: true, URL: "https://git.example/pr/7"})
-	// A spawner-backed reconciler: the re-entry delivers by re-spawn (the
-	// suite default runs spawner-less to isolate RC phases).
 	respawning := board.NewReconciler(s.pool, s.cfg,
 		board.WithWorkerSpawner(s.spawner.Spawn),
 		board.WithPRDriftSource(s.drift),
@@ -188,18 +187,29 @@ func (s *BoardSuite) TestKill_ClosedUnmergedReentryReclaims() {
 	s.Equal(1, res.DriftReentry)
 
 	row := s.rawTask(task.ID)
-	s.Equal(board.StageInProgress, row.Stage, "closed-unmerged → in_progress (the one enumerated backward drift)")
-	s.Require().NotNil(row.ClaimToken)
-	s.NotEqual(c.ClaimToken, *row.ClaimToken, "fresh token minted for the recorded assignee")
-	s.Require().NotNil(row.LeaseExp)
-	s.False(row.ClaimIncr, "re-claim-class mint: flag false (its 429 never decrements)")
+	s.Equal(board.StageBacklog, row.Stage, "closed-unmerged → backlog (the requeue)")
+	s.Nil(row.ClaimToken, "the re-entry mints nothing")
 	s.Equal(1, row.Attempts, "re-entry never increments")
+	var requeued bool
+	var rounds int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT requeued_at IS NOT NULL, review_rounds FROM tasks WHERE id=$1`, task.ID).Scan(&requeued, &rounds))
+	s.True(requeued, "the re-queued row carries the requeue ordering key")
+	s.Equal(1, rounds, "a drift re-entry counts as a review round (the same cap)")
+
+	c2 := s.claimOrFail(ws)
+	s.Require().Equal(task.ID, c2.TaskID)
+	row = s.rawTask(task.ID)
+	s.Equal(board.StageInProgress, row.Stage)
+	s.Require().NotNil(row.ClaimToken)
+	s.False(row.ClaimIncr, "a requeued claim consumes no attempt")
+	s.Equal(1, row.Attempts)
 	s.NotNil(row.Assignee)
 
-	// The re-minted token is operable: heartbeat works.
+	// The token is operable: heartbeat works.
 	_, err = s.svc.Heartbeat(context.Background(), s.agent("sess", *row.ClaimToken), task.ID, "", time.Now().Add(time.Second))
 	s.Require().NoError(err)
-	// ...and heals by ordinary lease lapse if the worker missed the nudge.
+	// ...and heals by ordinary lease lapse if the worker missed the turn.
 	s.expireLease(task.ID)
 	res = s.sweep()
 	s.Equal(1, res.Reclaims)
@@ -269,11 +279,11 @@ func (s *BoardSuite) TestKill_ClosedUnmergedReentryAfterParkResolvesFlag() {
 	s.Equal(2, res.DriftReentry)
 	s.Equal(1, res.DriftDone)
 
-	// Re-claim branch: in_progress with a fresh token, the flag resolved
-	// with the move, the stale nudge slot NOT inherited.
+	// Identity branch: re-queued to backlog (tsk-torrid-pulley-types), the
+	// flag resolved with the move, the stale nudge slot NOT inherited.
 	row := s.rawTask(claimed.ID)
-	s.Equal(board.StageInProgress, row.Stage)
-	s.Require().NotNil(row.ClaimToken)
+	s.Equal(board.StageBacklog, row.Stage)
+	s.Nil(row.ClaimToken)
 	s.False(row.PendingInput, "the flag resolves with the move (paired form)")
 	s.Nil(row.PendingOrigin)
 	var staleNudge string

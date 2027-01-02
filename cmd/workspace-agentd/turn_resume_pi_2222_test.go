@@ -316,7 +316,7 @@ func TestPiTurnResumeBootLegScansWhenBridgeAnswers(t *testing.T) {
 	var wg sync.WaitGroup
 	// The production starter over the SAME seam the rig's supervisor
 	// holds: prove the boot leg fires on its own.
-	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, resumer.seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()
@@ -341,7 +341,7 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 	require.NoError(t, err)
 	src := string(sidecarSrc)
 
-	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)",
+	require.Contains(t, src, "startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password, stopHold)",
 		"the sidecar's pi branch must arm the pi turn-resume supervisor (delete the edge and the pod-restart turn is lost with no red)")
 	require.Contains(t, src, "sidecarAuthority, piSeam = wirePiSidecarAuthority(",
 		"the pi branch must capture the seam the supervisor consumes")
@@ -352,8 +352,14 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 
 	// The parity pin: BOTH opencode legs keep their #1732 supervisor
 	// wiring byte-for-byte.
-	require.Contains(t, src, "deps.sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe",
+	require.Contains(t, src, "sup := newTurnResumeSupervisor(client)",
+		"the opencode SIDECAR turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
+	require.Contains(t, src, "deps.sseTracker.onTurnEvent = sup.Observe",
 		"the opencode SIDECAR turn-resume leg must stay wired (parity: unchanged behavior)")
+	// TurnLifecycle.tla A1 (#2560 G1): both opencode legs skip a turn
+	// awaiting the user's input (delete the edge and the turn is resumed twice).
+	require.Contains(t, src, "sup.awaitingInput = sidecarAuthority.HasDurableAsk",
+		"the SIDECAR leg must wire the awaiting-input skip (A1)")
 	mainSrc, err := os.ReadFile("main.go")
 	require.NoError(t, err)
 	// #2420 item 6: the single-container leg's supervisor is HELD in a
@@ -364,6 +370,8 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 		"the opencode SINGLE-CONTAINER turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
 	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = turnResumeSup.Observe",
 		"the opencode SINGLE-CONTAINER turn-resume leg must stay wired (parity: unchanged behavior)")
+	require.Contains(t, string(mainSrc), "turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk",
+		"the SINGLE-CONTAINER leg must wire the awaiting-input skip (A1)")
 }
 
 // TestPiTurnResumeLiveTurnNeverDoublePrompts pins the live-busy gate:
@@ -421,6 +429,8 @@ type piTurnResumeStub struct {
 	rpcHits   int
 	sessionID string
 	fileBody  string
+	// modifiedAt pins the listed file mtime (zero = now, every list).
+	modifiedAt time.Time
 }
 
 func (s *piTurnResumeStub) handler() http.HandlerFunc {
@@ -435,10 +445,16 @@ func (s *piTurnResumeStub) handler() http.HandlerFunc {
 				http.Error(w, `{"error":"stub outage"}`, http.StatusBadGateway)
 				return
 			}
+			mtime := time.Now()
+			s.mu.Lock()
+			if !s.modifiedAt.IsZero() {
+				mtime = s.modifiedAt
+			}
+			s.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w,
 				`{"sessions":[{"id":%q,"name":"stub.jsonl","modifiedAt":%q,"sizeBytes":1024}]}`,
-				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))
+				s.sessionID, mtime.UTC().Format(time.RFC3339Nano))
 		case strings.HasSuffix(path, "/file") && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(s.fileBody))
@@ -659,7 +675,7 @@ func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw")
+	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw", nil)
 	require.NotNil(t, started)
 	t.Cleanup(func() {
 		cancel()

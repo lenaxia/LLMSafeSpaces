@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,6 +179,36 @@ func TestIdleReap_BusyChildNeverReaped(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 	require.Equal(t, 0, f.policy.ReapIdle(time.Now()), "a busy child is never reaped (in-flight turn)")
+	require.Equal(t, 1, f.policy.childCount())
+}
+
+// TestIdleReap_TurnStartAtPublishNeverWiped — the #2619 pin (the
+// BusyChildNeverReaped flake's root cause, a PRODUCT race): the supervise
+// loop published the new child (s.child set — waitLive's fast path and
+// every Call read it) BEFORE folding the generation boundary
+// (GenerationStart, which voids busy). A turn whose agent_start folded in
+// that window — an Attach that returned on the fast path, a prompt that
+// reached the just-published child — was wiped back to idle, and the reap
+// then killed a mid-turn child. The seam parks the turn start at the
+// exact publication instant; deterministic both ways (born red against
+// the publish-then-boundary order: GenerationStart ran after the seam).
+func TestIdleReap_TurnStartAtPublishNeverWiped(t *testing.T) {
+	f := newReapFixture(t, reapConfig{
+		idleTTL:          50 * time.Millisecond,
+		neverPromptedTTL: 50 * time.Millisecond,
+	})
+	const sid = "reap_publish1"
+	f.writeTranscript(t, sid, time.Hour) // stale: only busy can hold it
+	var once sync.Once
+	f.policy.base.afterPublish = func() {
+		once.Do(func() {
+			f.agg.ApplyEvent(sid, &piRecord{Type: "agent_start"}, []byte(`{"type":"agent_start"}`), time.Now())
+		})
+	}
+	attachWait(t, f.policy, sid)
+
+	require.Contains(t, f.agg.busySessions(), sid, "a turn started the instant the child became reachable survives the generation boundary")
+	require.Equal(t, 0, f.policy.ReapIdle(time.Now()), "a busy child is never reaped (the turn started at publication)")
 	require.Equal(t, 1, f.policy.childCount())
 }
 

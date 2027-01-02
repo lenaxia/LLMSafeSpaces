@@ -54,6 +54,45 @@ describe("SessionQuotaStrip", () => {
     expect(getQuota).toHaveBeenCalledWith("ws-1");
   });
 
+  it("shows each cap's count, including the retention caps the top-level count excludes (S8)", async () => {
+    getQuota.mockResolvedValue(
+      quota({
+        topLevelSessions: 4,
+        maxRetainedWorkerSessions: 50,
+        retainedWorkerSessions: 50,
+        maxRoutineSessions: 25,
+        routineSessions: 10,
+      }),
+    );
+    renderStrip();
+    const strip = await screen.findByTestId("session-quota");
+    expect(strip).toHaveTextContent("Sessions 4/75 · Workers 3/25 · Kept workers 50/50 · Routine sessions 10/25");
+    expect(screen.getByTestId("session-quota-sessions")).toHaveTextContent("Sessions 4/75");
+    expect(screen.getByTestId("session-quota-kept-workers")).toHaveTextContent("Kept workers 50/50");
+    expect(screen.getByTestId("session-quota-routines")).toHaveTextContent("Routine sessions 10/25");
+    expect(strip).toHaveAttribute("data-state", "ok");
+  });
+
+  it("leaves out a retention class the server does not report", async () => {
+    getQuota.mockResolvedValue(quota());
+    renderStrip();
+    await screen.findByTestId("session-quota");
+    expect(screen.queryByTestId("session-quota-kept-workers")).toBeNull();
+    expect(screen.queryByTestId("session-quota-routines")).toBeNull();
+  });
+
+  it("shows a retention cap without a count when its count is unreadable", async () => {
+    getQuota.mockResolvedValue(
+      quota({ degraded: true, maxRetainedWorkerSessions: 50, maxRoutineSessions: 25 }),
+    );
+    renderStrip();
+    const strip = await screen.findByTestId("session-quota");
+    expect(strip).toHaveAttribute("data-state", "degraded");
+    expect(strip).toHaveTextContent("Kept workers max 50");
+    expect(strip).toHaveTextContent("Routine sessions max 25");
+    expect(strip).toHaveTextContent("counts unavailable");
+  });
+
   it("flags the cap when creation is disabled, with the server's reason", async () => {
     getQuota.mockResolvedValue(
       quota({

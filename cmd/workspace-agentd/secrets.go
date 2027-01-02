@@ -1742,6 +1742,22 @@ func writeStagedProvidersToAuthStoreW(w io.Writer, authPath string, staged []sec
 			_, _ = fmt.Fprintf(w, "materialize: auth store: dropped stale empty-key entry for %q\n", slug)
 		}
 	}
+	// A staged slug with no key to write (IRSA-backed, or keyless) must
+	// not keep an OLDER entry either: the live PUT path deletes exactly
+	// these from opencode's store (PushCredentials' cleanupIRSACredential),
+	// and a real key left here after a real-key → IRSA transition stays
+	// readable by the sandbox uid (tsk-inky-finch-masks review). The
+	// reserved "opencode" slug is the relay injector's entry, never ours.
+	for _, p := range staged {
+		if p.Slug == "" || p.Slug == "opencode" || (!p.IsIRSABacked && p.APIKey != "") {
+			continue
+		}
+		if _, ok := auth[p.Slug]; ok {
+			delete(auth, p.Slug)
+			dropped++
+			_, _ = fmt.Fprintf(w, "materialize: auth store: dropped superseded entry for keyless staged provider %q\n", p.Slug)
+		}
+	}
 	if len(staged) == 0 && dropped == 0 {
 		return nil
 	}

@@ -207,7 +207,7 @@ func main() {
 	// the 2.4.5-pinned binary (the #2238 review's critical finding).
 	// A V1 mis-latch flipped to 2.x re-runs the 2.x-only boot credential
 	// sweep (#2540) — the boot sweep it skipped gave up NotV2.
-	go resolveServerGeneration(bgCtx, client, log, func() { _ = startBootCredentialSweep(bgCtx, os.Getenv, password, log) })
+	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
 
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
@@ -297,6 +297,13 @@ func main() {
 	// (below) shares the SAME budget ledger and kill-switch — a boot
 	// replay is a resume in the ONE-bounded contract's books.
 	turnResumeSup := newTurnResumeSupervisor(client)
+	if stateAuthority != nil {
+		// TurnLifecycle.tla A1: a turn that ended awaiting the user's
+		// input is resumed by the answer, never by the blind auto-resume.
+		turnResumeSup.awaitingInput = stateAuthority.HasDurableAsk
+		// tsk-spatial-coach-picnics: a user Stop holds auto-resume off.
+		turnResumeSup.userStopHold = func(sid string) bool { return stateAuthority.UserStopHold(sid, "opencode") }
+	}
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 		sseTracker.onTurnEvent = turnResumeSup.Observe
 	}
@@ -328,34 +335,36 @@ func main() {
 	// 2.x latch and the credential routes itself; the boot replay below
 	// waits for it briefly so the first LLM call sees the clean store.
 	bootCredentialSweepDone := startBootCredentialSweep(bgCtx, os.Getenv, password, log)
-	if stateAuthority != nil {
-		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
-		// US-69.12 + #1311: the convergence watchdog — store-evidence
-		// ledger sweep + stall detection + metric refresh (seq stall,
-		// ledger funnel, promotion stall; wake failures escalate via
-		// alerts). Cadence: half the 30s lease-convergence bound.
-		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), stateAuthority, sessionstate.ReconcileCadence)
-		// Design 0073 lane 1: the presence publisher loop (flag-gated —
-		// default ON since lane 4's flip; the sink was injected at
-		// construction only when the flag resolved on, so a flag-off
-		// boot starts nothing and publishes nothing, byte-identical to
-		// pre-0073).
-		startBoardPresencePublisher(bgCtx, stateAuthority)
-	}
-
-	// #2151 lane 7: the harness-store zombie repair — settles stuck-
-	// running tool parts the live registry proves turnless, writing
-	// terminal state back through the harness's own part-update API.
-	// Store-side (no projection dependency): boot pass, every harness
-	// generation boundary, and the interval wake. Order note: after the
-	// authority arms (publisher → watchdog → sweep, the merge
-	// adjudication's pinned order) — async starts, semantically inert,
-	// kept for the wiring convention. Harness-gated (review r3, the pi
-	// topology gap): opencode-store machinery only — the entry guard is
-	// the belt under this call-site gate.
-	if harnessZombieSweepArmed(os.Getenv) {
-		startHarnessZombieSweeper(bgCtx, client)
-	}
+	// US-72.4 (design 0058 §4.5/§4.8): relay-only liveness over the
+	// batch's token-emitted providers. The monitor scans the durable
+	// batch file (relayed entries carry relay metadata), honors token
+	// expiry locally, probes the router's credential path, and degrades
+	// loudly + re-arms on outage — never a crashloop. Flag-off pods
+	// observe no relay entries: the loop idles at one file rescan per
+	// tick, zero HTTP. Started by the authority-loop table below (its
+	// relay_liveness row); deps.relayLiveness is assigned once deps
+	// exists.
+	// US-72.6 (design 0058 §8): the one-time legacy-key scrub. Run
+	// 36135708380 (the sweep's first real execution): the #1537
+	// first-Present hook is dead exactly when the migration must run —
+	// design 0061 M2's migration-mode fail-open fallback delivers a RAW
+	// batch on any boot where controller staging has not converged, and
+	// on those boots the batch carries no relay-fronted entries, so the
+	// monitor never evaluates Present=true and the hook never fires
+	// (LegacyKeysScrubbed stuck at the stale boot mirror while the
+	// residue survives). The scrub now fires UNCONDITIONALLY at boot;
+	// the first-Present hook stays wired as belt-and-braces (the
+	// tracker's sync.Once collapses whichever fires first). Safe on
+	// every posture: the scrub strips key material only from legacy
+	// platform-shaped residue files, never the live delivery surfaces.
+	// The report lands on healthz (/v1/healthz, the surface the
+	// controller polls) for the LegacyKeysScrubbed mirror.
+	legacyScrub := legacyScrubBootWiring("/workspace")
+	relayLiveness := newRelayLivenessMonitorWithHook(bootstrapSecretsOutFromEnv(), nil, legacyScrub.runOnce)
+	// The authority loops (reseed → watchdog → presence publisher →
+	// zombie sweep → relay liveness) — the ONE table both topologies arm
+	// (authority_loops.go).
+	startAuthorityLoops(bgCtx, authorityLoopInputs{authority: stateAuthority, client: client, relayLiveness: relayLiveness, wg: &bgWg}, topologySingleContainer, productionAuthorityLoopStarters)
 
 	// 2026-12-24: close the credential-resolution race confirmed live
 	// on a real workspace pod (AI.Error.Authentication: Missing auth
@@ -412,16 +421,14 @@ func main() {
 	// ack/pending is the at-least-once engine), and the lease
 	// consumer group stands ready for the API nudge ladder's
 	// publishes. Unset (default) or unreachable → nil bus → the v1
-	// point-to-point delivery layer runs verbatim.
-	workspaceBus := eventbusFromEnv(os.Getenv, log)
-	notifier := wireSessionNotifier(sessionNotifierWiring{
-		Authority: stateAuthority,
-		Password:  password,
-		Bus:       workspaceBus,
-		Logger:    log,
-	})
-	runEventbusConsumers(bgCtx, &bgWg, workspaceBus, notifier, password, log)
-	startSessionNotifierLoops(bgCtx, &bgWg, notifier)
+	// point-to-point delivery layer runs verbatim. One wiring for both
+	// topologies (sidecar_eventbus.go).
+	wireSidecarNotifierBus(bgCtx, &bgWg, stateAuthority, os.Getenv, password, log)
+	// Tool-call network audit (tsk-leisure-cyclone-sings): one stdout
+	// line per network-capable tool call → Vector → Loki
+	// {app="agentd", stream="tool-net"}; off the tool-call path
+	// (tool_net_audit.go).
+	startToolNetAudit(bgCtx, &bgWg, stateAuthority, os.Getenv)
 
 	// startedAt and gr are the instances hoisted above, before
 	// startManagedProcess — reused here, not re-constructed, so
@@ -466,34 +473,11 @@ func main() {
 	// wires the control-socket forwarder instead, see
 	// supervise_opencode.go).
 	deps.fsAudit = newFsAuditEngine()
+	// tsk-rainy-gondola-exhales: in-process opencode storage engine.
+	deps.ocStorage = localOpencodeStorage()
 
-	// US-72.4 (design 0058 §4.5/§4.8): relay-only liveness over the
-	// batch's token-emitted providers. The monitor scans the durable
-	// batch file (relayed entries carry relay metadata), honors token
-	// expiry locally, probes the router's credential path, and degrades
-	// loudly + re-arms on outage — never a crashloop. Flag-off pods
-	// observe no relay entries: the loop idles at one file rescan per
-	// tick, zero HTTP.
-	// US-72.6 (design 0058 §8): the one-time legacy-key scrub. Run
-	// 36135708380 (the sweep's first real execution): the #1537
-	// first-Present hook is dead exactly when the migration must run —
-	// design 0061 M2's migration-mode fail-open fallback delivers a RAW
-	// batch on any boot where controller staging has not converged, and
-	// on those boots the batch carries no relay-fronted entries, so the
-	// monitor never evaluates Present=true and the hook never fires
-	// (LegacyKeysScrubbed stuck at the stale boot mirror while the
-	// residue survives). The scrub now fires UNCONDITIONALLY at boot;
-	// the first-Present hook stays wired as belt-and-braces (the
-	// tracker's sync.Once collapses whichever fires first). Safe on
-	// every posture: the scrub strips key material only from legacy
-	// platform-shaped residue files, never the live delivery surfaces.
-	// The report lands on healthz (/v1/healthz, the surface the
-	// controller polls) for the LegacyKeysScrubbed mirror.
-	legacyScrub := legacyScrubBootWiring("/workspace")
-	relayLiveness := newRelayLivenessMonitorWithHook(bootstrapSecretsOutFromEnv(), nil, legacyScrub.runOnce)
 	deps.relayLiveness = relayLiveness
 	deps.legacyScrub = legacyScrub
-	startRelayLiveness(bgCtx, &bgWg, relayLiveness, relayLivenessConfig{})
 
 	// Nil guard: bare `workspace-agentd` (server-only, no --supervise)
 	// runs without a managed process — every deps.proc consumer already
@@ -653,6 +637,9 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 		return nil
 	}
 	proc := &managedProcess{}
+	// tsk-rainy-gondola-exhales: the OFFLINE storage window between
+	// children (see supervise_opencode.go's preSpawn twin).
+	proc.preSpawn = opencodeStoragePreSpawn
 	// #1760: single-container crash attribution rides the supervisor
 	// loop's crash classification (reason crash/oom, empty verdict —
 	// same decision point the restart-reason marker writes). The
@@ -668,6 +655,7 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 	// reset, authority reseed, and #1632 r1's episode re-arm) — wire it
 	// unconditionally; each consumer is nil-guarded.
 	proc.onChildStarted = func() {
+		presenceGeneration.childStarted(time.Now())
 		if sseTracker != nil {
 			sseTracker.onOpencodeGenerationStart()
 		}

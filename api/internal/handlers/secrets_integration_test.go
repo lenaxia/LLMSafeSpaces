@@ -525,11 +525,13 @@ func (r *recordingLogger) warnCount() int {
 	return len(r.warns)
 }
 
-// TestHandler_BindLogsReloadFailure is the regression test for Bug 2 in
-// worklog 0085: pushSecretsToAgent silently swallowed every error from
-// doReload. We now require these to surface in the logger so operators
-// can detect "live push" failures even when the bind itself succeeded.
-func TestHandler_BindLogsReloadFailure(t *testing.T) {
+// TestHandler_BindSucceedsWhenPodUnreachable: with the pod unreachable
+// the bind still returns 204. Story CF1 moved the bind-time notify (and
+// its failure logging, the Bug 2 / worklog 0085 concern) out of the
+// handler into the config plane's fan-out
+// (configplanesvc.TestFanOut_FailuresAreDropped), so the handler itself
+// dispatches nothing and logs nothing about the push.
+func TestHandler_BindSucceedsWhenPodUnreachable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	ctx := context.Background()
@@ -589,8 +591,8 @@ func TestHandler_BindLogsReloadFailure(t *testing.T) {
 	if bw.Code != http.StatusNoContent {
 		t.Fatalf("Bind should still succeed even when push fails, got %d", bw.Code)
 	}
-	if logger.warnCount() == 0 {
-		t.Fatal("Bug 2 regression: SetBindings push failure must surface in logs as Warn")
+	if n := logger.warnCount(); n != 0 {
+		t.Fatalf("the handler must not push (the config plane does), got %d warns", n)
 	}
 }
 

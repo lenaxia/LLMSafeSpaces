@@ -349,3 +349,39 @@ func TestV3Decide_PausedNeverReached(t *testing.T) {
 		t.Fatalf("a paused victim lapses before every arm (the caller's guard), got %q", reason)
 	}
 }
+
+// The ordinal-epoch rule (tsk-windy-magnet-pearls, corner case 5): the
+// anchor was stamped from a timestamp-based Lamport ordinal (~1.8e12)
+// and the row now carries a count-era value (a ROLLBACK to a
+// count-based agentd). The decrease is an ordinal RESET, never evidence
+// of silence: the sentinel must not wedge on it (the R3 rung counts the
+// motion — renewal). The upgrade direction (count anchor, timestamp
+// row) is plain motion upward, also R3. An UNMOVED ordinal still wedges.
+func TestV3Decide_OrdinalResetIsNeverAWedge(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		anchor, row int64
+		wantRenewR3 bool
+	}{
+		{"rollback: timestamp anchor, count-era row", 1_798_000_000_000, 1_412, true},
+		{"upgrade: count anchor, timestamp row", 1_412, 1_798_000_000_000, true},
+		{"unmoved: no tool after the anchor", 1_798_000_000_000, 1_798_000_000_000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := mkV3Victim()
+			v.nudgeID = "n1"
+			anchor := tc.anchor
+			v.nudgeReactionSeq = &anchor
+			d := decideV3(mkV3Facts(v, mkV3Row(PresenceStateIdle, time.Minute, time.Minute, 0, tc.row)), false)
+			if tc.wantRenewR3 {
+				if d.kind != v3DecideRenew || d.source != RenewSourceReaction {
+					t.Fatalf("ordinal motion (anchor %d → row %d) must renew via R3, got %+v", tc.anchor, tc.row, d)
+				}
+				return
+			}
+			if d.kind != v3DecideWedge {
+				t.Fatalf("an unmoved ordinal past a positioned sentinel must still wedge, got %+v", d)
+			}
+		})
+	}
+}

@@ -117,26 +117,20 @@ relayOnlyKeyDelivery:
 	assert.Contains(t, controllerArgs(t, controllerDeployment(t, docs)), "--relay-token-ttl=12h")
 }
 
-// TestRelayStaging_ClusterScopeRefusesRender (review r5 finding 3):
-// rbac.scope=cluster grants the controller cluster-wide Secret
-// get/list/watch (the informer cache grant), which the llm-relay Role
-// cannot subtract — with relay-only enabled it would replicate the keypair
-// Secret into controller memory, defeating the §4.3 no-read guarantee.
-// The combination must FAIL the render; the default namespace scope
-// renders.
-func TestRelayStaging_ClusterScopeRefusesRender(t *testing.T) {
-	require.Error(t, helmTemplateErr(t, `
+// TestRelayStaging_ClusterScopeRenders (review r5 finding 3, superseded by
+// tsk-inky-finch-masks): rbac.scope=cluster used to grant the controller
+// cluster-wide Secret get/list/watch, so relay-only + cluster scope was
+// refused. The cluster grant now omits Secrets under relay-only and the
+// Secret informer is confined (--secret-namespaces), so both scopes render;
+// the fail-closed guard is pinned in relay_only_cluster_scope_chart_test.go.
+func TestRelayStaging_ClusterScopeRenders(t *testing.T) {
+	for _, scope := range []string{"cluster", "namespace"} {
+		docs := helmTemplate(t, `
 relayOnlyKeyDelivery:
   enabled: true
 rbac:
-  scope: cluster
-`), "relay-only + cluster scope must refuse to render")
-
-	docs := helmTemplate(t, `
-relayOnlyKeyDelivery:
-  enabled: true
-rbac:
-  scope: namespace
+  scope: `+scope+`
 `)
-	assert.NotEmpty(t, docs, "the default namespace scope renders with relay-only")
+		assert.NotEmpty(t, docs, "rbac.scope=%s renders with relay-only", scope)
+	}
 }

@@ -504,6 +504,40 @@ describe("SettingsForm", () => {
       });
     });
   });
+
+  // Settings audit S6 (F13/F14).
+  describe("restart-only and Helm-projected settings", () => {
+    it("badges a requiresRestart setting with 'Restart required'", () => {
+      const schema: SettingDef[] = [
+        { key: "devPreview.enabled", tier: 2, type: "bool", default: true, category: "Dev Preview", label: "Enable Dev Preview", description: "d", requiresRestart: true },
+        { key: "instance.motd", tier: 2, type: "string", default: "", category: "Dev Preview", label: "MOTD", description: "m" },
+      ];
+      render(<SettingsForm schema={schema} values={{ "devPreview.enabled": true, "instance.motd": "" }} onSave={vi.fn()} />);
+      const badges = screen.getAllByText("Restart required");
+      expect(badges).toHaveLength(1);
+      expect(badges[0]?.getAttribute("title")).toMatch(/API restart/);
+    });
+
+    it("renders an empty Helm-managed value as 'Not configured' instead of an empty field", () => {
+      const schema: SettingDef[] = [
+        { key: "email.provider", tier: 2, type: "string", default: "", category: "Email", label: "Provider", description: "p", readOnly: true },
+        { key: "email.fromAddress", tier: 2, type: "string", default: "", category: "Email", label: "From", description: "f", readOnly: true },
+      ];
+      render(<SettingsForm schema={schema} values={{ "email.provider": "", "email.fromAddress": "noreply@example.com" }} onSave={vi.fn()} />);
+      expect(screen.getAllByText("Not configured")).toHaveLength(1);
+      expect(screen.getByDisplayValue("noreply@example.com")).toBeDisabled();
+      expect(screen.getAllByText("Managed by Helm")).toHaveLength(2);
+    });
+
+    it("keeps an empty EDITABLE string as an input (no 'Not configured')", () => {
+      const schema: SettingDef[] = [
+        { key: "instance.motd", tier: 2, type: "string", default: "", category: "Branding", label: "MOTD", description: "m" },
+      ];
+      render(<SettingsForm schema={schema} values={{ "instance.motd": "" }} onSave={vi.fn()} />);
+      expect(screen.queryByText("Not configured")).not.toBeInTheDocument();
+      expect(screen.queryByText("Restart required")).not.toBeInTheDocument();
+    });
+  });
 });
 
 // Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):

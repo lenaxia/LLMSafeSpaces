@@ -1,14 +1,18 @@
 name: Security scan
 
 # Runs the security scanners that live alongside CI lint:
-#   - gitleaks      : secrets in commits
+#   - gitleaks      : secrets in the working tree (PR) + full history
+#                     (push to main / schedule / dispatch)
 #   - govulncheck   : Go vulnerability database
 #   - trivy fs      : multi-language CVEs (npm, go.mod, requirements.txt, ...)
 #   - trivy config  : K8s misconfig, Dockerfile misconfig
 #
 # Triggers:
-#   - PR: blocks merge on CRITICAL/HIGH findings
-#   - push to main: same as PR (catches force-pushes that bypass PR)
+#   - PR: blocks merge on CRITICAL/HIGH findings; Trivy and govulncheck
+#     are path-filtered (see the gitleaks job)
+#   - merge_group: every PR-time scan, unfiltered, on the merge-queue
+#     commit (docs/ci/required-checks.md); full-history gitleaks stays off it
+#   - push to main: every scan, unfiltered (catches force-pushes that bypass PR)
 #   - schedule: daily 06:00 UTC catches new CVEs against unchanged code
 #   - workflow_dispatch: manual rerun
 #
@@ -21,11 +25,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Daily 06:00 UTC. Kept on a separate workflow file so the schedule
     # doesn't drag the rest of CI into a (unnecessary) cron run.
     - cron: '0 6 * * *'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # Superseded PR runs are cancelled (PR groups are per-PR refs). Push
 # runs to main: a RUNNING run is never cancelled (cancel-in-progress
@@ -41,14 +50,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Also the path-filter job of this workflow (docs/ci/workflow-costs.md):
+  # gitleaks runs on every event anyway, so it computes the filters
+  # instead of paying for a separate `changes` job. On a PR, Trivy runs
+  # only when a dependency manifest, Dockerfile or deploy manifest changed
+  # (the `trivy` filter) and govulncheck only when Go code or go.mod/go.sum
+  # changed (`gosrc`). Every other event scans everything: push to main,
+  # merge groups, and the daily schedule (the nightly full scan, which
+  # catches new advisories against unchanged files).
   gitleaks:
     name: Gitleaks (secrets)
     runs-on: ubuntu-latest
+    outputs:
+      trivy: ${{ steps.filters.outputs.trivy }}
+      gosrc: ${{ steps.filters.outputs.gosrc }}
     steps:
-      # Shallow checkout is sufficient: the scan below runs with
-      # --no-git (working tree only). The previous fetch-depth: 0 was
-      # vestigial — full history was fetched and then never walked.
-      - uses: actions/checkout@v6
+      # Full history for the filters' origin/main...HEAD merge-base; the
+      # scan itself runs with --no-git (working tree only).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - id: filters
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" > "$RUNNER_TEMP/filters"
+          else
+            bash hack/ci-filters.sh --all > "$RUNNER_TEMP/filters"
+          fi
+          cat "$RUNNER_TEMP/filters"
+          cat "$RUNNER_TEMP/filters" >> "$GITHUB_OUTPUT"
 
       - name: Install gitleaks
         run: |
@@ -69,13 +104,40 @@ jobs:
         # (still --redact'd for safety).
         run: gitleaks detect --redact --no-git -c .gitleaks.toml --no-banner -v
 
+  # Full commit-graph scan. Not a PR gate (minutes, and history findings
+  # can't be fixed by the PR) — runs on push to main, the daily schedule
+  # and manual dispatch so a secret that slipped past the staged-diff
+  # pre-commit gate (e.g. --no-verify, a squash) is still caught. Triage:
+  # rotate real credentials; allowlist fixtures narrowly in .gitleaks.toml.
+  gitleaks-history:
+    name: Gitleaks (full history)
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \
+            | tar xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Scan full history
+        # --redact: never print matched values to the log.
+        run: gitleaks detect --redact -c .gitleaks.toml --no-banner -v
+
   govulncheck:
     name: govulncheck (Go vulns)
+    needs: [gitleaks]
+    if: needs.gitleaks.outputs.gosrc != 'false'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           # 1.26.12: the stdlib fix for GO-2026-7052 (http2 response
           # writer CPU exhaustion, reachable from api board-worker
@@ -97,9 +159,11 @@ jobs:
 
   trivy:
     name: Trivy (multi-language + config)
+    needs: [gitleaks]
+    if: needs.gitleaks.outputs.trivy != 'false'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Install Trivy
         run: |
@@ -142,3 +206,20 @@ jobs:
             --skip-dirs local \
             --ignorefile .trivyignore \
             .
+
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md); pinned by
+  # tests/ghaworkflows/required_checks_test.go.
+  required:
+    name: "Required: Security scan"
+    if: always()
+    needs: [gitleaks, gitleaks-history, govulncheck, trivy]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh

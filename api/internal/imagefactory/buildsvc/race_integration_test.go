@@ -97,7 +97,7 @@ func TestIntegration_Race_PushAndPollOneTransitionOneKnownFailure(t *testing.T) 
 		w.h.backend.Fail(b.ID, provider.ClassBuild, "E: Unable to locate package ffmpegx")
 		w.h.clock.Advance(20 * time.Second) // the poll is due
 		flags0 := w.h.reviewer.count()
-		raceObservers(t, w.h, newRendezvous(w.db), b, w.h.backend.Callback(b.ID, b.CallbackToken))
+		raceObservers(t, w.h, newRendezvous(w.db, b.ID), b, w.h.backend.Callback(b.ID, b.CallbackToken))
 
 		got, err := w.db.GetBuild(context.Background(), b.ID)
 		if err != nil {
@@ -130,7 +130,7 @@ func TestIntegration_Race_ContradictoryObservations(t *testing.T) {
 		b := w.start(t, hash)
 		w.h.backend.Fail(b.ID, provider.ClassBuild, "poll says failed")
 		w.h.clock.Advance(20 * time.Second)
-		raceObservers(t, w.h, newRendezvous(w.db), b, fakeCallback(t, b, provider.PhaseSucceeded, "sha256:push-says-ok"))
+		raceObservers(t, w.h, newRendezvous(w.db, b.ID), b, fakeCallback(t, b, provider.PhaseSucceeded, "sha256:push-says-ok"))
 		got, err := w.db.GetBuild(context.Background(), b.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +162,7 @@ func TestIntegration_Race_ManyObserversUnforced(t *testing.T) {
 	b := w.start(t, uniqueHash("s-pgmany"))
 	w.h.backend.Fail(b.ID, provider.ClassBuild, "boom")
 	w.h.clock.Advance(20 * time.Second)
-	counted := newCounter(w.db)
+	counted := newCounter(w.db, b.ID)
 	svc := buildsvc.New(buildsvc.Options{Provider: w.h.p, Builds: counted, Explainer: w.h.explain, Reviewer: w.h.reviewer, Now: w.h.clock.Now})
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
@@ -177,8 +177,9 @@ func TestIntegration_Race_ManyObserversUnforced(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if wins, _ := counted.counts(); wins != 1 {
-		t.Fatalf("committed transitions = %d, want 1", wins)
+	if wins, losses := counted.counts(); wins != 1 || counted.otherErrors() != 0 {
+		t.Fatalf("committed transitions = %d (lost %d, other errors %d), want exactly 1 and no other errors",
+			wins, losses, counted.otherErrors())
 	}
 	if n := w.knownFailureRows(t, b); n != 1 {
 		t.Fatalf("known_failure rows = %d, want 1", n)

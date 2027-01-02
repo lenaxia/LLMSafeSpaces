@@ -16,7 +16,7 @@ Story `tsk-valiant-bindery-upholds` (CF1, wave 3 of
    never age a tombstone. `Scope` + `Notifier` (`Changed(ctx, scope)`).
 2. **`api/internal/services/configplanesvc`**: `Builder` (sources →
    `Next` → CAS save), `PgStore` on the new `workspace_config_manifests`
-   table (migration 000072), sources built from the same reads the pod
+   table (migration 000079), sources built from the same reads the pod
    bootstrap uses (`SecretService.WorkspaceManifestEntries` for mcp +
    credential, the allowed-dirs setting, `prompt.ResolveEffective`,
    platform + org agent roles). A failing source aborts the build with
@@ -30,7 +30,7 @@ Story `tsk-valiant-bindery-upholds` (CF1, wave 3 of
    `CountWorkspaceMCPServers` read `mcpEffectiveBindingsSQL` = explicit
    rows ∪ rules matched at read time (owner-scope predicates kept).
    `SeedWorkspaceMCPServers` and `BackfillMCPServerAutoApply` are deleted;
-   migration 000072 deletes stored `auto` rows (down re-materializes them
+   migration 000079 deletes stored `auto` rows (down re-materializes them
    from the rules). Unbind of a rule-derived binding still returns 409.
 4. **One notify per writer**: `configWriterRoutes` (server package) lists
    every config-writing route; an engine-level middleware calls
@@ -54,7 +54,7 @@ Story `tsk-valiant-bindery-upholds` (CF1, wave 3 of
   (criterion 2). Revert check: dropping the 2xx guard fails 270 assertions.
 - `configplanesvc` `TestBuild_AllowedExternalDirectoriesChangeBumpsRev` and
   `TestFanOut_BuildsManifestBeforeNotify` (criterion 3).
-- `api/migrations` `TestMigration000072_DerivedAutoBindingsUpAndDown`;
+- `api/migrations` `TestMigration000079_DerivedAutoBindingsUpAndDown`;
   `hack/migration-idempotent.sh` passes.
 
 ## Models

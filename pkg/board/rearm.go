@@ -32,7 +32,7 @@ func (s *Service) RearmTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", pick(taskID, shortIDOrID)); err != nil {
 		return nil, err
 	}
 	if err := requireManagerAction(actor, p); err != nil {
@@ -68,7 +68,7 @@ func (s *Service) RearmTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 				wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL,
 				attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL,
-				cooldown_until=NULL
+				cooldown_until=NULL, review_rounds=0, requeued_at=NULL
 			WHERE id=$1 AND stage='failed' AND pending_origin='escalated'`, cur.ID, target)
 		if err != nil {
 			return nil, err
