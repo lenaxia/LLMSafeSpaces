@@ -1,6 +1,6 @@
 import { formatRatio, packingRatio } from "../../lib/resourceQuantity";
 
-/** Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+/** Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
  * the admin settings page shows the derived packing ratio
  * (maximum ÷ guaranteed) next to the four resource defaults, so the
  * deliberate overcommit is visible instead of a hidden multiplier. */

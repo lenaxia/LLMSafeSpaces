@@ -540,7 +540,7 @@ describe("SettingsForm", () => {
   });
 });
 
-// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+// Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
 // the admin settings page shows guaranteed + maximum values and the derived
 // packing ratio.
 const resourceSchema: SettingDef[] = [
