@@ -72,10 +72,11 @@ func indexHas(idx *mockSessionIndex, workspaceID, sessionID string) bool {
 	return false
 }
 
-// Adapter regime: the definitive not-found in each of its producer
-// shapes → 204, both tombstones, the row gone, and the next reconcile
-// pass does not bring it back.
-func TestHardDeleteSession_GhostRow_AdapterRegime_TombstonesAndSucceeds(t *testing.T) {
+// The harness's definitive not-found in each of its producer shapes,
+// surfaced by agentd's actor as the connect not_found (the Act bridge
+// runs each through the handler's adapter) → 204, both tombstones, the
+// row gone, and the next reconcile pass does not bring it back.
+func TestHardDeleteSession_GhostRow_HarnessNotFound_TombstonesAndSucceeds(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		adapter func(t *testing.T) agent.Adapter
@@ -115,9 +116,9 @@ func TestHardDeleteSession_GhostRow_AdapterRegime_TombstonesAndSucceeds(t *testi
 	}
 }
 
-// Act regime: agentd's connect not_found is the same definitive verdict.
-func TestHardDeleteSession_GhostRow_ActRegime_TombstonesAndSucceeds(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "not_found", failMessage: "session not found"})
+// agentd's connect not_found is the definitive verdict.
+func TestHardDeleteSession_GhostRow_ActNotFound_TombstonesAndSucceeds(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "not_found", failMessage: "session not found"})
 	idx := newMockSessionIndex()
 	idx.dropOnDelete = true
 	idx.seedRowCounted("ws-s1", ghostID, 40)
@@ -155,7 +156,7 @@ func TestHardDeleteSession_Indeterminate_FailsWithoutTombstone(t *testing.T) {
 	}
 	for _, code := range []string{"unavailable", "deadline_exceeded", "internal"} {
 		t.Run("act/"+code, func(t *testing.T) {
-			env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: code})
+			env := newSessionsActEnv(t, sessionsActOpts{fail: code})
 			idx := newMockSessionIndex()
 			idx.dropOnDelete = true
 			idx.seedRowCounted("ws-s1", ghostID, 40)

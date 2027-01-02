@@ -45,6 +45,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // Mode is the resolved lane topology.
@@ -738,4 +740,38 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// HistoryReader is the transcript read PromptCount needs (agent.Adapter
+// satisfies it).
+type HistoryReader interface {
+	GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error)
+}
+
+// PromptCount counts the user messages in a session's transcript that
+// carry prompt as a text part (or as the message text). The legs assert
+// a prompt's cardinality with it: exactly one means the prompt reached
+// the transcript and was never re-driven.
+func PromptCount(ctx context.Context, r HistoryReader, userID, workspaceID, sessionID, prompt string) (int, error) {
+	msgs, err := r.GetHistory(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range msgs {
+		if m.Type != session.MessageUser {
+			continue
+		}
+		if m.Text == prompt {
+			n++
+			continue
+		}
+		for _, p := range m.Parts {
+			if p.Type == session.PartText && p.Text == prompt {
+				n++
+				break
+			}
+		}
+	}
+	return n, nil
 }

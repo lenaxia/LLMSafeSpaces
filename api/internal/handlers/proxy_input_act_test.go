@@ -31,9 +31,7 @@ import (
 )
 
 // epic-71 / 4a (#1302): the input write routes go through agentd Act
-// with AnswerInputAction (S1: the API makes zero mutating harness calls
-// in the authority regime); the adapter path survives only under the
-// flag-off regime.
+// with AnswerInputAction (S1: the API makes zero mutating harness calls).
 
 type inputActEnv struct {
 	router  *gin.Engine
@@ -89,7 +87,6 @@ func readAllLimited(r *http.Request) ([]byte, error) {
 }
 
 type inputActOpts struct {
-	terminus  bool
 	podURL    string
 	listFn    func(ctx context.Context, userID, workspaceID, sessionID string) ([]session.InputRequest, error)
 	configure func(h *ProxyHandler)
@@ -145,9 +142,6 @@ func newInputActEnv(t *testing.T, opts inputActOpts) *inputActEnv {
 	handler.state().SetWorkspaceConfig(context.Background(), "ws-act", wsstate.Config{})
 	handler.adapter = &mockAdapter{listPendingFn: opts.listFn}
 
-	if opts.terminus {
-		handler.SetAgentdTerminus(true)
-	}
 	if opts.configure != nil {
 		opts.configure(handler)
 	}
@@ -219,7 +213,7 @@ func liveQuestion(id, ses string) []session.InputRequest {
 func TestInputAct_QuestionReplyForwardsAnswerAction(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_abc123", "ses_live"), nil
 		},
@@ -249,7 +243,7 @@ func TestInputAct_QuestionReplyForwardsAnswerAction(t *testing.T) {
 func TestInputAct_PermissionReplyCarriesReplyAndMessage(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return []session.InputRequest{{
 				ID: "per_abc123", SessionID: "ses_live", Kind: session.InputPermission,
@@ -277,7 +271,7 @@ func TestInputAct_PermissionReplyCarriesReplyAndMessage(t *testing.T) {
 func TestInputAct_QuestionRejectIsTheDismissExit(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_abc123", "ses_live"), nil
 		},
@@ -309,7 +303,7 @@ func TestInputAct_QuestionRejectIsTheDismissExit(t *testing.T) {
 func TestInputAct_DeadAskWithoutRecord404s(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, nil // nothing live, no inbox record
 		},
@@ -327,7 +321,7 @@ func TestInputAct_DeadAskWithoutRecord404s(t *testing.T) {
 func TestInputAct_ConnectErrorSurfaces(t *testing.T) {
 	stub := newAnswerActStubPod(t, "not_found")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_abc123", "ses_live"), nil
 		},
@@ -337,41 +331,12 @@ func TestInputAct_ConnectErrorSurfaces(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code, "connect codes map (not_found → 404), never a silent no-op")
 }
 
-func TestInputAct_AdapterPathSurvivesFlagOff(t *testing.T) {
-	answered := false
-	env := newInputActEnv(t, inputActOpts{
-		terminus: false,
-		// PodIP only satisfies the workspace-readiness guard; the
-		// adapter path never dials agentd.
-		podURL: "http://127.0.0.1:1",
-		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-			return liveQuestion("que_abc123", "ses_live"), nil
-		},
-		configure: func(h *ProxyHandler) {
-			h.adapter = &mockAdapter{
-				listPendingFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-					return liveQuestion("que_abc123", "ses_live"), nil
-				},
-				answerQuestionFn: func(_ context.Context, _, _, _ string, _ [][]string) error {
-					answered = true
-					return nil
-				},
-			}
-		},
-	})
-
-	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-act/question/que_abc123/reply", `{"answers":[["Go"]]}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Empty(t, w.Body.String(), "flag-off reply 200 must carry no body (same pin family as the terminus rows)")
-	assert.True(t, answered, "flag-off regime keeps the batch-3 adapter path (D4 single regime per flag)")
-}
-
 func TestInputAct_SessionActionDispositionHook(t *testing.T) {
 	// 3a's deferred item: answering through the GENERIC actions route
 	// terminalizes the inbox record (the MCP/SDK path).
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, nil
 		},
@@ -406,7 +371,7 @@ func TestInputAct_LiveMissInboxHitActLands(t *testing.T) {
 	// QuestionReject among the routes (tryLateAnswer intercepts replies).
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, nil // live miss
 		},
@@ -436,7 +401,7 @@ func TestInputAct_PermissionReplyRejectDismissesRecord(t *testing.T) {
 	// for a dead ask).
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return []session.InputRequest{{
 				ID: "per_live9", SessionID: "ses_p", Kind: session.InputPermission,
@@ -464,7 +429,7 @@ func TestInputAct_PermissionReplyRejectDismissesRecord(t *testing.T) {
 func TestInputAct_SessionActionRejectDismissesAndPublishes(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, nil
 		},
@@ -493,7 +458,7 @@ func TestInputAct_QuestionReplyPublishesResolvedEvent(t *testing.T) {
 	// record-carrying path this is the designed clear.
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_evt7", "ses_e"), nil
 		},
@@ -516,7 +481,7 @@ func TestInputAct_UnknownLiveSetIsNonAuthoritative(t *testing.T) {
 	// 503 (non-authoritative), never an authoritative 404 (#1302 doctrine).
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, assert.AnError
 		},
@@ -526,77 +491,23 @@ func TestInputAct_UnknownLiveSetIsNonAuthoritative(t *testing.T) {
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 }
 
-func TestInputAct_QuestionRejectConnectErrorAndFlagOff(t *testing.T) {
+func TestInputAct_QuestionRejectConnectError(t *testing.T) {
 	failStub := newAnswerActStubPod(t, "not_found")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: failStub.server.URL,
+		podURL: failStub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_ce1", "ses_ce"), nil
 		},
 	})
 	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-act/question/que_ce1/reject", `{}`)
 	assert.Equal(t, http.StatusNotFound, w.Code, "connect codes map on reject too (r1 minor)")
-
-	okStub := newAnswerActStubPod(t, "")
-	rejected := false
-	env2 := newInputActEnv(t, inputActOpts{
-		terminus: false, podURL: okStub.server.URL,
-		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-			return liveQuestion("que_ce2", "ses_ce2"), nil
-		},
-		configure: func(h *ProxyHandler) {
-			h.adapter = &mockAdapter{
-				listPendingFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-					return liveQuestion("que_ce2", "ses_ce2"), nil
-				},
-				rejectInputFn: func(_ context.Context, _, _, _ string) error {
-					rejected = true
-					return nil
-				},
-			}
-		},
-	})
-	w2 := env2.do(t, http.MethodPost, "/api/v1/workspaces/ws-act/question/que_ce2/reject", `{}`)
-	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
-	assert.Empty(t, w2.Body.String(), "flag-off reject 200 must carry no body (same pin family as the terminus rows)")
-	assert.True(t, rejected, "flag-off keeps the adapter reject (r1 minor)")
-}
-
-func TestInputAct_PermissionReplyFlagOff(t *testing.T) {
-	replied := false
-	env := newInputActEnv(t, inputActOpts{
-		terminus: false, podURL: "http://127.0.0.1:1",
-		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-			return nil, nil
-		},
-		configure: func(h *ProxyHandler) {
-			h.adapter = &mockAdapter{
-				listPendingFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
-					return []session.InputRequest{{
-						ID: "per_fo", SessionID: "ses_fo", Kind: session.InputPermission, Permission: "bash",
-					}}, nil
-				},
-				replyPermissionFn: func(_ context.Context, _, _, _, reply, msg string) error {
-					replied = true
-					assert.Equal(t, "once", reply)
-					assert.Empty(t, msg)
-					return nil
-				},
-			}
-		},
-	})
-	w := env.do(t, http.MethodPost, "/api/v1/workspaces/ws-act/permission/per_fo/reply", `{"reply":"once"}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Empty(t, w.Body.String(), "flag-off permission reply 200 must carry no body (same pin family as the terminus rows)")
-	assert.True(t, replied, "flag-off keeps the adapter permission reply (r1 minor)")
 }
 
 func TestInputAct_DismissLiveAskGoesThroughAct(t *testing.T) {
-	// r1 S1: DismissInboxRecord's live reject rides Act in the authority
-	// regime — the API makes zero mutating harness calls.
+	// r1 S1: DismissInboxRecord's live reject rides Act — the API makes zero mutating harness calls.
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_dm1", "ses_dm"), nil
 		},
@@ -627,7 +538,7 @@ func TestInputAct_UnknownLiveSet503OnAllThreeRoutes(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	mk := func(route, body string) int {
 		env := newInputActEnv(t, inputActOpts{
-			terminus: true, podURL: stub.server.URL,
+			podURL: stub.server.URL,
 			listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 				return nil, assert.AnError
 			},
@@ -643,7 +554,7 @@ func TestInputAct_QuestionReplyFlattensAllAnswerGroups(t *testing.T) {
 	// r3 carried: multi-group answers must not be silently dropped.
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return liveQuestion("que_multi1", "ses_m"), nil
 		},
@@ -663,12 +574,12 @@ func TestInputAct_QuestionReplyFlattensAllAnswerGroups(t *testing.T) {
 // --- auto-approve rides the same Act path (S1, #1302 r1-f2) ---------
 
 // The headless auto-approve must not make direct mutating harness calls:
-// in the authority regime it goes through agentd Act with
+// it goes through agentd Act with
 // AnswerInputAction reply="always" — exactly the PermissionReply path.
 func TestAutoApprovePermission_ActRegime(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return []session.InputRequest{{
 				ID: "per_auto1", SessionID: "ses_live", Kind: session.InputPermission,
@@ -696,7 +607,7 @@ func TestAutoApprovePermission_ActRegime(t *testing.T) {
 func TestAutoApprovePermission_ActUnknownPendingSetSkips(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return nil, assert.AnError
 		},
@@ -714,7 +625,7 @@ func TestAutoApprovePermission_ActUnknownPendingSetSkips(t *testing.T) {
 func TestAutoApprovePermission_ActErrorNoPanic(t *testing.T) {
 	stub := newAnswerActStubPod(t, "not_found")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return []session.InputRequest{{
 				ID: "per_dead1", SessionID: "ses_live", Kind: session.InputPermission,
@@ -737,7 +648,7 @@ func TestAutoApprovePermission_ActErrorNoPanic(t *testing.T) {
 func TestAutoApprovePermission_ActAbsentAskSkips(t *testing.T) {
 	stub := newAnswerActStubPod(t, "")
 	env := newInputActEnv(t, inputActOpts{
-		terminus: true, podURL: stub.server.URL,
+		podURL: stub.server.URL,
 		listFn: func(_ context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			return []session.InputRequest{}, nil
 		},

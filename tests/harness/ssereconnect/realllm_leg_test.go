@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/tests/harness/localspawn"
 )
 
 // realLLMWallBudget bounds ONE real-LLM leg (5 cycles over real turn
@@ -232,11 +234,11 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 
 	// No duplicate prompt across all the forced cycles (the
 	// generation-scoped key): the transcript holds the prompt exactly
-	// once — the delivery oracle's definitive yes.
-	delivered, definitive, err := ad.VerifyDelivery(ctx, userID, workspaceID, sid, realTurnPrompt, time.Now().Add(-realLLMWallBudget))
-	require.NoError(t, err, "the delivery oracle must answer")
-	require.True(t, delivered && definitive,
-		"the prompt must ride the transcript EXACTLY ONCE across the 5 forced cycles (delivered=%v definitive=%v — the redelivery-storm class)", delivered, definitive)
+	// once.
+	n, err := localspawn.PromptCount(ctx, ad, userID, workspaceID, sid, realTurnPrompt)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n,
+		"the prompt must ride the transcript EXACTLY ONCE across the 5 forced cycles (count=%d — the redelivery-storm class)", n)
 
 	count, err := ad.CountMessages(ctx, userID, workspaceID, sid)
 	require.NoError(t, err, "CountMessages must answer (the B8 ground truth)")

@@ -1517,8 +1517,8 @@ func TestGetHistory_V2StoreBranch(t *testing.T) {
 		WithAdapterHTTPClient(srv.Client()),
 		WithAdapterPort(port),
 	)
-	// #1314: V2 store tests use AdapterV2
-	av2 := NewAdapterV2(a)
+	// #1314: the V2 store read
+	av2 := newV2StoreReader(a)
 
 	msgs, err := av2.GetHistory(context.Background(), "u-1", "ws-1", "ses_1")
 	require.NoError(t, err)

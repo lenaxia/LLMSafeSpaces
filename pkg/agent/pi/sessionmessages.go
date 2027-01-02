@@ -24,7 +24,7 @@ type SessionMessageText struct {
 // ReadSessionMessages extracts every persisted message entry's role +
 // text from one .jsonl stream (append order). Non-message entries and
 // undecodable lines are skipped (the scanSessionFile posture — the
-// defensive read the VerifyDelivery path uses). Works while the child
+// defensive read the file scan uses). Works while the child
 // is down: the caller opens the file with OpenSessionFile.
 func ReadSessionMessages(r io.Reader) ([]SessionMessageText, error) {
 	sum, err := scanSessionFile(r)
