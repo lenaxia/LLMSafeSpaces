@@ -74,6 +74,10 @@ type fakeAgent struct {
 	turnAnchors  map[string]string           // assistant msg id -> user anchor (for msgDone accounting)
 	catalogImage map[string]bool             // "prov/model" -> image input
 
+	// drainOnce registers drainDetached on the first request (so it runs
+	// BEFORE withAgentServer's srv.Close — cleanups run LIFO).
+	drainOnce sync.Once
+
 	failCreate    bool
 	failSend      bool
 	sendEmpty     bool // return no text parts
@@ -211,8 +215,44 @@ func apiSessionPath(path string) (id, action string) {
 	return rest, ""
 }
 
+// drainDetached ends every turn still open at test end — a prompt queued
+// behind a busy flag the test never cleared — and waits (bounded) until
+// each detached delivery goroutine has observed its terminal page. The
+// 2.x send awaits its turn by polling the message store, so a turn left
+// open would keep that goroutine polling (a closed server answers
+// connection-refused forever) into every later test of the package.
+func (f *fakeAgent) drainDetached() {
+	f.mu.Lock()
+	for id := range f.busySet {
+		f.busySet[id] = false
+	}
+	f.promoteLocked()
+	f.mu.Unlock()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		open := 0
+		for id, arrived := range f.msgArrived {
+			if n := len(arrived) - f.msgDone[id]; n > 0 {
+				open += n
+			}
+		}
+		f.mu.Unlock()
+		if open == 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		f.drainOnce.Do(func() {
+			// A first request after the test ended (a straggler) has
+			// nothing to register against.
+			defer func() { _ = recover() }()
+			t.Cleanup(f.drainDetached)
+		})
 		user, pass, ok := r.BasicAuth()
 		if !ok || user != "opencode" || pass != mcpTestPassword {
 			w.WriteHeader(http.StatusUnauthorized)
