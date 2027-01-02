@@ -35,6 +35,7 @@ var startupInventory = map[string]startupInventoryRow{
 	"startBackgroundLoops":       {true, true, "SSE/fillGaps/pressure monitor/ops metrics/health; pi: piSidecarLoops (readiness + pi presence publisher)"},
 	"maybeStartRelayInjector":    {true, true, "relay injector"},
 	"wireHTTPServers":            {true, true, "admin + user muxes"},
+	"startToolNetAudit":          {true, true, "tool-call network audit (tool-net stream) on the authority stream"},
 
 	// Single-container only: agentd is the harness's parent there; in
 	// sidecar mode the supervisor in the workspace container owns these.
