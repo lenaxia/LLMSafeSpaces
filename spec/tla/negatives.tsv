@@ -23,6 +23,9 @@ NEG_OrphanWithoutProbe        SessionIndexReconcile  NoLiveOrphaned
 NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_NestedAcquire         BoardSweepConcurrency  EverySweepCompletes
+NEG_NoAcquireTimeout      BoardSweepConcurrency  ApiRouteServed
+NEG_BusyBeltInSweepTx     BoardSweepConcurrency  SweepTerminates
 NEG_DestroyBeforeRewrap   KeyRotation          EveryDEKDecryptable
 NEG_BlindWriteRewrap      KeyRotation          CASNoLostUpdate
 NEG_BlindRotateWrite      KeyRotation          NoLostUpdate
