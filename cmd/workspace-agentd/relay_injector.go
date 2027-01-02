@@ -155,93 +155,105 @@ func shouldSkipRelay(authJSONPath string) (bool, string) {
 	return false, ""
 }
 
-// fetchFreeModels calls GET /provider on the opencode server at baseURL,
-// authenticating with the given password, and returns models that are:
-//   - providerID == "opencode" (the built-in opencode free-tier provider)
-//   - "opencode" is in the connected[] list (credentials are live)
-//   - cost.input == 0  (free tier)
+// fetchFreeModels reads the opencode 2.x catalog at baseURL (Basic auth
+// with password) and returns the models that are:
+//   - providerID == "opencode" (the built-in opencode free-tier provider);
+//   - served by a LOADED provider: "opencode" is in GET /api/provider's
+//     data[] (the providers whose package is loaded — the 2.x successor of
+//     the 1.x /provider connected[] list);
+//   - free: every GET /api/model cost tier prices input at 0 (a model
+//     with no cost entry reads free, as the 1.x zero-value cost did).
 //
-// The /provider response has shape {all:[{id, models:{id:{cost:{input,output},...}}},...], connected:[]}.
-// all[] contains every provider from models.dev regardless of auth;
-// connected[] is the subset we actually have credentials for.
-// We must use connected[] to distinguish accessible models from catalog noise.
+// GET /api/model lists every catalog model; the provider list is what
+// separates reachable models from catalog noise.
 func fetchFreeModels(ctx context.Context, baseURL, password string) ([]opencode.RelayModel, error) {
-	url := baseURL + "/provider"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil) //nolint:gosec // G107: internal pod URL
-	if err != nil {
-		return nil, fmt.Errorf("build GET /provider request: %w", err)
-	}
-	req.SetBasicAuth("opencode", password)
-
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET /provider: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
+	dialect := &opencode.DialectV2{}
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("GET /provider returned %d: %s", resp.StatusCode, body)
+	var providers struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
-
-	var providerResp struct {
-		Connected []string `json:"connected"`
-		All       []struct {
-			ID     string `json:"id"`
-			Models map[string]struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-				Cost struct {
-					Input  float64 `json:"input"`
-					Output float64 `json:"output"`
-				} `json:"cost"`
-				Limit struct {
-					Context int `json:"context"`
-					Output  int `json:"output"`
-				} `json:"limit"`
-			} `json:"models"`
-		} `json:"all"`
+	if err := getRelayCatalogJSON(ctx, client, baseURL+dialect.ProviderListPath(), password, &providers); err != nil {
+		return nil, err
 	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 4*1024*1024), &providerResp); err != nil {
-		return nil, fmt.Errorf("decode /provider: %w", err)
+	loaded := false
+	for _, p := range providers.Data {
+		if p.ID == "opencode" {
+			loaded = true
+			break
+		}
 	}
-
-	// Build a set of connected provider IDs for O(1) lookup.
-	connectedSet := make(map[string]bool, len(providerResp.Connected))
-	for _, id := range providerResp.Connected {
-		connectedSet[id] = true
-	}
-
-	// Only relay opencode free-tier models. If opencode is not connected
+	// Only relay opencode free-tier models. If opencode is not loaded
 	// (no public key yet), return empty — the caller will retry.
-	if !connectedSet["opencode"] {
+	if !loaded {
 		return nil, nil
 	}
 
+	var models struct {
+		Data []struct {
+			ModelID    string `json:"modelID"`
+			ProviderID string `json:"providerID"`
+			Name       string `json:"name"`
+			Cost       []struct {
+				Input float64 `json:"input"`
+			} `json:"cost"`
+			Limit struct {
+				Context int `json:"context"`
+				Output  int `json:"output"`
+			} `json:"limit"`
+		} `json:"data"`
+	}
+	if err := getRelayCatalogJSON(ctx, client, baseURL+dialect.ModelCatalogPath(), password, &models); err != nil {
+		return nil, err
+	}
+
 	var free []opencode.RelayModel
-	for _, p := range providerResp.All {
-		if p.ID != "opencode" {
+	for _, m := range models.Data {
+		if m.ProviderID != "opencode" || m.ModelID == "" {
 			continue
 		}
-		for modelKey, m := range p.Models {
-			if m.Cost.Input != 0 {
-				continue
+		paid := false
+		for _, c := range m.Cost {
+			if c.Input != 0 {
+				paid = true
+				break
 			}
-			id := m.ID
-			if id == "" {
-				id = modelKey // /provider uses the map key as the model ID
-			}
-			free = append(free, opencode.RelayModel{
-				ID:           id,
-				Name:         m.Name,
-				ContextLimit: m.Limit.Context,
-				OutputLimit:  m.Limit.Output,
-			})
 		}
-		break
+		if paid {
+			continue
+		}
+		free = append(free, opencode.RelayModel{
+			ID:           m.ModelID,
+			Name:         m.Name,
+			ContextLimit: m.Limit.Context,
+			OutputLimit:  m.Limit.Output,
+		})
 	}
 	return free, nil
+}
+
+// getRelayCatalogJSON GETs one catalog route and decodes its JSON body.
+func getRelayCatalogJSON(ctx context.Context, client *http.Client, url, password string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil) //nolint:gosec // G107: internal pod URL
+	if err != nil {
+		return fmt.Errorf("build GET %s request: %w", url, err)
+	}
+	req.SetBasicAuth("opencode", password)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", url, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("GET %s returned %d: %s", url, resp.StatusCode, body)
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 4*1024*1024), v); err != nil {
+		return fmt.Errorf("decode %s: %w", url, err)
+	}
+	return nil
 }
 
 // updateAuthJSONForRelay reads auth.json at authPath, adds an "opencode-relay"
