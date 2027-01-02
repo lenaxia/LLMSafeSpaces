@@ -1036,6 +1036,28 @@ func TestF135_APIDoesNotGrantPodsLog(t *testing.T) {
 // for clusters that don't need the optimization), and when the
 // refresher is ON, the verbs are scoped to what the refresher actually
 // performs (no `delete`).
+// requireOnlyWorkspaceDNSServiceGet: F1.3.1 removed the controller's
+// services grant. The one exception (tsk-mild-uniform-reviews) is a get on
+// the workspace DNS resolver Service by name — the controller reads its
+// ClusterIP for the workspace pods' nameserver. Anything broader fails.
+func requireOnlyWorkspaceDNSServiceGet(t *testing.T, kind string, doc map[string]any) {
+	t.Helper()
+	rules, _ := doc["rules"].([]any)
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		resources, _ := rule["resources"].([]any)
+		for _, res := range resources {
+			if res != "services" {
+				continue
+			}
+			assert.Equal(t, []any{"get"}, rule["verbs"],
+				"%s %q: the only services grant is get on the workspace DNS Service (F1.3.1)", kind, metaName(doc))
+			assert.Equal(t, []any{"test-release-llmsafespaces-workspace-dns"}, rule["resourceNames"],
+				"%s %q: the services grant must be resourceNames-scoped to the workspace DNS Service (F1.3.1)", kind, metaName(doc))
+		}
+	}
+}
+
 func TestF131_ControllerDoesNotGrantUnusedResources(t *testing.T) {
 	t.Run("freeModelsRefresher_disabled_no_configmaps", func(t *testing.T) {
 		// Opt out of the refresher so the F1.3.1 invariant is exact:
@@ -1056,8 +1078,7 @@ relayOnlyKeyDelivery:
 					continue
 				}
 				rv := resourceVerbs(doc)
-				require.NotContains(t, rv, "/services",
-					"%s %q must NOT grant services (F1.3.1)", kind, name)
+				requireOnlyWorkspaceDNSServiceGet(t, kind, doc)
 				// Design 0053 §4.5: the overlay-pin cache grants
 				// (agentd-pins / opencode-pins ConfigMaps) are
 				// unconditional platform RBAC — the only configmaps
@@ -1091,8 +1112,7 @@ relayOnlyKeyDelivery:
 					continue
 				}
 				rv := resourceVerbs(doc)
-				require.NotContains(t, rv, "/services",
-					"%s %q must NOT grant services (F1.3.1)", kind, name)
+				requireOnlyWorkspaceDNSServiceGet(t, kind, doc)
 
 				if cmVerbs, ok := rv["/configmaps"]; ok {
 					found = true
@@ -3946,7 +3966,10 @@ func TestWorkspaceEgress_NoRelayRouterRuleWhenFleetDisabled(t *testing.T) {
 // whatever this chart's NP permits (default: 0.0.0.0/0 minus RFC1918).
 // See 2026-07-02 Cilium migration runbook gotcha #10 in ops-prod.
 func TestWorkspaceEgress_ToggleOff(t *testing.T) {
-	values := "networkPolicy:\n  workspaceEgress:\n    enabled: false\n"
+	// tsk-mild-uniform-reviews: disabling needs a replacement — here the
+	// Cilium internal deny (TestSandbox_DisablingEgressNeedsReplacement
+	// pins the refusal without one).
+	values := "networkPolicy:\n  workspaceEgress:\n    enabled: false\n  cilium:\n    enabled: true\n"
 	docs := helmTemplate(t, values)
 	policies := findByKind(docs, "NetworkPolicy")
 

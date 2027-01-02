@@ -56,7 +56,7 @@ flowchart TD
 | **Database** | SQL injection (mitigated: pgx parameterized) | Data corruption (mitigated: tx) | No query audit | Wrapped DEK exposure (mitigated: AES-256-GCM); `key_version` for rotation; authorized-decrypt exfil — **fixed** (G50 AuditedProvider wired) | Connection exhaustion | N/A |
 | **Redis** | Auth bypass (mitigated: auto-gen password + NP) | Cache poisoning | No op audit | DEK in memory (**G10** accepted) | Memory exhaustion; SSE tracking leak — **fixed** (G42 prunes) | N/A |
 | **Frontend** | Session theft via XSS (mitigated: rehype-sanitize — needs fuzzing) | DOM tampering (mitigated: React auto-escape) | No client audit | JWT in HttpOnly Secure cookie | UI freeze via huge messages | N/A |
-| **Workspace Network** | Cross-tenant traffic (mitigated: NP) | N/A | NP events not audited | DNS exfil via external resolvers (**G30** accepted); IPv6 denied by default-deny (**G43** fixed) | N/A | N/A |
+| **Workspace Network** | Cross-tenant traffic (mitigated: NP) | N/A | NP events not audited | DNS only via the workspace resolver, which refuses DNS-rebind names (**G30**: plain DNS closed, DoH residual); internal ranges (IMDS, VPC, nodes, pods, kube API) denied — Cilium deny is non-widening ([network sandbox](../operator/networking.md#workspace-network-sandbox)) | N/A | N/A |
 
 ## The gap register (G1–G50)
 
@@ -139,7 +139,7 @@ These are documented with rationale and compensating controls:
 - **Credential theft from PVC at rest** — tmpfs + symlinks; PVC retains only dangling symlinks, no plaintext bytes.
 - **Master KEK exposure via `/proc/1/environ`** — file mount default (G48 fixed).
 - **Container escape to the node** — Drop ALL caps, NoNewPrivs, RuntimeDefault seccomp, read-only root; pod-level RunAsNonRoot (G44 fixed); optional gVisor for kernel-level isolation.
-- **Cross-tenant network access** — default-deny ingress NetworkPolicy; RFC1918/CGNAT/cloud-metadata-filtered egress.
+- **Cross-tenant network access** — default-deny ingress NetworkPolicy; egress denied to IMDS/link-local, RFC1918/CGNAT, the VPC, node, pod and service CIDRs and the kube API (NetworkPolicy plus, on Cilium, a non-widening `egressDeny`); the controller refuses to create a workspace pod while a sandbox policy is missing; a workspace-only DNS resolver refuses DNS-rebind names.
 - **SA token abuse from within a pod** — `AutomountServiceAccountToken: false`.
 - **Header injection to the sandbox pod** — explicit proxy allowlist (G34 fixed).
 - **Cross-site WebSocket hijacking** — same-origin terminal upgrade check (G39 fixed).
@@ -159,7 +159,7 @@ These are documented with rationale and compensating controls:
 
 - **API-pod RCE → mass credential decrypt** (with local KEK providers) — an attacker running code in the pod calls `Decrypt` exactly as the application does. KMS (Epic 57) limits this to exfiltration-limitation + audit, not prevention.
 - **MITM on pod-to-pod traffic** (G4 accepted) — proxy uses plain HTTP to workspace pods. Deploy a service mesh to close.
-- **DNS exfiltration/tunneling** (G30 accepted) — external DNS resolvers are reachable on port 53. Use Cilium FQDN or Calico GlobalNetworkPolicy.
+- **DNS exfiltration/tunneling** (G30, reduced) — port 53/853 to external resolvers is blocked; queries go through the workspace resolver and on to the cluster DNS, so DNS tunnelling through the resolver and DNS over HTTPS remain possible.
 - **Egress request-body inspection** (G14 accepted) — no code path inspects outbound HTTP bodies; a compromised agent can exfiltrate via allowed egress domains.
 - **Compromised opencode binary** (G9 accepted) — opencode upstream doesn't publish checksums; gh CLI is verified. Release images are cosign-signed.
 - **A cluster admin / insider** — out of scope. A cluster admin can read Secrets and exec into pods by design.
