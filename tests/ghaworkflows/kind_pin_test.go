@@ -35,7 +35,13 @@ var kindUnverifiedDownloads = map[string]bool{
 	"workspace-lifecycle-integration.yml":  true,
 }
 
-var kindDownload = regexp.MustCompile(`kind-linux-amd64`)
+var (
+	kindDownload = regexp.MustCompile(`kind-linux-amd64`)
+	kindCheck    = regexp.MustCompile(`echo "\$\{KIND_SHA256\}  \.?/?kind" \| sha256sum --check`)
+	// The first use of the downloaded binary: making it executable,
+	// running it, or moving it onto PATH.
+	kindUse = regexp.MustCompile(`chmod \+x \.?/?kind\b|\./kind\b[^-]|\bmv \.?/?kind\b|(^|[\s;&|])kind (create|load|delete|get|export|version)\b`)
+)
 
 func dockerfileKindPin(t *testing.T) (version, sha string) {
 	t.Helper()
@@ -58,10 +64,19 @@ func checkKindPin(src, version, sha string) string {
 		return "KIND_SHA256 is not the runner image's " + sha
 	case !strings.Contains(src, `releases/download/${KIND_VERSION}/kind-linux-amd64`):
 		return "the download URL does not use ${KIND_VERSION}"
-	case !regexp.MustCompile(`echo "\$\{KIND_SHA256\}  \.?/?kind" \| sha256sum --check`).MatchString(src):
+	case !kindCheck.MatchString(src):
 		return "the downloaded kind is not checked with sha256sum --check against ${KIND_SHA256}"
 	case regexp.MustCompile(`kind\.sigs\.k8s\.io/dl/`).MatchString(src):
 		return "a kind.sigs.k8s.io/dl/ download bypasses the pin"
+	}
+	// Every download is followed by its check before the binary is used.
+	for _, dl := range kindDownload.FindAllStringIndex(src, -1) {
+		rest := src[dl[1]:]
+		chk := kindCheck.FindStringIndex(rest)
+		use := kindUse.FindStringIndex(rest)
+		if chk == nil || (use != nil && use[0] < chk[0]) {
+			return "kind is made executable or run before sha256sum --check verifies it"
+		}
 	}
 	return ""
 }
@@ -128,6 +143,18 @@ func TestKindPin_CheckerRejectsUnverified(t *testing.T) {
 		"sha drift":      strings.Replace(good, "KIND_SHA256: aee6", "KIND_SHA256: 0000", 1),
 		"literal URL":    strings.Replace(good, "${KIND_VERSION}/kind-linux-amd64", "v0.33.0/kind-linux-amd64", 1),
 		"extra dl":       good + "          curl -sLo kind2 https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64\n",
+		"check after run": strings.Replace(good, `          echo "${KIND_SHA256}  kind" | sha256sum --check
+`, `          chmod +x kind
+          ./kind create cluster --name canary
+          echo "${KIND_SHA256}  kind" | sha256sum --check
+`, 1),
+		"check after chmod": strings.Replace(good, `          echo "${KIND_SHA256}  kind" | sha256sum --check
+`, `          chmod +x ./kind
+          echo "${KIND_SHA256}  kind" | sha256sum --check
+`, 1),
+		"second download unchecked": good + `          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x kind && ./kind version
+`,
 	} {
 		if checkKindPin(src, v, sha) == "" {
 			t.Errorf("%s: checker accepted an unverified kind download", name)
