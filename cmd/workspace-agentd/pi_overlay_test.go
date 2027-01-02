@@ -222,22 +222,13 @@ func TestSuperviseOpencode_BothOverlaysVerified_SupervisorServes(t *testing.T) {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.WaitDelay = 5 * time.Second
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
-
-	deadline := time.Now().Add(10 * time.Second)
-	serving := false
-	for time.Now().Before(deadline) {
+	sup := startSupervisorProcess(t, cmd)
+	sup.waitFor(t, func() bool {
 		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			serving = true
-			break
+		if err != nil {
+			return false
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	require.True(t, serving, "control socket must serve with BOTH overlays verified — the pi verify passed through")
+		_ = conn.Close()
+		return true
+	}, "control socket must serve with BOTH overlays verified — the pi verify passed through")
 }
