@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The delivery-mode switches `OPENCODE_V2_DELIVERY` and
+  `AGENTD_STATE_AUTHORITY`** (tsk-obscure-recital-prosper, owner decision
+  2026-12-31). Both have defaulted on in the chart since S8, and both live
+  deploys ran them on. The "on" behaviour is now the only one:
+  - the outbox always delivers through the pod's agentd delivery ledger.
+    The adapter delivery path behind it is gone: the V1 sync send, the V2
+    admit-and-poll send with its promotion wait, and the text-scan
+    transcript verifier (`outboxVerify`). The outbox's per-attempt
+    timeout stays at the 50 s and lock TTL at the 2 min that deploys ran;
+  - session create, send, abort, delete, rename and the question and
+    permission replies always write through agentd's Act op. Their
+    adapter fallbacks are gone, and the error logs read `... Act failed`;
+  - `/sessions/:sessionId/actions` and `/contract-events` no longer have
+    a "flag off" 501 (an action the pod does not declare still 501s);
+  - removed: the env reads in `api/internal/app`, `ValidateDeliveryFlags`
+    and its boot exit, `SetV2Delivery`/`SetAgentdTerminus`, the chart
+    values `api.opencodeV2Delivery`/`api.agentdStateAuthority` with their
+    env rendering and render guard, and the docs rows.
+  - **Upgrade note:** a leftover `api.extraEnv` entry for either name is
+    ignored; remove it from release values.
+  - `docs/runbooks/authority-flip.md` and `local/authority-flip.sh` are
+    now `docs/runbooks/outbox-park.md` and `local/outbox-park.sh`: the
+    park/unpark/in-flight drill stays, the flip and rollback steps are
+    gone (there is no flag to roll back to).
+  - repolint's `RetiredDeliveryFlagsCheck` fails if either name, or either
+    chart value, appears anywhere outside this changelog and the
+    historical `worklogs/`, `design/` and `reports/` trees.
+- **The text-scan delivery oracle and the dead opencode 1.x adapter
+  wrappers** (tsk-obscure-recital-prosper, PR 2). With the outbox on the
+  agentd ledger nothing consumed them:
+  - `VerifyDelivery` is off `agent.Adapter`, with the opencode oracle
+    (`verifydelivery.go`, its dedicated HTTP client), pi's file scan
+    (`verifyScan`) and every pass-through;
+  - the outbox's verifier seam (`Verifier`, `Verdict`, `SetVerifier`,
+    `Ambiguous`/`AmbiguousError` and the verify timers). A `verifying`
+    entry (Recover's unknown-outcome requeue) now returns to the retry
+    path with its attempt counted, and the ledger deliverer resolves that
+    attempt's row before any re-POST;
+  - `AdapterV1`/`AdapterV2`, `getHistoryV1`/`getHistoryV2Store` and the
+    unreachable 1.x `Dialect` session-path and status helpers.
+  - The real-binary harness legs assert a prompt's cardinality with
+    `localspawn.PromptCount` (exactly one user message carrying it), and
+    the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
+
 ### Added
 
 - **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
@@ -497,50 +543,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Removed
-
-- **The delivery-mode switches `OPENCODE_V2_DELIVERY` and
-  `AGENTD_STATE_AUTHORITY`** (tsk-obscure-recital-prosper, owner decision
-  2026-12-31). Both have defaulted on in the chart since S8, and both live
-  deploys ran them on. The "on" behaviour is now the only one:
-  - the outbox always delivers through the pod's agentd delivery ledger.
-    The adapter delivery path behind it is gone: the V1 sync send, the V2
-    admit-and-poll send with its promotion wait, and the text-scan
-    transcript verifier (`outboxVerify`). The outbox's per-attempt
-    timeout stays at the 50 s and lock TTL at the 2 min that deploys ran;
-  - session create, send, abort, delete, rename and the question and
-    permission replies always write through agentd's Act op. Their
-    adapter fallbacks are gone, and the error logs read `... Act failed`;
-  - `/sessions/:sessionId/actions` and `/contract-events` no longer have
-    a "flag off" 501 (an action the pod does not declare still 501s);
-  - removed: the env reads in `api/internal/app`, `ValidateDeliveryFlags`
-    and its boot exit, `SetV2Delivery`/`SetAgentdTerminus`, the chart
-    values `api.opencodeV2Delivery`/`api.agentdStateAuthority` with their
-    env rendering and render guard, and the docs rows.
-  - **Upgrade note:** a leftover `api.extraEnv` entry for either name is
-    ignored; remove it from release values.
-  - `docs/runbooks/authority-flip.md` and `local/authority-flip.sh` are
-    now `docs/runbooks/outbox-park.md` and `local/outbox-park.sh`: the
-    park/unpark/in-flight drill stays, the flip and rollback steps are
-    gone (there is no flag to roll back to).
-  - repolint's `RetiredDeliveryFlagsCheck` fails if either name, or either
-    chart value, appears anywhere outside this changelog and the
-    historical `worklogs/`, `design/` and `reports/` trees.
-- **The text-scan delivery oracle and the dead opencode 1.x adapter
-  wrappers** (tsk-obscure-recital-prosper, PR 2). With the outbox on the
-  agentd ledger nothing consumed them:
-  - `VerifyDelivery` is off `agent.Adapter`, with the opencode oracle
-    (`verifydelivery.go`, its dedicated HTTP client), pi's file scan
-    (`verifyScan`) and every pass-through;
-  - the outbox's verifier seam (`Verifier`, `Verdict`, `SetVerifier`,
-    `Ambiguous`/`AmbiguousError` and the verify timers). A `verifying`
-    entry (Recover's unknown-outcome requeue) now returns to the retry
-    path with its attempt counted, and the ledger deliverer resolves that
-    attempt's row before any re-POST;
-  - `AdapterV1`/`AdapterV2`, `getHistoryV1`/`getHistoryV2Store` and the
-    unreachable 1.x `Dialect` session-path and status helpers.
-  - The real-binary harness legs assert a prompt's cardinality with
-    `localspawn.PromptCount` (exactly one user message carrying it), and
-    the B8 battery pin moves to `TestAdapterV2Arms_GetHistory_Paged`.
 
 ### Added
 
