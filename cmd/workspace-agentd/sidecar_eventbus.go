@@ -23,7 +23,8 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 )
 
-// wireSidecarNotifierBus mirrors main()'s notifier + eventbus wiring:
+// wireSidecarNotifierBus is the notifier + eventbus wiring both
+// topologies call (main.go and runSidecarCommand):
 // eventbusFromEnv (nil bus when unset/unreachable/misconfigured → the
 // v1 point-to-point delivery layer, the default and the fallback),
 // wireSessionNotifier (swaps the fully-wired engine into the MCP

@@ -306,16 +306,19 @@ func (s *staticPodIP) GetWorkspacePodIP(_ context.Context, _, _ string) (string,
 }
 
 // fakeEnsureIndex stubs the session index for the EnsureSession
-// emission pins: Register returns the canned short id ("" = degraded
-// seam). The embedded nil interface panics on any other call — only
-// Register is on this path.
+// emission pins: the registry's Create returns the canned short id (""
+// = degraded seam). The embedded nil interface panics on any other call
+// — only Create is on this path.
 type fakeEnsureIndex struct {
 	apiinterfaces.SessionIndexService
 	shortID string
 }
 
-func (f *fakeEnsureIndex) Register(_ context.Context, _, _, _ string) string {
-	return f.shortID
+func (f *fakeEnsureIndex) Create(_ context.Context, _, _ string, birth types.SessionBirth) (string, error) {
+	if birth.Evidence != types.SessionEvidenceCreated {
+		return "", types.ErrNoExistenceEvidence
+	}
+	return f.shortID, nil
 }
 
 // The #1756 §1 minted path (post-union review: previously UNTESTED —

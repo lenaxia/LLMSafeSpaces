@@ -53,7 +53,7 @@ design §4.1/§9).
 | Story | Scope | State | Sizing | Depends on |
 |---|---|---|---|---|
 | US-72.0 | #910 relay injector re-arm (load-bearing precondition) | done (#1401) | M | #910 issue |
-| US-72.1 | `pkg/secrets.StagingProvider` — KMS-envelope prod / HPKE dev | done (#1407 merged) | M | — |
+| US-72.1 | `pkg/secrets.StagingProvider` — HPKE production default / KMS-envelope optional (ruling 2026-12-31) | done (#1407 merged) | M | — |
 | US-72.2 | `llm-relay` namespace + 2-replica BYO resolve router (token mint/verify, per-request local resolve, sanitization, drain) | done (#1432 merged) | L | US-72.1 |
 | US-72.3 | Controller staging + Workspace conditions (`CredentialsStaged`/`CredentialStale`/`CredentialRejected`) + policy flag + quota/alerts | done (#1448 merged) | M | US-72.1, US-72.2 |
 | US-72.4 | agentd token-only emission (builder rewrite) + relay-only liveness + degrade codes | done (#1529) | M | US-72.0, US-72.2, US-72.3 |
@@ -102,7 +102,8 @@ permanent unresolvable default; now: bounded recovery); `-race` on the re-arm lo
 ## US-72.1 — `pkg/secrets.StagingProvider` (envelope sealing)
 
 **Goal:** the D2 envelope: seal a provider key under a router-scoped local KEK;
-KMS-wrap the KEK (prod) or HPKE-seal to the router's public key (dev); the
+HPKE-seal to the router's public key (production default) or KMS-wrap the KEK
+(optional provider, not wired by default — design 0058 §4.2 ruling 2026-12-31); the
 plaintext KEK exists only in controller/router memory.
 
 **Scope/files:** `pkg/secrets/staging_provider.go` (+tests) alongside the KEK

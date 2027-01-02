@@ -190,25 +190,30 @@ func TestUpsertTitle_DelegatesToDB(t *testing.T) {
 	db.AssertCalled(t, "UpsertSessionTitle", mock.Anything, "ws-1", "s1", "New Title")
 }
 
-func TestDeleteSession_DelegatesToDB(t *testing.T) {
+// ID1: the reconciler's reap is a tombstoning state transition, never a
+// hard delete — and it evicts the LRU so this replica stops answering
+// the dead session's phrase.
+func TestReap_TombstonesAndEvictsLRU(t *testing.T) {
 	db := &mocks.MockDatabaseService{}
-	db.On("DeleteSessionTree", mock.Anything, "ws-1", "sess-1").Return(nil)
+	db.On("TombstoneSessionRow", mock.Anything, "ws-1", "sess-1").Return(nil)
 
 	svc := &Service{db: db}
-	err := svc.DeleteSession(context.Background(), "ws-1", "sess-1")
+	svc.markRegistered("ws-1", "sess-1", "amber-falcon-glides")
+	require.NoError(t, svc.Reap(context.Background(), "ws-1", "sess-1"))
 
-	assert.NoError(t, err)
-	db.AssertCalled(t, "DeleteSessionTree", mock.Anything, "ws-1", "sess-1")
+	db.AssertCalled(t, "TombstoneSessionRow", mock.Anything, "ws-1", "sess-1")
+	db.AssertNotCalled(t, "DeleteSessionTree", mock.Anything, mock.Anything, mock.Anything)
+	assert.Empty(t, svc.ResolveShortID("ws-1", "sess-1"), "the reaped session leaves the LRU")
 }
 
-func TestDeleteSession_DBError(t *testing.T) {
+func TestReap_DBErrorIsReturnedAndKeepsLRU(t *testing.T) {
 	db := &mocks.MockDatabaseService{}
-	db.On("DeleteSessionTree", mock.Anything, "ws-1", "sess-1").Return(assert.AnError)
+	db.On("TombstoneSessionRow", mock.Anything, "ws-1", "sess-1").Return(assert.AnError)
 
 	svc := &Service{db: db}
-	err := svc.DeleteSession(context.Background(), "ws-1", "sess-1")
-
-	assert.Error(t, err)
+	svc.markRegistered("ws-1", "sess-1", "amber-falcon-glides")
+	assert.Error(t, svc.Reap(context.Background(), "ws-1", "sess-1"))
+	assert.Equal(t, "amber-falcon-glides", svc.ResolveShortID("ws-1", "sess-1"))
 }
 
 func TestUpsertContextUsed_DelegatesToDB(t *testing.T) {

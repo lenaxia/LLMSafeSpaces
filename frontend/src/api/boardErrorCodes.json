@@ -1,7 +1,9 @@
 [
+  "already_merged",
   "authz",
   "backpressure",
   "claim_live",
+  "claim_reaped",
   "claim_token",
   "concurrency_limit",
   "cross_workspace",
@@ -12,6 +14,7 @@
   "graph_limit",
   "invalid_input",
   "manager_surface_only",
+  "merge_state_unknown",
   "project_state",
   "self",
   "stage_transition",

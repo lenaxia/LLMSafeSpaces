@@ -387,20 +387,22 @@ func (h *ProxyHandler) statuszSnapshotRows(flightCtx context.Context, workspaceI
 		}
 		// The #1821 piece-1 ID discipline on the statusz surface: key
 		// EVERY row — busy and idle alike — by the phrase, harness id
-		// additive. Register is the emission-surface seam (idempotent,
-		// LRU-cached after first sight). #1848 r3 finding 3: idle rows
+		// additive. Observe is the emission-surface seam (update-only,
+		// ID1: it never mints a row — an unknown id is queued for the
+		// adopter and the row degrades flagged; LRU-cached after first
+		// sight). #1848 r3 finding 3: idle rows
 		// must join the same id space too — the client keys its
 		// per-session ordering and removal-decisions on the phrase, and
 		// a harness-keyed idle row neither advances the phrase-keyed
 		// watermark nor matches the phrase-keyed latched entry. The
-		// cold-replica budget worry (Register's DB upsert on LRU miss)
-		// is bounded by the flight's 2s-per-register timeout and the
+		// cold-replica budget worry (Observe's DB read on LRU miss)
+		// is bounded by the flight's 2s-per-observe timeout and the
 		// per-workspace session scale; rows that DO time out degrade
 		// flagged, exactly as before.
 		regCtx, regCancel := context.WithTimeout(flightCtx, 2*time.Second)
 		phrase := ""
 		if h.sessionIndex != nil {
-			phrase = h.sessionIndex.Register(regCtx, workspaceID, raw.ID, "")
+			phrase = h.sessionIndex.Observe(regCtx, workspaceID, raw.ID)
 		}
 		regCancel()
 		if phrase != "" && phrase != raw.ID {
