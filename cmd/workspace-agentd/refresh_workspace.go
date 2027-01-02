@@ -330,7 +330,7 @@ func capturePendingTurnHint(ctx context.Context, harnessPassword, callerSession 
 // never a false "no instruction").
 func newestUserMessageID(ctx context.Context, harnessPassword, sessionID string) (string, error) {
 	client := newHarnessEvidenceClient(harnessPassword)
-	reader := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	reader := opencodeStoreReader{client: client}
 	items, _, err := reader.fetchMessageEvidencePage(ctx, sessionID, "")
 	if err != nil {
 		return "", err

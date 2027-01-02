@@ -5,8 +5,8 @@ package main
 
 // sessionstate_presence_tail_test.go — the opencode/pi tail readers'
 // wire pins (tsk-windy-magnet-pearls): ONE request for the NEWEST page
-// whatever the history length (corner case 13 — the list order per
-// generation), timestamps normalized per harness (3), metadata-only
+// whatever the history length (corner case 13 — the list order),
+// timestamps normalized per harness (3), metadata-only
 // decode under a huge tool output (14), the 404 definitive not-found
 // (16), and the per-harness open-turn verdicts (8, 11).
 
@@ -27,135 +27,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
-
-// v1Store is a V1 opencode with n messages: GET /session/{id}/message
-// ?limit=N answers the NEWEST N ascending (the V1 page contract), older
-// pages via &before=. Every request is recorded.
-func v1Store(t *testing.T, sid string, n int, baseMs int64, mutate func(i int, m map[string]any)) *[]string {
-	t.Helper()
-	var mu sync.Mutex
-	hits := &[]string{}
-	msgs := make([]map[string]any, n)
-	for i := 0; i < n; i++ {
-		ts := baseMs + int64(i)*1000
-		role := "user"
-		parts := []any{map[string]any{"type": "text", "text": "q"}}
-		info := map[string]any{"id": fmt.Sprintf("msg_%05d", i), "role": role, "time": map[string]any{"created": ts}}
-		if i%2 == 1 {
-			info["role"] = "assistant"
-			info["time"] = map[string]any{"created": ts, "completed": ts + 500}
-			info["finish"] = "stop"
-			parts = []any{map[string]any{"type": "tool", "tool": "bash", "state": map[string]any{
-				"status": "completed", "output": "ok", "time": map[string]any{"start": ts + 100, "end": ts + 400},
-			}}}
-		}
-		m := map[string]any{"info": info, "parts": parts}
-		if mutate != nil {
-			mutate(i, m)
-		}
-		msgs[i] = m
-	}
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		*hits = append(*hits, r.URL.Path+"?"+r.URL.RawQuery)
-		mu.Unlock()
-		if r.URL.Path != "/session/"+sid+"/message" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		end := n
-		if b := r.URL.Query().Get("before"); b != "" {
-			end, _ = strconv.Atoi(strings.TrimPrefix(b, "c"))
-		}
-		start := end - limit
-		if start < 0 {
-			start = 0
-		}
-		if start > 0 {
-			w.Header().Set("X-Next-Cursor", "c"+strconv.Itoa(start))
-		}
-		_ = json.NewEncoder(w).Encode(msgs[start:end])
-	})
-	return hits
-}
-
-// Corner cases 13 + the headline (V1): a 10,000-message session's tail
-// is ONE request for the newest page — no cursor, no walk — and the tail
-// is the newest 10, chronological, ms timestamps intact.
-func TestPresenceTail_V1_TenThousandMessagesOneNewestPage(t *testing.T) {
-	base := time.Now().Add(-48 * time.Hour).UnixMilli()
-	hits := v1Store(t, "ses_big", 10_000, base, nil)
-	client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client}
-
-	tail, err := r.SessionPresenceTail(context.Background(), "ses_big", sessionstate.PresenceTailLimit)
-	require.NoError(t, err)
-	require.Equal(t, []string{"/session/ses_big/message?limit=10"}, *hits, "exactly ONE request — the newest page, never a cursor walk")
-	require.Len(t, tail.Messages, 10)
-	require.Equal(t, "msg_09990", tail.Messages[0].ID, "the newest 10, oldest of them first")
-	require.Equal(t, "msg_09999", tail.Messages[9].ID)
-	newest := base + 9_999*1000
-	require.Equal(t, newest+500, tail.Messages[9].AtMs, "info.time.completed (epoch ms)")
-	require.Equal(t, newest+400, tail.Messages[9].Tools[0].AtMs, "the tool part's state.time.end (epoch ms)")
-	require.False(t, tail.Open, "a completed assistant (finish=stop) closes the turn")
-}
-
-// Corner case 8 on the V1 wire: the newest message a user message (no
-// reply), or an assistant still running a tool, is an OPEN turn; an
-// assistant carrying its own error closed it.
-func TestPresenceTail_V1_OpenTurnVerdicts(t *testing.T) {
-	cases := []struct {
-		name   string
-		n      int
-		mutate func(i int, m map[string]any)
-		open   bool
-	}{
-		{"newest is a user message", 3, nil, true},
-		{"newest assistant holds a running tool", 4, func(i int, m map[string]any) {
-			if i == 3 {
-				info := m["info"].(map[string]any)
-				info["time"] = map[string]any{"created": info["time"].(map[string]any)["created"]}
-				delete(info, "finish")
-				m["parts"] = []any{map[string]any{"type": "tool", "tool": "task", "state": map[string]any{"status": "running"}}}
-			}
-		}, true},
-		{"newest assistant errored", 4, func(i int, m map[string]any) {
-			if i == 3 {
-				info := m["info"].(map[string]any)
-				info["time"] = map[string]any{"created": info["time"].(map[string]any)["created"]}
-				info["error"] = map[string]any{"name": "MessageAbortedError"}
-			}
-		}, false},
-		{"newest assistant completed", 4, nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			v1Store(t, "ses_o", tc.n, time.Now().UnixMilli(), tc.mutate)
-			client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 5 * time.Second}}
-			tail, err := opencodeStoreReader{client: client}.SessionPresenceTail(context.Background(), "ses_o", 10)
-			require.NoError(t, err)
-			require.Equal(t, tc.open, tail.Open)
-		})
-	}
-}
-
-// Corner case 14: metadata only — a multi-MiB tool output in the newest
-// page decodes into the metadata structs (content skipped, never
-// retained) within the page cap.
-func TestPresenceTail_V1_HugeToolOutputStaysMetadataOnly(t *testing.T) {
-	huge := strings.Repeat("x", 4<<20)
-	v1Store(t, "ses_huge", 2, time.Now().UnixMilli(), func(i int, m map[string]any) {
-		if i == 1 {
-			m["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["output"] = huge
-		}
-	})
-	client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 10 * time.Second}}
-	tail, err := opencodeStoreReader{client: client}.SessionPresenceTail(context.Background(), "ses_huge", 10)
-	require.NoError(t, err)
-	require.Len(t, tail.Messages, 2)
-	require.Len(t, tail.Messages[1].Tools, 1, "the tool part's metadata survives; its output is never carried")
-}
 
 // Corner case 16: the session vanished between the list and the read —
 // the 404 is the definitive not-found sentinel; a 5xx is a plain error
@@ -234,7 +105,7 @@ func TestPresenceTail_V2_NewestPageDescendingNormalized(t *testing.T) {
 	)
 	hits := v2TailServer(t, "ses_v2", recs)
 	client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 
 	tail, err := r.SessionPresenceTail(context.Background(), "ses_v2", sessionstate.PresenceTailLimit)
 	require.NoError(t, err)
@@ -259,9 +130,29 @@ func TestPresenceTail_V2_NewestPageDescendingNormalized(t *testing.T) {
 	recs = append(recs, map[string]any{"id": "a2", "type": "assistant", "time": map[string]any{"created": last + 80}})
 	v2TailServer(t, "ses_v2", recs)
 	client = &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 5 * time.Second}}
-	tail, err = opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}.SessionPresenceTail(context.Background(), "ses_v2", 10)
+	tail, err = opencodeStoreReader{client: client}.SessionPresenceTail(context.Background(), "ses_v2", 10)
 	require.NoError(t, err)
 	require.True(t, tail.Open, "an assistant record newer than the newest idle is an open turn")
+}
+
+// Corner case 14: metadata only — a multi-MiB tool output in the newest
+// page decodes into the metadata structs (content skipped, never
+// retained) within the page cap.
+func TestPresenceTail_V2_HugeToolOutputStaysMetadataOnly(t *testing.T) {
+	huge := strings.Repeat("x", 4<<20)
+	now := time.Now().UnixMilli()
+	v2TailServer(t, "ses_huge", []map[string]any{
+		{"id": "msg_u", "type": "user", "time": map[string]any{"created": now - 2000}},
+		{"id": "msg_a", "type": "assistant", "time": map[string]any{"created": now - 1000},
+			"content": []map[string]any{{"type": "tool", "name": "bash",
+				"state": map[string]any{"status": "completed", "output": huge},
+				"time":  map[string]any{"created": now - 1000}}}},
+	})
+	client := &OpenCodeClient{password: mcpTestPassword, client: &http.Client{Timeout: 10 * time.Second}}
+	tail, err := opencodeStoreReader{client: client}.SessionPresenceTail(context.Background(), "ses_huge", 10)
+	require.NoError(t, err)
+	require.Len(t, tail.Messages, 2)
+	require.Len(t, tail.Messages[1].Tools, 1, "the tool part's metadata survives; its output is never carried")
 }
 
 // Corner cases 3 + 18 (pi): the translated transcript's parsed times

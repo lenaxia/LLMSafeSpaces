@@ -184,7 +184,7 @@ func TestOpenCodeClient_FailOpenDisplayValues_LogDrift(t *testing.T) {
 
 	driftLogged := 0
 	for _, e := range logs.All() {
-		if e.Message == "modelContextLimitV2: catalog read failed" || e.Message == "fetchSessionPromptTokens: decode failed" {
+		if e.Message == "ModelContextLimit: catalog read failed" || e.Message == "fetchSessionPromptTokens: decode failed" {
 			driftLogged++
 		}
 	}

@@ -50,7 +50,7 @@ func tokenBatch() []sec.LLMProviderData {
 func TestSyncAuthStoreFileAfterStage_V2OverwritesSupersededRawKey(t *testing.T) {
 	home, store := resyncFixture(t)
 
-	require.NoError(t, syncAuthStoreFileAfterStage(home, tokenBatch(), true))
+	require.NoError(t, syncAuthStoreFileAfterStage(home, tokenBatch()))
 
 	got, err := os.ReadFile(store)
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestSyncAuthStoreFileAfterStage_IRSATransitionDropsSupersededRealKey(t *tes
 	home, store := resyncFixture(t)
 
 	irsa := []sec.LLMProviderData{{Slug: "us72sweep", IsIRSABacked: true}}
-	require.NoError(t, syncAuthStoreFileAfterStage(home, irsa, true))
+	require.NoError(t, syncAuthStoreFileAfterStage(home, irsa))
 
 	got, err := os.ReadFile(store)
 	require.NoError(t, err)
@@ -76,27 +76,16 @@ func TestSyncAuthStoreFileAfterStage_IRSATransitionDropsSupersededRealKey(t *tes
 	assert.Contains(t, string(got), `"oauth"`, "unrelated entries survive")
 }
 
-func TestSyncAuthStoreFileAfterStage_NoOpOutsideOpencodeV2(t *testing.T) {
-	cases := map[string]struct {
-		v2     bool
-		staged []sec.LLMProviderData
-	}{
-		"1.x: PUT /auth already writes the file": {v2: false, staged: tokenBatch()},
-		"nothing staged":                         {v2: true, staged: nil},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			home, store := resyncFixture(t)
-			before, err := os.ReadFile(store)
-			require.NoError(t, err)
+func TestSyncAuthStoreFileAfterStage_NoOpWhenNothingStaged(t *testing.T) {
+	home, store := resyncFixture(t)
+	before, err := os.ReadFile(store)
+	require.NoError(t, err)
 
-			require.NoError(t, syncAuthStoreFileAfterStage(home, tc.staged, tc.v2))
+	require.NoError(t, syncAuthStoreFileAfterStage(home, nil))
 
-			after, err := os.ReadFile(store)
-			require.NoError(t, err)
-			assert.Equal(t, string(before), string(after))
-		})
-	}
+	after, err := os.ReadFile(store)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after))
 }
 
 // The wiring: the opencode stager re-merges the file on 2.x even when the

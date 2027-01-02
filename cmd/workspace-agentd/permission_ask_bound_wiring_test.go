@@ -293,7 +293,7 @@ func TestPin_2238_V2MessageEvidenceWalk(t *testing.T) {
 
 	const password = mcpTestPassword
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 
 	// Presence: msg_ev_a is found (page 1), msg_ev_gone is ABSENT —
 	// proven only after page 2's cursor exhaustion, so the walk pages
@@ -343,7 +343,7 @@ func TestPin_2238_V2LiveRegistryRead(t *testing.T) {
 
 	const password = mcpTestPassword
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)

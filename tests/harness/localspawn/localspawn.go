@@ -270,9 +270,8 @@ type Server struct {
 	// Generation2 is the boot's /api/info verdict (the ONE bounded
 	// body-read — the #2238 discriminator: 200 JSON with a version
 	// string = 2.x, the HTML shell = 1.x). Boot evidence for the run
-	// log — the drivers never pin this field: each driver probes its
-	// own generation through the resolved client's dispatch
-	// (WithServerGeneration has no current consumer).
+	// log — the drivers never pin this field (every client speaks 2.x;
+	// a 1.x binary is refused at agentd boot).
 	Generation2 bool
 	// Version is the boot's self-reported version string (the report's
 	// binary provenance).

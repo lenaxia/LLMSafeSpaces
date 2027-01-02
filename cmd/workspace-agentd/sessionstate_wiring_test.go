@@ -13,61 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// #1288: the admission seam uses the TUI's delivery semantics — "steer".
-// "queue" on the pinned opencode 1.18.10 never drains (#755: messages
-// vanished; the API's adapter path abandoned it for the same reason) and
-// the #1288 incident ran on queue-mode admission. A regression to "queue"
-// must fail here first.
-func TestOpencodeAdmitter_UsesV1MessagePath(t *testing.T) {
-	// #1313: V1 message path, not V2 steer. The V2 session runner on
-	// opencode 1.18.15 does NOT include MCP tools in the model's function
-	// definitions — every platform-delivered message through V2 silently
-	// lost workspace tools. V1 is the HTTP surface that matches the TUI's
-	// behavior (the TUI calls the session runner directly).
-	var gotPath string
-	var gotBodyType string
-	var gotMessageID any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body["parts"]; ok {
-			gotBodyType = "parts"
-		}
-		if _, ok := body["delivery"]; ok {
-			gotBodyType = "V2_SHAPE"
-		}
-		gotMessageID = body["messageID"]
-		_, _ = w.Write([]byte(`{"info":{"id":"msg_x"}}`))
-	}))
-	defer srv.Close()
-	orig := agentAddrAtomic.Load()
-	defer agentAddrAtomic.Store(orig)
-	agentAddrAtomic.Store(srv.URL)
-
-	a := opencodeAdmitter{password: "pw"}
-	id, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id != "msg_x" {
-		t.Fatalf("messageID roundtrip: %q", id)
-	}
-	// S2 (#1315): the entry-derived dedupe key MUST ride the POST body —
-	// the pinned harness uses it verbatim as the user message's store ID
-	// and upserts on collision, so dropping the field reopens the 16-copy
-	// class (every re-POST an unconditional transcript append).
-	if gotMessageID != "msg_ob_w1" {
-		t.Fatalf("body messageID = %v — the entry dedupe key must ride the V1 POST body (S2)", gotMessageID)
-	}
-	if gotPath != "/session/ses_1/message" {
-		t.Fatalf("path = %q — must be the V1 message endpoint, not V2 prompt (#1313)", gotPath)
-	}
-	if gotBodyType != "parts" {
-		t.Fatalf("body shape = %q — must be parts-based V1, not V2 prompt/delivery (#1313)", gotBodyType)
-	}
-}
-
 // #1292b: a model ref makes Admit POST the session-model FIRST (the V2
 // prompt endpoint strips per-prompt overrides — verified live), with the
 // object wire form; provider/id refs split; a rejected model fails the
@@ -81,9 +26,9 @@ func TestOpencodeAdmitter_SetsSessionModelBeforeSteer(t *testing.T) {
 		case "/api/session/ses_1/model":
 			order = append(order, "model:"+mustJSON(t, body))
 			w.WriteHeader(200)
-		case "/session/ses_1/message":
+		case "/api/session/ses_1/prompt":
 			order = append(order, "prompt")
-			_, _ = w.Write([]byte(`{"info":{"id":"msg_x"}}`))
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_x"}}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -134,7 +79,7 @@ func mustJSON(t *testing.T, v any) string {
 
 // TestOpencodeStoreReader_PendingInputsStrict (r5 missing test 5): the
 // production strict seam — every non-clean read is an error (503, 404,
-// malformed body, non-array body); a clean 200 maps the asks.
+// malformed body, non-enveloped body); a clean 200 maps the asks.
 func TestOpencodeStoreReader_PendingInputsStrict(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -143,11 +88,11 @@ func TestOpencodeStoreReader_PendingInputsStrict(t *testing.T) {
 	}{
 		{"clean 200 maps asks", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if strings.HasSuffix(r.URL.Path, "/question") {
-				_, _ = w.Write([]byte(`[{"id":"que_1","sessionID":"s1","title":"Proceed?","options":["yes"]}]`))
+			if r.URL.Path == "/api/form" {
+				_, _ = w.Write([]byte(`{"data":[{"id":"frm_1","sessionID":"s1","title":"Proceed?","metadata":{"kind":"question"},"fields":[{"key":"q0","title":"Proceed?","type":"string","options":[{"value":"yes","label":"yes"}]}]}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		}, false},
 		{"503 is an error", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -158,7 +103,7 @@ func TestOpencodeStoreReader_PendingInputsStrict(t *testing.T) {
 		{"malformed body is an error", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{not json`))
 		}, true},
-		{"non-array body (null) is an error", func(w http.ResponseWriter, r *http.Request) {
+		{"non-enveloped body (null) is an error", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`null`))
 		}, true},
 	}
@@ -177,7 +122,7 @@ func TestOpencodeStoreReader_PendingInputsStrict(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, got["s1"], 1)
-			assert.Equal(t, "que_1", got["s1"][0].GetId())
+			assert.Equal(t, "frm_1", got["s1"][0].GetId())
 		})
 	}
 }
@@ -193,8 +138,8 @@ func TestOpencodeStoreReader_MessagePresence_WireDriftCorruption(t *testing.T) {
 		name string
 		body string
 	}{
-		{"invalid_json", `[{"info":{"id":"msg_1","ti`},
-		{"trailing_garbage", `[]garbage-bytes`},
+		{"invalid_json", `{"data":[{"id":"msg_1","ti`},
+		{"trailing_garbage", `{"data":[],"cursor":{"next":null}}garbage-bytes`},
 		{"empty_body", ``},
 		{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
 	}
@@ -226,8 +171,8 @@ func TestOpencodeAdmitter_WireDriftCorruption(t *testing.T) {
 		name string
 		body string
 	}{
-		{"invalid_json", `{"info":{"id":"msg_1`},
-		{"trailing_garbage", `{"info":{"id":"msg_1"}}garbage`},
+		{"invalid_json", `{"data":{"id":"msg_1`},
+		{"trailing_garbage", `{"data":{"id":"msg_1"}}garbage`},
 		{"empty_body", ``},
 		{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
 	} {
@@ -265,7 +210,7 @@ func TestOpencodeAdmitter_WireDriftCorruption(t *testing.T) {
 			var out struct {
 				ID string `json:"id"`
 			}
-			err := a.post(context.Background(), "/session/ses_1", map[string]any{}, &out)
+			err := a.post(context.Background(), "/api/session/ses_1/model", map[string]any{}, &out)
 			require.Error(t, err, "a corrupted 200 must never decode as a posted payload")
 		})
 	}
@@ -273,7 +218,7 @@ func TestOpencodeAdmitter_WireDriftCorruption(t *testing.T) {
 
 // TestOpencodeStoreReader_SessionStates_WireDriftCorruption (leg-10,
 // epic-71 / leg10-pins, #1312 — r3 review reproduced this on HEAD: a
-// corrupted 200 on /question or /permission rode silently into
+// corrupted 200 on the question or permission list rode silently into
 // SessionStates as err=nil, PendingInputs empty — phantom-empty
 // pending inputs on the authority/reseed path). The documented
 // authoritative-empty contract covers 404/conn-refused ONLY (opencode
@@ -281,8 +226,8 @@ func TestOpencodeAdmitter_WireDriftCorruption(t *testing.T) {
 // drift is indeterminate and must error.
 func TestOpencodeStoreReader_SessionStates_WireDriftCorruption(t *testing.T) {
 	corrupt := map[string]string{
-		"invalid_json":     `[{"id":"que_1","sessionID":"ses_1","ti`,
-		"trailing_garbage": `[]garbage-bytes`,
+		"invalid_json":     `{"data":[{"id":"frm_1","sessionID":"ses_1","ti`,
+		"trailing_garbage": `{"data":[]}garbage-bytes`,
 		"empty_body":       ``,
 		"html_error_page":  `<html><body>502 Bad Gateway</body></html>`,
 	}
@@ -290,14 +235,14 @@ func TestOpencodeStoreReader_SessionStates_WireDriftCorruption(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/session":
-					_, _ = w.Write([]byte(`[{"id":"ses_1","title":"t","status":"idle"}]`))
-				case "/question":
+				case "/api/session":
+					_, _ = w.Write([]byte(`{"data":[{"id":"ses_1","title":"t"}]}`))
+				case "/api/form":
 					w.WriteHeader(http.StatusOK)
 					_, _ = w.Write([]byte(questionBody))
 				default:
 					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`[]`))
+					_, _ = w.Write([]byte(`{"data":[]}`))
 				}
 			}))
 			t.Cleanup(srv.Close)
@@ -320,14 +265,14 @@ func TestOpencodeStoreReader_SessionStates_WireDriftCorruption(t *testing.T) {
 func TestOpencodeStoreReader_SessionStates_ItemDriftErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/session":
-			_, _ = w.Write([]byte(`[{"id":"ses_1","title":"t","status":"idle"}]`))
-		case "/question":
+		case "/api/session":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_1","title":"t"}]}`))
+		case "/api/form":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`[{"sessionID":"ses_1"},{"sessionID":"ses_1"}]`))
+			_, _ = w.Write([]byte(`{"data":[{"sessionID":"ses_1"},{"sessionID":"ses_1"}]}`))
 		default:
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -359,7 +304,7 @@ func TestOpencodeStoreReader_SessionStates_404IsAuthoritativeEmpty(t *testing.T)
 	agentAddrAtomic.Store(srv.URL)
 
 	client := &OpenCodeClient{password: "pw", client: srv.Client()}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	r := opencodeStoreReader{client: client}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err, "404 = endpoint absent = authoritative empty (documented boot contract)")
 	require.Len(t, seeds, 1)

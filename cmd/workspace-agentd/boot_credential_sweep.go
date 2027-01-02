@@ -18,8 +18,8 @@ package main
 // survived the restart onto the fixed agentd and kept failing every
 // turn with "Missing auth credential: value".
 //
-// The sweep: once opencode is up (the 2.x generation latch resolved
-// and GET /api/credential answering), delete every stored credential
+// The sweep: once opencode is up (GET /api/credential answering),
+// delete every stored credential
 // that is a key credential with an empty key
 // (opencode.Client.RemoveEmptyKeyCredentials). It is keyed on the stored
 // VALUE, not on the secrets batch: an empty key credential is never
@@ -44,10 +44,6 @@ package main
 // sequence waits at most bootCredentialSweepReplayWait for it before
 // the boot turn replay (so the replay's first LLM call normally sees
 // the clean store); readiness is never gated on it.
-//
-// The 1.x server has no credential list or delete route; its auth
-// store is the auth.json file, which writeStagedProvidersToAuthStoreW
-// scrubs of empty-key entries at materialize time instead.
 
 import (
 	"context"
@@ -60,17 +56,16 @@ import (
 )
 
 // The sweep's bound and retry are vars (the restartIdleCheckInterval seam
-// pattern) so the real-binary IRSA leg can expire the boot sweep before
-// it flips the generation latch (the #2569 shape); production values are
-// unchanged.
+// pattern) so the real-binary IRSA leg can expire the boot sweep (the
+// #2569 shape); production values are unchanged.
 var (
 	// bootCredentialSweepBound caps the whole sweep, including the wait
-	// for opencode's generation latch and credential routes. Matches
+	// for opencode's credential routes. Matches
 	// the order of opencode's own boot window; past it the pod keeps
 	// booting and the runtime cleanup (#2534) remains the backstop.
 	bootCredentialSweepBound = 90 * time.Second
-	// bootCredentialSweepRetry is the poll interval while the latch is
-	// unresolved or the list/delete fails.
+	// bootCredentialSweepRetry is the poll interval while the list/delete
+	// fails.
 	bootCredentialSweepRetry = 1 * time.Second
 )
 
@@ -96,10 +91,7 @@ type bootCredentialSweeper interface {
 }
 
 type bootCredentialSweepConfig struct {
-	// isV2 reports the server generation (a constant 2.x in production;
-	// 1.x is refused at boot — server_generation.go).
-	isV2 func() bool
-	// sweeper is built once isV2 reads 2.x.
+	// sweeper is built on the first attempt.
 	sweeper                      func() bootCredentialSweeper
 	bound, retry, attemptTimeout time.Duration
 	lg                           *zap.Logger
@@ -110,7 +102,6 @@ type bootCredentialSweepConfig struct {
 type bootCredentialSweepOutcome struct {
 	Removed  []string
 	Swept    bool // a list succeeded and every matching delete landed
-	NotV2    bool // the latch never read 2.x within the bound
 	LastErr  error
 	Attempts int
 }
@@ -131,22 +122,19 @@ func runBootCredentialSweep(ctx context.Context, cfg bootCredentialSweepConfig) 
 			out.LastErr = ctx.Err()
 			break
 		}
-		if cfg.isV2() {
-			if sw == nil {
-				sw = cfg.sweeper()
-			}
-			out.Attempts++
-			removed, err := sweepOnce(ctx, sw, cfg.attemptTimeout)
-			out.Removed = append(out.Removed, removed...)
-			if err == nil {
-				out.Swept = true
-				out.LastErr = nil
-				break
-			}
-			out.LastErr = err
+		if sw == nil {
+			sw = cfg.sweeper()
 		}
+		out.Attempts++
+		removed, err := sweepOnce(ctx, sw, cfg.attemptTimeout)
+		out.Removed = append(out.Removed, removed...)
+		if err == nil {
+			out.Swept = true
+			out.LastErr = nil
+			break
+		}
+		out.LastErr = err
 		if time.Now().After(deadline) {
-			out.NotV2 = !cfg.isV2()
 			break
 		}
 		select {
@@ -159,9 +147,6 @@ func runBootCredentialSweep(ctx context.Context, cfg bootCredentialSweepConfig) 
 		lg.Info("boot credential sweep: done",
 			zap.Strings("removedEmptyKeyCredentials", out.Removed),
 			zap.Int("attempts", out.Attempts))
-	case out.NotV2:
-		lg.Info("boot credential sweep: opencode is not 2.x (or its generation never resolved) — nothing to sweep over HTTP; the 1.x auth.json is scrubbed at materialize",
-			zap.Duration("bound", cfg.bound))
 	default:
 		lg.Warn("boot credential sweep: gave up — a stale empty-key credential may remain until the next secrets reload removes it (non-fatal)",
 			zap.Strings("removedEmptyKeyCredentials", out.Removed),
@@ -189,7 +174,6 @@ func startBootCredentialSweep(ctx context.Context, getenv func(string) string, p
 		return done
 	}
 	cfg := bootCredentialSweepConfig{
-		isV2: func() bool { return true },
 		sweeper: func() bootCredentialSweeper {
 			// getAgentAddr: the local opencode (localhost:AgentPort in
 			// production; the seam tests point at a real binary).

@@ -5,13 +5,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -110,19 +107,16 @@ func probeClient() *OpenCodeClient {
 	return &OpenCodeClient{password: "pw", client: &http.Client{}}
 }
 
-// TestOpencodeActor_WireShapes: every verb hits the pinned route with the
-// pinned body shape.
+// TestOpencodeActor_WireShapes: the raw-post verbs hit the pinned route
+// with the pinned body shape (the seam-routed verbs pin in
+// sessionstate_wiring_v2_test.go).
 func TestOpencodeActor_WireShapes(t *testing.T) {
 	stub := withStubHarness(t, nil)
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 	ctx := context.Background()
 
-	// interrupt → V1 abort
-	_, err := actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Interrupt{}})
-	require.NoError(t, err)
-
 	// switch_model → V2 model {"model":{"id","providerID"}} (the >=1.18.15 golden, #1293 r1)
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_SwitchModel{
+	_, err := actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_SwitchModel{
 		SwitchModel: &abiv1.SwitchModelAction{Model: &abiv1.ModelRef{Id: "m1", Provider: "p1"}},
 	}})
 	require.NoError(t, err)
@@ -133,33 +127,20 @@ func TestOpencodeActor_WireShapes(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	// answer_question → V1 question reply {"answers":[[...]]}
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
-		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "q1", OptionIds: []string{"Go"}, CustomText: sp("notes")},
-	}})
-	require.NoError(t, err)
-
-	// (compact's wire lives in its own #2145 tests below — it rides the
-	// V1 summarize route through the seam client, not the raw post
-	// transport the other verbs pin here.)
-
 	reqs := stub.recorded()
-	require.Len(t, reqs, 4)
-	assert.Equal(t, "/session/s1/abort", reqs[0].Path)
-	assert.Equal(t, "/api/session/s1/model", reqs[1].Path)
-	assert.JSONEq(t, `{"model":{"id":"m1","providerID":"p1"}}`, reqs[1].Body) // providerID: the >=1.18.15 golden (#1293 r1)
-	assert.Equal(t, "/api/session/s1/switchAgent", reqs[2].Path)
-	assert.JSONEq(t, `{"agentID":"plan"}`, reqs[2].Body)
-	assert.Equal(t, "/question/q1/reply", reqs[3].Path)
-	assert.JSONEq(t, `{"answers":[["Go","notes"]]}`, reqs[3].Body, "options and custom text ride one answer array (the frontend's input contract)")
+	require.Len(t, reqs, 2)
+	assert.Equal(t, "/api/session/s1/model", reqs[0].Path)
+	assert.JSONEq(t, `{"model":{"id":"m1","providerID":"p1"}}`, reqs[0].Body) // providerID: the >=1.18.15 golden (#1293 r1)
+	assert.Equal(t, "/api/session/s1/switchAgent", reqs[1].Path)
+	assert.JSONEq(t, `{"agentID":"plan"}`, reqs[1].Body)
 }
 
-// TestOpencodeActor_AnswerPermissionFallback: a 404 on the question
-// route for an UNPREFIXED id (agent-agnostic callers) means the input
-// is a permission — the reply shape switches. Prefixed ids never probe
+// TestOpencodeActor_AnswerPermissionFallback: a 404 on the form route
+// for an UNPREFIXED id (agent-agnostic callers) means the input is a
+// permission — the reply shape switches. Prefixed ids never probe
 // cross-kind (r6: the harness prefix-validates).
 func TestOpencodeActor_AnswerPermissionFallback(t *testing.T) {
-	stub := withStubHarness(t, map[string]int{"/question/": http.StatusNotFound})
+	stub := withStubHarness(t, map[string]int{"/api/session/s1/form/": http.StatusNotFound})
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
@@ -169,20 +150,20 @@ func TestOpencodeActor_AnswerPermissionFallback(t *testing.T) {
 
 	reqs := stub.recorded()
 	require.Len(t, reqs, 2)
-	assert.Equal(t, "/question/p1/reply", reqs[0].Path)
-	assert.Equal(t, "/permission/p1/reply", reqs[1].Path)
-	assert.JSONEq(t, `{"reply":"always"}`, reqs[1].Body, "the first option rides the permission reply field (once/always/reject)")
+	assert.Equal(t, "/api/session/s1/form/p1", reqs[0].Path)
+	assert.Equal(t, "/api/session/s1/permission/p1/reply", reqs[1].Path)
+	assert.JSONEq(t, `{"decision":"always"}`, reqs[1].Body, "the first option rides the permission decision field (once/always/reject)")
 }
 
-// TestOpencodeActor_AnswerQuestionIDNeverProbesPermission (r6): a que_
-// id's dead ask surfaces the 404 (absence signal) — the old cross-kind
-// fallback would have 400'd on the real harness and stranded the record.
+// TestOpencodeActor_AnswerQuestionIDNeverProbesPermission (r6): a frm_
+// id's dead ask surfaces the 404 (absence signal) — a cross-kind
+// fallback would strand the record.
 func TestOpencodeActor_AnswerQuestionIDNeverProbesPermission(t *testing.T) {
-	stub := withStubHarness(t, map[string]int{"/question/": http.StatusNotFound})
+	stub := withStubHarness(t, map[string]int{"/api/session/s1/form/": http.StatusNotFound})
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
-		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "que_dead", OptionIds: []string{"Yes"}},
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_dead", OptionIds: []string{"Yes"}},
 	}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "status 404")
@@ -193,13 +174,13 @@ func TestOpencodeActor_AnswerQuestionIDNeverProbesPermission(t *testing.T) {
 }
 
 // TestOpencodeActor_HarnessStatusIsTyped: a harness 4xx surfaces as a
-// connect InvalidArgument/NotFound, not a generic 500.
+// typed error carrying the status, not a swallowed success.
 func TestOpencodeActor_HarnessStatusIsTyped(t *testing.T) {
-	withStubHarness(t, map[string]int{"/session/": http.StatusBadRequest})
+	withStubHarness(t, map[string]int{"/api/session/": http.StatusBadRequest})
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Interrupt{}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "status 400")
+	assert.Contains(t, err.Error(), "400")
 }
 
 // TestOpencodeActionSurface_Declaration: the surface declares the pinned
@@ -222,8 +203,8 @@ func TestOpencodeActionSurface_Declaration(t *testing.T) {
 
 // TestOpencodeActor_ReplyRoutesDirectlyToPermission (#1310 slice A /
 // #1302 contract delta): a set `reply` (permission vocabulary) goes
-// straight to /permission/{id}/reply — no question-first probe, no
-// lossy option_ids encoding.
+// straight to the permission reply — no form-first probe, no lossy
+// option_ids encoding.
 func TestOpencodeActor_ReplyRoutesDirectlyToPermission(t *testing.T) {
 	stub := withStubHarness(t, nil)
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
@@ -234,35 +215,16 @@ func TestOpencodeActor_ReplyRoutesDirectlyToPermission(t *testing.T) {
 	require.NoError(t, err)
 
 	reqs := stub.recorded()
-	require.Len(t, reqs, 1, "no question-first probe on the reply form")
-	assert.Equal(t, "/permission/p1/reply", reqs[0].Path)
-	assert.JSONEq(t, `{"reply":"always"}`, reqs[0].Body)
-}
-
-// TestOpencodeActor_LegacyFormsUnchanged: option_ids/custom_text keep
-// the question-first contract (regression pin for the delta).
-func TestOpencodeActor_LegacyFormsUnchanged(t *testing.T) {
-	stub := withStubHarness(t, nil)
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
-
-	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
-		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "q1", OptionIds: []string{"Go"}, CustomText: strPtr("notes")},
-	}})
-	require.NoError(t, err)
-
-	reqs := stub.recorded()
-	require.Len(t, reqs, 1)
-	assert.Equal(t, "/question/q1/reply", reqs[0].Path)
-	assert.JSONEq(t, `{"answers":[["Go","notes"]]}`, reqs[0].Body)
+	require.Len(t, reqs, 1, "no form-first probe on the reply form")
+	assert.Equal(t, "/api/session/s1/permission/p1/reply", reqs[0].Path)
+	assert.JSONEq(t, `{"decision":"always"}`, reqs[0].Body)
 }
 
 func strPtr(s string) *string { return &s }
 
 // TestOpencodeActor_ReplyRejectIsTheDismissExit (4a D1 + r6): reply
-// ="reject" on a que_-prefixed id routes to the question REJECT
-// endpoint ONLY — the harness prefix-validates (a que_ id on a
-// permission endpoint is a 400 Params error, never a 404; captured in
-// ask_terminal_states_1_18_15.json), so no cross-kind fallback exists.
+// ="reject" on a frm_-prefixed id routes to the form CANCEL route ONLY
+// (the harness prefix-validates, so no cross-kind fallback exists).
 // The 404 from the ask's own kind surfaces as the typed NotFound the
 // authority's resolve-by-absence folds (S6).
 func TestOpencodeActor_ReplyRejectIsTheDismissExit(t *testing.T) {
@@ -270,25 +232,25 @@ func TestOpencodeActor_ReplyRejectIsTheDismissExit(t *testing.T) {
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
-		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "que_1", Reply: sp("reject")},
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_1", Reply: sp("reject")},
 	}})
 	require.NoError(t, err)
 
 	reqs := stub.recorded()
-	require.Len(t, reqs, 1, "reject on a question id must hit exactly the question reject endpoint")
-	assert.Equal(t, "/question/que_1/reject", reqs[0].Path)
-	assert.JSONEq(t, `{}`, reqs[0].Body)
+	require.Len(t, reqs, 1, "reject on a question id must hit exactly the form cancel route")
+	assert.Equal(t, http.MethodDelete, reqs[0].Method)
+	assert.Equal(t, "/api/session/s1/form/frm_1", reqs[0].Path)
 }
 
 // TestOpencodeActor_ReplyRejectDeadQuestionSurfacesNotFound (r6): the
-// dead-ask reject on a que_ id returns the typed NotFound — the absence
+// dead-ask reject on a frm_ id returns the typed NotFound — the absence
 // signal for the authority's fold — and NEVER posts cross-kind.
 func TestOpencodeActor_ReplyRejectDeadQuestionSurfacesNotFound(t *testing.T) {
-	stub := withStubHarness(t, map[string]int{"/question/": http.StatusNotFound})
+	stub := withStubHarness(t, map[string]int{"/api/session/s1/form/": http.StatusNotFound})
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
 
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_AnswerQuestion{
-		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "que_dead", Reply: sp("reject")},
+		AnswerQuestion: &abiv1.AnswerInputAction{InputId: "frm_dead", Reply: sp("reject")},
 	}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "status 404", "the 404 from the ask's own kind is the absence signal")
@@ -300,7 +262,7 @@ func TestOpencodeActor_ReplyRejectDeadQuestionSurfacesNotFound(t *testing.T) {
 }
 
 // TestOpencodeActor_ReplyRejectPermissionDirect (r6): a per_-prefixed
-// id rejects straight through the permission reply — no question probe.
+// id rejects straight through the permission reply — no form probe.
 func TestOpencodeActor_ReplyRejectPermissionDirect(t *testing.T) {
 	stub := withStubHarness(t, nil)
 	actor := opencodeActor{password: "pw", agentKey: "agentID"}
@@ -312,8 +274,8 @@ func TestOpencodeActor_ReplyRejectPermissionDirect(t *testing.T) {
 
 	reqs := stub.recorded()
 	require.Len(t, reqs, 1)
-	assert.Equal(t, "/permission/per_1/reply", reqs[0].Path)
-	assert.JSONEq(t, `{"reply":"reject"}`, reqs[0].Body)
+	assert.Equal(t, "/api/session/s1/permission/per_1/reply", reqs[0].Path)
+	assert.JSONEq(t, `{"decision":"reject"}`, reqs[0].Body)
 }
 
 // TestOpencodeActor_PermissionReplyMessageForwarded (4a D2): the deny
@@ -329,165 +291,18 @@ func TestOpencodeActor_PermissionReplyMessageForwarded(t *testing.T) {
 
 	reqs := stub.recorded()
 	require.Len(t, reqs, 1)
-	assert.Equal(t, "/permission/p1/reply", reqs[0].Path)
-	assert.JSONEq(t, `{"reply":"once","message":"looks fine"}`, reqs[0].Body, "message preserves the raw passthrough's deny feedback (#1302)")
+	assert.Equal(t, "/api/session/s1/permission/p1/reply", reqs[0].Path)
+	assert.JSONEq(t, `{"decision":"once","message":"looks fine"}`, reqs[0].Body, "message preserves the raw passthrough's deny feedback (#1302)")
 }
 
 // --- #1372: the sessions-cluster verbs (create/send/delete/rename) ------
 //
-// The actor mirrors the adapter path's harness wire EXACTLY (the REST
-// responses are byte-identical across regimes); the fixtures are the
-// opencode seam's own captured testdata (schema_helper_test.go's relative
-// -path convention).
-
-func mustReadTestdata(t *testing.T, rel ...string) string {
-	t.Helper()
-	parts := append([]string{"..", "..", "pkg", "agent", "opencode", "testdata"}, rel...)
-	b, err := os.ReadFile(filepath.Join(parts...))
-	require.NoError(t, err)
-	return string(b)
-}
-
-// TestOpencodeActor_SessionVerbs_WireShapes: each verb hits the adapter
-// path's own route with the identical body — create POSTs /session with
-// the optional title, send POSTs the V1 message route with the parts +
-// model object wire, delete DELETEs, rename PATCHes the title.
-func TestOpencodeActor_SessionVerbs_WireShapes(t *testing.T) {
-	stub := withStubHarness(t, nil)
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
-	ctx := context.Background()
-
-	_, err := actor.Act(ctx, "", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_CreateSession{
-		CreateSession: &abiv1.CreateSessionAction{Title: "New chat"},
-	}})
-	require.NoError(t, err)
-
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Send{
-		Send: &abiv1.SendAction{Text: "hi", Model: &abiv1.ModelRef{Id: "glm-5.3", Provider: "thekaocloud"}},
-	}})
-	require.NoError(t, err)
-
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Send{
-		Send: &abiv1.SendAction{Text: "plain"},
-	}})
-	require.NoError(t, err)
-
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_DeleteSession{}})
-	require.NoError(t, err)
-
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_RenameSession{
-		RenameSession: &abiv1.RenameSessionAction{Title: "Renamed"},
-	}})
-	require.NoError(t, err)
-
-	reqs := stub.recorded()
-	require.Len(t, reqs, 5)
-	assert.Equal(t, "POST", reqs[0].Method)
-	assert.Equal(t, "/session", reqs[0].Path)
-	assert.JSONEq(t, `{"title":"New chat"}`, reqs[0].Body)
-
-	assert.Equal(t, "POST", reqs[1].Method)
-	assert.Equal(t, "/session/s1/message", reqs[1].Path)
-	assert.JSONEq(t, `{"parts":[{"type":"text","text":"hi"}],"model":{"modelID":"glm-5.3","providerID":"thekaocloud"}}`, reqs[1].Body,
-		"the per-prompt model object wire — the same form Adapter.Send builds")
-
-	assert.Equal(t, "POST", reqs[2].Method)
-	assert.Equal(t, "/session/s1/message", reqs[2].Path)
-	assert.JSONEq(t, `{"parts":[{"type":"text","text":"plain"}]}`, reqs[2].Body,
-		"no model field when the ref is absent (session default applies)")
-
-	assert.Equal(t, "DELETE", reqs[3].Method)
-	assert.Equal(t, "/session/s1", reqs[3].Path)
-	assert.Empty(t, reqs[3].Body)
-
-	assert.Equal(t, "PATCH", reqs[4].Method)
-	assert.Equal(t, "/session/s1", reqs[4].Path)
-	assert.JSONEq(t, `{"title":"Renamed"}`, reqs[4].Body,
-		"PATCH, not POST — the pinned agent ignores POST bodies (adapter comment, 2026-09-13 loopback L2 leg)")
-
-	// create with NO title POSTs an empty object (adapter parity)
-	_, err = actor.Act(ctx, "", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_CreateSession{}})
-	require.NoError(t, err)
-	reqs = stub.recorded()
-	assert.Equal(t, "/session", reqs[5].Path)
-	assert.JSONEq(t, `{}`, reqs[5].Body)
-}
-
-// TestOpencodeActor_CreateSession_TranslatesFixture: the captured 1.18.10
-// session body round-trips into CreateSessionResult with the contract
-// fields the REST route serves (id/title/model/cost/time — the same
-// translation ParseSessionWire applies on the adapter path).
-func TestOpencodeActor_CreateSession_TranslatesFixture(t *testing.T) {
-	stub := withStubHarness(t, nil)
-	stub.bodyByPrefix = map[string]string{"/session": mustReadTestdata(t, "session_get_1_18_10.json")}
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
-
-	res, err := actor.Act(context.Background(), "", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_CreateSession{}})
-	require.NoError(t, err)
-
-	s := res.GetCreateSession().GetSession()
-	require.NotNil(t, s, "create_session result carries the session")
-	assert.Equal(t, "ses_test01KKKKKKKKKKKKKKKKKK", s.GetId())
-	assert.Equal(t, "Test Session", s.GetTitle())
-	require.NotNil(t, s.GetModel())
-	assert.Equal(t, "glm-5.2", s.GetModel().GetId())
-	assert.Equal(t, "thekaocloud", s.GetModel().GetProvider())
-	require.NotNil(t, s.GetCost())
-	assert.Equal(t, int64(4868893), s.GetCost().GetInputTokens())
-	assert.Equal(t, int64(761649152), s.GetCost().GetCacheReadTokens())
-	require.NotNil(t, s.GetTime())
-	assert.NotNil(t, s.GetTime().GetStartedAt())
-}
-
-// TestOpencodeActor_Send_TranslatesFixture: the captured 1.18.10 flat-tool
-// message body round-trips into SendResult with the contract message (the
-// same translation ParseMessageWire applies on the adapter path).
-func TestOpencodeActor_Send_TranslatesFixture(t *testing.T) {
-	fixture := mustReadTestdata(t, "history_1_18_10_flat_tool.json")
-	var arr []json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(fixture), &arr))
-	require.GreaterOrEqual(t, len(arr), 2)
-
-	stub := withStubHarness(t, nil)
-	stub.bodyByPrefix = map[string]string{"/session/s1/message": string(arr[1])}
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
-
-	res, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Send{
-		Send: &abiv1.SendAction{Text: "hi"},
-	}})
-	require.NoError(t, err)
-
-	m := res.GetSend().GetMessage()
-	require.NotNil(t, m, "send result carries the assistant message")
-	assert.Equal(t, "msg_fec3d8058001kyxP8bMldMDn42", m.GetId())
-	assert.Equal(t, "ses_015c5a29effeVY00SdXAQIuRIL", m.GetSessionId())
-	assert.Equal(t, abiv1.MessageType_MESSAGE_TYPE_ASSISTANT, m.GetType())
-	require.Len(t, m.GetParts(), 3)
-	assert.Equal(t, abiv1.PartType_PART_TYPE_TEXT, m.GetParts()[0].GetType())
-	assert.Equal(t, "I'll clone the repository now.", m.GetParts()[0].GetText())
-	assert.Equal(t, abiv1.PartType_PART_TYPE_REASONING, m.GetParts()[1].GetType())
-	assert.Equal(t, abiv1.PartType_PART_TYPE_TOOL, m.GetParts()[2].GetType())
-	assert.Equal(t, "bash", m.GetParts()[2].GetTool().GetName())
-	require.NotNil(t, m.GetCreatedAt())
-}
-
-// TestOpencodeActor_DeleteSession_NotFoundTyped: a missing session
-// surfaces as connect NotFound — the pass-through the REST route maps to
-// its existing 502 body (parity), never a swallowed success.
-func TestOpencodeActor_DeleteSession_NotFoundTyped(t *testing.T) {
-	withStubHarness(t, map[string]int{"/session/s1": http.StatusNotFound})
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
-
-	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_DeleteSession{}})
-	require.Error(t, err)
-	cerr := new(connect.Error)
-	require.ErrorAs(t, err, &cerr)
-	assert.Equal(t, connect.CodeNotFound, cerr.Code())
-}
+// The wire shapes pin in sessionstate_wiring_v2_test.go
+// (TestOpencodeActor_V2Pins); a delete miss is the idempotent success
+// (#2176 rule), pinned on the seam.
 
 // TestOpencodeActionSurface_SessionVerbsDeclared: the sessions verbs are
-// declared unconditionally — their harness routes are the production
-// adapter path's own V1 routes (D3).
+// declared unconditionally (D3).
 func TestOpencodeActionSurface_SessionVerbsDeclared(t *testing.T) {
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusNoContent})
 	_, actions := opencodeActionSurface(probeClient(), "pw")
@@ -619,8 +434,8 @@ func TestWithDiskNotice(t *testing.T) {
 // TestOpencodeActor_Send_InjectsDiskNotice: the sync Act send carries the
 // notice on the wire.
 func TestOpencodeActor_Send_InjectsDiskNotice(t *testing.T) {
-	stub := withStubHarness(t, nil)
-	actor := opencodeActor{password: "pw", agentKey: "agentID"}
+	f := newFake2xAgent(t)
+	actor := opencodeActor{password: fake2xPassword, agentKey: "agentID"}
 	withStubbedPodDiskUsage(t, 96, 100, nil)
 
 	_, err := actor.Act(context.Background(), "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Send{
@@ -628,45 +443,25 @@ func TestOpencodeActor_Send_InjectsDiskNotice(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	reqs := stub.recorded()
-	require.Len(t, reqs, 1)
-	var body struct {
-		Parts []struct {
-			Text string `json:"text"`
-		} `json:"parts"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(reqs[0].Body), &body))
-	require.Len(t, body.Parts, 1)
-	assert.True(t, strings.HasPrefix(body.Parts[0].Text, "System notice:"),
-		"the disk notice rides the Act send text: %q", body.Parts[0].Text)
-	assert.Contains(t, body.Parts[0].Text, "hello")
+	require.Equal(t, 1, f.promptCount())
+	text, ok := f.promptText(f.promptOrder[0])
+	require.True(t, ok)
+	assert.True(t, strings.HasPrefix(text, "System notice:"),
+		"the disk notice rides the Act send text: %q", text)
+	assert.Contains(t, text, "hello")
 }
 
 // TestOpencodeAdmitter_Admit_InjectsDiskNotice: the outbox Deliver path
 // carries the same notice.
 func TestOpencodeAdmitter_Admit_InjectsDiskNotice(t *testing.T) {
-	var gotText string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if len(body.Parts) > 0 {
-			gotText = body.Parts[0].Text
-		}
-		_, _ = w.Write([]byte(`{"info":{"id":"msg_x"}}`))
-	}))
-	t.Cleanup(srv.Close)
-	orig := agentAddrAtomic.Load()
-	t.Cleanup(func() { agentAddrAtomic.Store(orig) })
-	agentAddrAtomic.Store(srv.URL)
+	f := newFake2xAgent(t)
 	withStubbedPodDiskUsage(t, 96, 100, nil)
 
-	a := opencodeAdmitter{password: "pw"}
+	a := opencodeAdmitter{password: fake2xPassword}
 	_, err := a.Admit(context.Background(), "ses_1", "msg_ob_1", "hello", "", time.Time{})
 	require.NoError(t, err)
+	gotText, ok := f.promptText("msg_ob_1")
+	require.True(t, ok)
 	assert.True(t, strings.HasPrefix(gotText, "System notice:"),
 		"the disk notice rides the delivered text: %q", gotText)
 	assert.Contains(t, gotText, "hello")
