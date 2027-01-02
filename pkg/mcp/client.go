@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,6 +81,43 @@ type APIClient interface {
 	DeleteCredential(ctx context.Context, credentialID string) error
 	BindCredential(ctx context.Context, workspaceID string, credentialIDs []string) error
 
+	// GetBedrockStatus reports the platform's Bedrock-via-IRSA
+	// configuration (follow-up to #2444 — "configurable via
+	// UX/API/MCP/SDK"). Admin-only: backed by
+	// GET /api/v1/admin/bedrock/status (api/internal/handlers/bedrock_status.go).
+	// A non-admin caller gets the same 403 the REST route itself would
+	// return — this tool does not loosen that guard, it proxies it.
+	GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, error)
+
+	// GetBedrockCandidateModels and SetOrgBedrockModels are the write
+	// half of Bedrock configurability (this task, 2026-12-23): an org
+	// admin can narrow — never widen beyond — the platform's real,
+	// CDK/IAM-derived Bedrock model set for their org. Backed by
+	// GET /api/v1/orgs/:id/policies/bedrock-models and the existing
+	// PUT /api/v1/orgs/:id/policies/allowed_models (which now validates
+	// any Bedrock-shaped entry against that same candidate list — see
+	// api/internal/handlers/policies.go's rejectedBedrockModelIDs).
+	// SetOrgBedrockModels does NOT invent a second write mechanism: it
+	// is a thin, Bedrock-flavored convenience over the generic org
+	// policy PUT, so the two can never drift from each other by
+	// construction.
+	GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error)
+	SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error
+
+	// ListHarnesses and SetEnabledHarnesses back the harness_list /
+	// harness_enabled_set tools (tsk-torrid-sapling-kicks).
+	// ListHarnesses reads GET /api/v1/harnesses (any authenticated
+	// caller): every registry harness with enabled/locked flags and the
+	// read-failure fallback flag. SetEnabledHarnesses writes the FULL
+	// enabled list through the existing generic admin settings PUT
+	// (PUT /api/v1/admin/settings/harness.enabled — no second write
+	// path; the server's schema validation rejects unknown ids with a
+	// 400 naming the valid ones). The admin settings surface answers a
+	// non-admin with 404 (AdminGuard hides it); that is reported as
+	// ErrPlatformAdminRequired (a 403-class error), never as "not found".
+	ListHarnesses(ctx context.Context) (*HarnessCatalogResp, error)
+	SetEnabledHarnesses(ctx context.Context, enabled []string) error
+
 	// Model management
 	ListModels(ctx context.Context, workspaceID string) (json.RawMessage, error)
 	SetModel(ctx context.Context, workspaceID, model string) error
@@ -149,7 +187,7 @@ type APIClient interface {
 	BoardRearmStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
 	BoardDeposeStory(ctx context.Context, taskID string, ptr board.SalvagePointer, requestID string) (json.RawMessage, error)
 	BoardPauseStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
-	BoardResumeStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error)
+	BoardResumeStory(ctx context.Context, taskID, requestID string, rerun bool) (json.RawMessage, error)
 	BoardDeleteStory(ctx context.Context, taskID string, reconnect bool) (json.RawMessage, error)
 	BoardImportPlan(ctx context.Context, projectID string, body BoardPlanBody) (json.RawMessage, error)
 	BoardAddDependency(ctx context.Context, taskID, dependsOn, requestID string) (json.RawMessage, error)
@@ -240,6 +278,42 @@ type CredentialResp struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+// BedrockStatusResp mirrors api/internal/handlers.BedrockStatusResponse —
+// the dedicated Bedrock-via-IRSA status contract. Duplicated here rather
+// than imported because the MCP server binary deliberately does not
+// depend on api/internal/handlers (same separation this file already
+// keeps for every other response type); kept in sync by
+// TestBedrockStatusTool_RespShapeMatchesHandler
+// (pkg/mcp/bedrock_status_tool_test.go).
+type BedrockStatusResp struct {
+	Enabled          bool     `json:"enabled"`
+	CredentialSeeded bool     `json:"credentialSeeded"`
+	Region           string   `json:"region,omitempty"`
+	RoleARN          string   `json:"roleARN"`
+	ModelAllowlist   []string `json:"modelAllowlist"`
+	Slug             string   `json:"slug,omitempty"`
+}
+
+// HarnessCatalogResp is the harness catalog GET /api/v1/harnesses
+// answers — the API's own pkg/types shape (no mirror to drift).
+type HarnessCatalogResp = types.HarnessCatalog
+
+// ErrPlatformAdminRequired is returned when an admin-only write is
+// refused because the caller is not a platform admin.
+var ErrPlatformAdminRequired = errors.New("API error 403: forbidden — this action requires the platform admin role")
+
+// BedrockCandidateModelsResp mirrors
+// api/internal/handlers.BedrockCandidateModelsResponse — same
+// duplication rationale as BedrockStatusResp above. AllowedSubset is a
+// pointer so nil (no allowed_models policy set — unrestricted) is
+// distinguishable from an empty-but-present slice (org explicitly
+// disabled every model).
+type BedrockCandidateModelsResp struct {
+	Candidates    []string  `json:"candidates"`
+	AllowedSubset *[]string `json:"allowedSubset,omitempty"`
+	Restricted    bool      `json:"restricted"`
 }
 
 // --- Request/response body types (US-46.9: typed request structs) ---
@@ -982,6 +1056,75 @@ func (c *HTTPClient) BindCredential(ctx context.Context, workspaceID string, cre
 	return c.doJSON(ctx, http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/bindings", body, nil)
 }
 
+// GetBedrockStatus calls the dedicated, admin-only Bedrock-via-IRSA
+// status endpoint. See the APIClient interface doc comment above.
+func (c *HTTPClient) GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, error) {
+	var resp BedrockStatusResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/admin/bedrock/status", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// GetBedrockCandidateModels calls the org-scoped Bedrock candidate-list
+// endpoint (this task, 2026-12-23). See the APIClient interface doc
+// comment above.
+func (c *HTTPClient) GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error) {
+	if err := validateID(orgID, "org_id"); err != nil {
+		return nil, err
+	}
+	var resp BedrockCandidateModelsResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/orgs/"+orgID+"/policies/bedrock-models", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// SetOrgBedrockModels writes the org's Bedrock model subset via the
+// existing, generic org-policy PUT (allowed_models) — see the
+// interface doc comment above for why this does not invent a second
+// write mechanism. The real validation (reject a model ID outside the
+// CDK-derived allowlist) lives server-side in
+// api/internal/handlers/policies.go; a 400 from that validation
+// surfaces here as this call's error, carrying the server's
+// {"error", "rejected"} body text.
+func (c *HTTPClient) SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error {
+	if err := validateID(orgID, "org_id"); err != nil {
+		return err
+	}
+	if modelIDs == nil {
+		modelIDs = []string{}
+	}
+	return c.doJSON(ctx, http.MethodPut, "/api/v1/orgs/"+orgID+"/policies/allowed_models", modelIDs, nil)
+}
+
+// ListHarnesses reads the harness catalog (any authenticated caller).
+func (c *HTTPClient) ListHarnesses(ctx context.Context) (*HarnessCatalogResp, error) {
+	var resp HarnessCatalogResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/harnesses", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// SetEnabledHarnesses writes the full enabled list via the generic
+// admin settings PUT. See the APIClient doc comment for the 404 → 403
+// mapping (AdminGuard's hidden-route posture).
+func (c *HTTPClient) SetEnabledHarnesses(ctx context.Context, enabled []string) error {
+	if enabled == nil {
+		enabled = []string{}
+	}
+	status, _, err := c.doRequestRaw(ctx, http.MethodPut, "/api/v1/admin/settings/harness.enabled",
+		map[string]any{"value": enabled})
+	if err != nil {
+		if status == http.StatusNotFound || status == http.StatusForbidden {
+			return ErrPlatformAdminRequired
+		}
+		return err
+	}
+	return nil
+}
+
 // --- Model management ---
 
 func (c *HTTPClient) ListModels(ctx context.Context, workspaceID string) (json.RawMessage, error) {
@@ -1432,6 +1575,13 @@ type boardLifecycleBody struct {
 	RequestID string `json:"requestId,omitempty"`
 }
 
+// boardResumeBody mirrors the REST boardResumeRequest (the lifecycle
+// body plus the explicit re-run lever past the merged-PR hold).
+type boardResumeBody struct {
+	RequestID string `json:"requestId,omitempty"`
+	Rerun     bool   `json:"rerun,omitempty"`
+}
+
 // boardActivateBody mirrors the REST boardActivateRequest.
 type boardActivateBody struct {
 	AcknowledgeInactiveDeps bool   `json:"acknowledgeInactiveDeps"`
@@ -1459,11 +1609,11 @@ func (c *HTTPClient) BoardPauseStory(ctx context.Context, taskID, requestID stri
 	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/pause", boardLifecycleBody{RequestID: requestID})
 }
 
-func (c *HTTPClient) BoardResumeStory(ctx context.Context, taskID, requestID string) (json.RawMessage, error) {
+func (c *HTTPClient) BoardResumeStory(ctx context.Context, taskID, requestID string, rerun bool) (json.RawMessage, error) {
 	if err := validateID(taskID, "task_id"); err != nil {
 		return nil, err
 	}
-	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/resume", boardLifecycleBody{RequestID: requestID})
+	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/tasks/"+taskID+"/resume", boardResumeBody{RequestID: requestID, Rerun: rerun})
 }
 
 func (c *HTTPClient) BoardImportPlan(ctx context.Context, projectID string, body BoardPlanBody) (json.RawMessage, error) {

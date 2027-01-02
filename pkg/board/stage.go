@@ -18,9 +18,11 @@ import (
 
 // stage.go — the stage machine (design §4.1 "Stage semantics"):
 // backlog → in_progress → in_review → done is forward-moving under worker
-// control, with exactly one enumerated backward transition — in_review →
-// in_progress (the review bounce or RC2 closed-unmerged drift; both are
-// re-claim-class writes). pending_input is enterable from in_progress/
+// control, with two backward transitions out of in_review: the manager
+// bounce (in_review → in_progress, a re-claim-class write) and the
+// requeue (in_review → backlog — a reviewer's fail verdict or RC2's
+// closed-unmerged drift; requeue.go, owner decision 2026-12-30: nothing
+// minted, the next claim passes the normal gates). pending_input is enterable from in_progress/
 // in_review and from the claim path (escalation); its exits are
 // manager-surface-only human writes and are the ONE attempts reset.
 //
@@ -55,7 +57,7 @@ func (s *Service) MoveStage(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", ref); err != nil {
 		return nil, err
 	}
 	// Stage-persona claim-then-spawn (owner directive 2026-10-24):
@@ -107,12 +109,148 @@ func structMap(r moveStageResult) map[string]any {
 	}
 }
 
+// --- The pending_input usability seam (tsk-smooth-myriad-remembers) ---
+//
+// The 2026-12-16 live diagnosis: a worker's own flag-op (board_move_stage
+// toStage=pending_input) froze its routes — the forward writes and the
+// verdict refuse on a flagged row, and the exits are manager-grade by
+// design — and NONE of the clear paths was discoverable from the frozen
+// state without reading this file (multiple turns spent exploring). The
+// fix is threefold:
+//
+//  1. THE RETAINED RESUME PATH (retractionEligible + the retraction
+//     arm): the SETTER's own un-freeze route. A worker-set flag
+//     (pending_origin='worker') with the live claim token and a
+//     same-stage move clears the flag IN PLACE — claim, lease,
+//     identity, and attempts untouched, no re-claim mint, the real
+//     stage never moves. The setter keeps its resume path; the flag-op
+//     can no longer freeze the routes its setter would need to
+//     un-freeze. The manager exits (the re-claim / re-queue, the ONE
+//     attempts reset) stay manager-only — the human's judgment paths
+//     are untouched, and the worker-exit denial holds for them.
+//  2. THE EXIT NAMED AT EVERY FROZEN EDGE (pendingInputExitProse + the
+//     refusal details below): the read edge carries pendingInputExit on
+//     every flagged row (board_read / board_list and every write echo),
+//     and every frozen-route refusal names the clear paths — discovery
+//     no longer requires the source.
+//  3. THE ORIGIN PROVENANCE (pendingFlagOriginForSurface + migration
+//     000068): the flag-op stamps WHO set it — the worker surface
+//     'worker', every other surface 'manager' — so the retraction stays
+//     scoped to the worker's OWN questions (a manager-set park is not
+//     the worker's to withdraw). The pre-fix arms stamped 'worker' for
+//     every surface, making the setter class unreadable.
+
+// pendingInputExitProse is the read edge's frozen-state exit note (the
+// Task.PendingInputExit field content). ONE definition: the read field
+// and the refusals name the SAME paths in the SAME words — a frozen
+// worker sees one story everywhere it looks.
+const pendingInputExitProse = "pending_input is set — the row's routes are frozen until the flag clears. YOUR OWN retraction (worker-set flag, your claim token live): worker-surface board_move_stage back to the row's stage clears the flag in place — claim, lease, attempts untouched, work resumes. THE MANAGER EXITS (any in-workspace session): a claim-token-less board_move_stage (it rides the manager-grade surface) to in_progress (the resume re-claim — fresh claim, attempts reset) or backlog (the re-queue). This note renders in board_read's pendingInputExit field; verdict and done routes unlock once the flag clears."
+
+// decoratePendingInputExit stamps the frozen-state exit note on a
+// flagged row (pure, idempotent — every read edge calls it; an unset
+// flag clears the field so a stale copy never carries it).
+func decoratePendingInputExit(t *Task) {
+	if t == nil {
+		return
+	}
+	if t.PendingInput {
+		t.PendingInputExit = pendingInputExitProse
+	} else {
+		t.PendingInputExit = ""
+	}
+}
+
+// pendingInputFrozenRefusal is the GuardStage detail for a
+// non-enumerated move on a flagged row: the frozen state names the
+// clear paths instead of a bare "not enumerated" (the evidence's
+// discovery hole — the pre-fix refusal named nothing).
+func pendingInputFrozenRefusal(from, to string) string {
+	return "the row is pending_input-flagged — its routes are frozen except the clear paths (the worker-setter's same-stage retraction; the manager-grade claim-token-less board_move_stage to in_progress or backlog — the read edge's pendingInputExit field names them): " +
+		from + "→" + to + " is not enumerated while the flag is set"
+}
+
+// pendingInputWorkerExitRefusalDetail — the worker-surface exit denial
+// (GuardManagerSurface). The pre-fix text named the manager route
+// without naming the targets or the setter's own retraction; a frozen
+// worker reading ONLY this refusal could not act on it.
+const pendingInputWorkerExitRefusalDetail = "pending_input exits are human or manager decisions (the worker surface is denied): the manager exits are the claim-token-less board_move_stage to in_progress (the resume re-claim) or backlog (the re-queue); YOUR OWN in-place retraction is the worker-surface board_move_stage back to the row's stage while your claim token is still live (worker-set flags only) — board_read's pendingInputExit field names all the paths"
+
+// pendingInputRetractTokenRefusalDetail — the retraction attempted
+// without the row's live claim token (the setter's retained capability
+// is token-keyed; a stale/foreign token is not the setter).
+const pendingInputRetractTokenRefusalDetail = "the pending_input retraction requires the row's live claim token — the setter's retained resume path; re-read the story with board_read (a 409 claim_token means the claim is no longer yours)"
+
+// pendingFlagOriginForSurface stamps the flag-op's origin by SETTER
+// CLASS: the worker surface's flag is the worker's own question
+// ('worker' — retraction-eligible); every other surface (the REST/UI
+// drag, the manager-grade agent surface) is a manager park ('manager' —
+// manager exits only). Migration 000068 admits the value.
+func pendingFlagOriginForSurface(surface string) string {
+	if surface == SurfaceAgent {
+		return PendingOriginWorker
+	}
+	return PendingOriginManager
+}
+
+// retractionEligible reports whether THIS actor's move on THIS flagged
+// row is the setter's in-place retraction: the worker surface, a
+// worker-set flag, and a same-stage target (the flag-op's own stage —
+// the real stage never moves). The token requirement rides the park's
+// own shape: a CLAIMED park (in_progress) is undone by its live claim
+// holder — the token is the setter's retained authority; a REVIEW-stage
+// park carries no token (the forward exit cleared the claim before the
+// flag rode — the 2026-12-16 incident's own shape: the route to done
+// frozen by a flag set from review), so there is nothing to match and
+// the worker surface's same-stage move IS the undo. THE AUTHORSHIP
+// WALL (the §4.2 boundary at the retraction edge): the retraction is
+// the WORKER-AUTHORED flag's undo — the flag-op's bare raise
+// (wait_reason NULL) and the worker's own declared wait; a
+// coupling-composed reason (the sweep's pending-permission/question
+// raise, the composer's stable prefix) is the PLATFORM's wait on the
+// worker's session — a delegated worker is not the human the exit
+// exists for (#1832 §4.2), and the sweep's own resume arm (the
+// composer-prefix clear) is the coupling raise's path back. Everything
+// else on a flagged row keeps the enumerated machine's shape.
+func retractionEligible(cur *Task, actor Actor, toStage string) bool {
+	if !cur.PendingInput || toStage != cur.Stage {
+		return false
+	}
+	if actor.Surface != SurfaceAgent {
+		return false
+	}
+	if cur.PendingOrigin == nil || *cur.PendingOrigin != PendingOriginWorker {
+		return false
+	}
+	if couplingComposedWaitReason(cur) {
+		return false
+	}
+	if cur.ClaimToken != "" && (actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken) {
+		return false
+	}
+	return true
+}
+
+// couplingComposedWaitReason reports whether the row's wait_reason is
+// the pending-coupling's own composed prose — the stable composer
+// prefix (pendingWaitReasonPrefix), the #2203 single definition the
+// refresh/resume predicates already share. The sweep raises its
+// pending-permission/question waits with that prefix and origin
+// 'worker' (the question is the worker session's own — the harness
+// holds ITS pending ask); the authorship prefix, not the origin, is
+// what separates the coupling's raises from the worker-authored flags
+// the retraction exists to un-freeze.
+func couplingComposedWaitReason(cur *Task) bool {
+	return cur.WaitReason != "" && strings.HasPrefix(cur.WaitReason, pendingWaitReasonPrefix)
+}
+
 // moveStageTx performs one guarded transition inside tx. The row is
 // locked and re-read (server arbitration): a raced write sees the fresh
 // stage and fails cleanly. entryPersona is the target stage's resolved
 // persona for a persona-bearing ENTRY (→in_review today); non-nil, the
 // transition mints the persona claim in the same statement set and the
-// returned nudge spawns the persona worker post-commit.
+// returned nudge spawns the persona worker post-commit. A fail verdict
+// never reaches this function: it re-queues through verdictRequeueTx
+// (requeue.go); RecordVerdict's approve rides the →done arms here.
 // nolint:gocyclo — the stage machine's arbitration is one transactional
 // unit: the enumerated-transition table, the token/pause/pending_input
 // guards, and the slot gate share the locked row-read; extracting guards
@@ -128,6 +266,18 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	from := cur.Stage
 	res := moveStageResult{TaskID: taskID, FromStage: from, RequestedTo: toStage}
 
+	// A token the row no longer holds that a platform reap took
+	// (claim_reaped.go): the worker gets the typed answer — when, why,
+	// what next — never the machine's "not enumerated" for whatever
+	// stage the re-queue left the row in.
+	if actor.ClaimToken != "" && actor.ClaimToken != cur.ClaimToken {
+		if g, gerr := claimReapedGuard(ctx, txQ{tx}, cur.ID, cur.ShortID, actor.ClaimToken); gerr != nil {
+			return res, nudge{}, gerr
+		} else if g != nil {
+			return res, nudge{}, g
+		}
+	}
+
 	// The pending_input (flag) exits are manager-surface-only for WORKERS
 	// (a delegated worker is not the human the exit exists for; its token
 	// does not unlock self-exit). #1832 WS2: the pod seam's
@@ -136,8 +286,38 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// ruling 2026-10-27 / tsk-copper-refectory-generates) is a manager
 	// surface; the ordinary-worker rule is unchanged. 000050: the flag
 	// replaces the stage — the guard keys on the flag, not the stage.
+	// THE SETTER'S RETAINED RESUME PATH (tsk-smooth-myriad-remembers):
+	// the worker's OWN flag-op must not freeze the routes its setter
+	// needs to un-freeze — a worker-set flag (pending_origin='worker')
+	// and a same-stage move is the in-place RETRACTION (the arm below),
+	// not an exit: it clears the flag with claim, lease, and attempts
+	// untouched. The token requirement rides the park's shape: a CLAIMED
+	// park (in_progress) demands the live claim token (the setter's
+	// retained authority); the REVIEW-stage park carries no token (the
+	// forward exit cleared the claim before the flag rode — the
+	// incident's own shape) and needs none. Every other worker-surface
+	// move on a flagged row stays denied — the refusal NAMES the clear
+	// paths (the 2026-12-16 freeze cost multiple discovery turns because
+	// nothing did). A token mismatch on the claimed retraction shape is
+	// the claim_token class: the retained path is the SETTER's
+	// capability.
 	if cur.PendingInput && actor.Surface == SurfaceAgent {
-		return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: "pending_input exits are human or manager decisions (the worker surface is denied; the manager route — board_move_stage without a claim token — is the agent-manager surface)"}
+		if retractionEligible(cur, actor, toStage) {
+			// the retraction — fall through to the machine (THE predicate
+			// owns the arbitration — review r0 finding 2: one predicate,
+			// no hand-inlined twins to drift: surface + origin + same-stage
+			// + the park's own token shape)
+		} else if toStage == from && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker &&
+			!couplingComposedWaitReason(cur) && cur.ClaimToken != "" {
+			// the retraction's shape with the wrong token (a worker-authored
+			// flag — the authorship wall excluded): the retained path is the
+			// SETTER's capability, token-keyed — the claim_token class, not
+			// the surface wall. A coupling-composed reason NEVER lands here:
+			// it is not the setter's shape at all (the surface wall below).
+			return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
+		} else {
+			return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: pendingInputWorkerExitRefusalDetail}
+		}
 	}
 
 	// #1747 pause-must-pause: FORWARD stage-writes refuse on a
@@ -153,7 +333,8 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	}
 
 	// Enumerated-transition check FIRST (an illegal drag reports its own
-	// class regardless of the token), then the claim-token guard for the
+	// class regardless of the token — except a REAPED token, answered
+	// claim_reaped above, which wins the class), then the claim-token guard for the
 	// legal in-flight writes (§4.2): manager surfaces hold no token — an
 	// optimistic drag on a claimed row snaps back. 000050: pending_input
 	// is a flag-op alias, not a stored stage — a FLAGGED row (real stage
@@ -181,7 +362,21 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	if cur.PendingInput {
 		fromKey = StagePendingInput // the flag rides the real stage; exits address the alias
 	}
-	if !legal[[2]string{fromKey, toStage}] {
+	// The setter's retraction pair (tsk-smooth-myriad-remembers): a
+	// same-stage move on a flagged row is the in-place flag undo — legal
+	// beyond the static table (the flag-op's own stage was never a
+	// target; the retraction addresses it). Eligibility (surface / token
+	// / origin) was already arbitrated in the policy block above — an
+	// ineligible caller never reaches this line on the pair. The SAME
+	// predicate owns both arbitrations (review r0 finding 2).
+	retractionPair := retractionEligible(cur, actor, toStage)
+	if !legal[[2]string{fromKey, toStage}] && !retractionPair {
+		if cur.PendingInput {
+			// 000050 + the usability fix: a frozen row's refusal NAMES the
+			// clear paths — never a bare "not enumerated" (the evidence's
+			// discovery hole).
+			return res, nudge{}, &GuardError{Code: GuardStage, Detail: pendingInputFrozenRefusal(from, toStage)}
+		}
 		return res, nudge{}, &GuardError{Code: GuardStage, Detail: "stage transition " + from + "→" + toStage + " is not enumerated in the machine"}
 	}
 	// 000050 parity on the token guard: the old flag-exit writes moved
@@ -273,23 +468,40 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// dress: every flag-set stamps wait_on='user' (migration 000060)
 		// and clears any prior wait_reason (an event-wait converting to
 		// the flag leaves its prose behind — the flag's reason is the
-		// next declaration's to state).
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
+		// next declaration's to state). The ORIGIN stamps the SETTER CLASS
+		// (tsk-smooth-myriad-remembers): 'worker' for the worker surface
+		// (its own question — the in-place retraction stays its exit),
+		// 'manager' for every other surface (the manager's park keeps its
+		// manager-only exits; migration 000068 admits the value).
+		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
+		// THE PER-EPISODE RAISE EPOCH (review r0 finding 1): the
+		// retraction made flag→retract→re-flag a same-attempts worker
+		// cycle — the attempts-keyed deterministic event id replayed the
+		// first raise's, recordEventTx's ON CONFLICT DO NOTHING dropped
+		// the second question, and the subscribed question wake silently
+		// never minted. The epoch (incremented at EVERY raise, never
+		// reset — migration 000069) is the per-episode uniqueness
+		// dimension: no raise's question is ever swallowed.
+		var flagEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL,
+				pending_flag_epoch=pending_flag_epoch+1, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input
+			RETURNING pending_flag_epoch`, taskID, from, flagOrigin).Scan(&flagEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
+			}
 			return res, nudge{}, err
-		}
-		if tag.RowsAffected() == 0 {
-			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
 		// The committed question rides post-commit publication (§4.6): a
 		// discarded recordEventTx result commits a row the event plane
 		// never sees — the matcher never hears the flag, the subscribed
 		// question wake never mints (the e2e pin's first CI exposure). A
-		// replayed id (no row, no view) publishes nothing.
-		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+		// replayed id (no row, no view) publishes nothing. The payload's
+		// origin is the SETTER class (see the arm's head comment).
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts)+":"+itoa(flagEpoch), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
 		}
@@ -297,64 +509,47 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		resulting = from // the stage is unchanged; the flag rides it
 
 	case from == StageInReview && toStage == StageInProgress && !cur.PendingInput:
-		// The bounce (#1959): re-claim for the ORIGINAL IMPLEMENTER —
+		// The MANAGER bounce (#1959; a drag or a claim-token-less
+		// board_move_stage): re-claim for the ORIGINAL IMPLEMENTER —
 		// fresh token + lease minted in the same statement, flag=false
 		// (its 429 never decrements), attempts unchanged, and
 		// assignee_session stamped with the implementer IN the mint
-		// (never a token-less in_progress row — the identity is known,
-		// not awaited from an async stamp). The re-dispatch turn is
+		// (never a token-less in_progress row). The re-dispatch turn is
 		// delivered to the implementer's EXISTING session post-commit
-		// (nudge.redispatch); a gone/unresponsive original (never-turned,
-		// delivery failure, or no captured identity) falls back to a
-		// fresh-implementer spawn. The pre-#1959 guard — refuse on
-		// assignee_session == "" — read the LIVE-CLAIM identity, which
-		// the reviewer lifecycle empties for the whole mint→stamp window
-		// (the live refusals: prompt reviewers verdict before their own
-		// async stamp lands); it is gone: the bounce's identity input is
-		// implementer_session (captured at the forward exit, preserved
-		// through the review lifecycle). A paused row still refuses the
-		// MINT (#1747: no re-entry while paused).
+		// (nudge.redispatch); a gone/unresponsive original falls back to
+		// a fresh-implementer spawn. A fail VERDICT no longer lands here
+		// (owner decision 2026-12-30, tsk-torrid-pulley-types): it
+		// re-queues the story to backlog (requeue.go). A paused row
+		// refuses the MINT (#1747: no re-entry while paused).
 		//
 		// #2265 M1 (§3.6): the bounce ends the REVIEWER's claim — its
 		// session (the row's assignee at bounce time, when distinct from
 		// the implementer the mint just re-stamped) is an archive
-		// candidate; the implementer's fresh bounce claim keeps the
-		// implementer census-alive (and in the legacy no-persona shape —
-		// assignee IS the implementer — the distinction collapses and
-		// the census simply answers "live": nothing archives).
+		// candidate.
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
-		// SLOT GATE (slots.go): the bounce re-claim is a story-claim mint —
-		// it consumes a project slot and passes the gate like every other
-		// mint site. Over-cap is a LOUD refusal (this is a live human
-		// decision — the reviewer's directive is never silently swallowed):
-		// the row stays in_review with its reviewer claim intact, and the
-		// bounce re-fires when a story completes and frees a slot.
+		// SLOT GATE (slots.go): the bounce re-claim is a story-claim
+		// mint and passes the gate like every other mint (no exemption).
+		// Over-cap is a LOUD 409 to the live caller, which retries; the
+		// row stays in_review with its reviewer claim intact.
 		blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
 		if gerr != nil {
 			return res, nudge{}, gerr
 		}
 		if blocked {
-			slog.WarnContext(ctx, "board: bounce re-claim refused — slot gate (the row stays in_review; the bounce re-fires when a slot frees)",
+			slog.WarnContext(ctx, "board: manager bounce re-claim refused — slot gate (the row stays in_review; retry when a slot frees)",
 				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
-			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes)"}
+			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the manager bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes, or record a fail verdict — it re-queues the story to backlog ahead of never-started work)"}
 		}
-		// The dead-implementer fallback (the review-lane lease-hold
-		// ruling): a re-claim minted for a PROVABLY dead implementer is a
-		// workerless claim — its lease lapses through the full ladder and
-		// the row wedge-terminalizes on a timer (the 2026-12-14 finding's
-		// exact production shape). A gone target falls back to the fresh
-		// spawn arm: a born-alive worker serves the re-claim.
+		// Implementer affinity — the SAME rule as a re-queued claim
+		// (requeue.go, implementerAffinity): resume the original
+		// implementer unless it is provably gone; otherwise a fresh
+		// spawn, which is simply the normal path.
 		imp := bounceImplementer(cur)
 		origImp := imp
-		if imp != "" {
-			var bws string
-			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, bws, imp) {
-				slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
-					"task_id", taskID, "implementer", imp)
-				imp = ""
-			}
+		if !s.implementerAffinity(ctx, txQ{tx}, gateWS, imp) {
+			imp = ""
 		}
 		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, imp, actor)
 		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
@@ -377,26 +572,86 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 
 	case from == StageInReview && toStage == StagePendingInput:
 		// FLAG SET from review (000050: flag-not-stage; row stays in_review).
-		// Typed dress: wait_on='user' (migration 000060).
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
+		// Typed dress: wait_on='user' (migration 000060). The origin
+		// stamps the SETTER CLASS — same rule as the in_progress arm
+		// above (the reviewer-persona surface is worker-class; a
+		// manager/REST set stamps 'manager').
+		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
+		// THE PER-EPISODE RAISE EPOCH, same as the in_progress arm above
+		// (review r0 finding 1 — migration 000069): the raise's epoch is
+		// the event id's per-episode uniqueness dimension.
+		var flagEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL,
+				pending_flag_epoch=pending_flag_epoch+1, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input
+			RETURNING pending_flag_epoch`, taskID, from, flagOrigin).Scan(&flagEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
+			}
 			return res, nudge{}, err
-		}
-		if tag.RowsAffected() == 0 {
-			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
 		// The question rides post-commit publication, same as the
 		// in_progress arm above (§4.6; the discarded result was the
-		// wake's silent hole).
-		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+		// wake's silent hole). The payload's origin is the SETTER class.
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts)+":"+itoa(flagEpoch), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
 		}
 		postNudge.events = append(postNudge.events, flagEvt)
 		resulting = from
+
+	case retractionEligible(cur, actor, toStage):
+		// THE SETTER'S RETRACTION (tsk-smooth-myriad-remembers): the
+		// worker-set flag's in-place clear — the resume path the flag-op
+		// retains for its setter. THE predicate owns the case shape
+		// (review r0 finding 2); eligibility was arbitrated in the
+		// policy block (surface + origin + the LIVE claim token); this
+		// arm is the write: the flag, its origin, and the typed-wait
+		// dress clear; the claim (token, lease, identity), the attempts
+		// ledger, and the real stage are untouched — no re-claim mint,
+		// no attempts reset, no transition row (the stage never moves).
+		// The event audits the undo (flag=false, retracted=true) —
+		// distinct from the exits' flagclear.
+		// The suspended clock resumes, never consumed: the park kept the
+		// claim's lease untouched while the RC1 scan excluded the flagged
+		// row — a long park would otherwise resume with a lapsed lease and
+		// the ladder would re-park the freshly un-frozen row within one
+		// sweep. The retraction call is the liveness proof: the CLAIMED
+		// park re-arms the lease and stamps progress; the REVIEW-stage
+		// park has no lease (the forward exit ended it) and keeps that
+		// shape. The stale nudge sentinel clears with the park (the
+		// manager exits clear it too — a stale sentinel on an unflagged
+		// row is the pre-#2203 wedge shape). The WHERE carries the ROW's
+		// claim token (NULL for the review park) — the authority was
+		// arbitrated in the policy block; the predicate is the
+		// server-arbitration against a raced row.
+		var parkToken *string
+		if cur.ClaimToken != "" {
+			parkToken = &cur.ClaimToken
+		}
+		var parkEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
+				nudge_id=NULL, nudged_at=NULL, updated_at=now(),
+				lease_expires_at=CASE WHEN claim_token IS NOT NULL THEN now()+make_interval(secs=>$4::float8) ELSE lease_expires_at END,
+				last_progress_at=CASE WHEN claim_token IS NOT NULL THEN now() ELSE last_progress_at END
+			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token IS NOT DISTINCT FROM $3
+			RETURNING pending_flag_epoch`,
+			taskID, from, parkToken, s.cfg.LeaseDuration.Seconds()).Scan(&parkEpoch)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already unflagged — server-arbitrated refusal"}
+			}
+			return res, nudge{}, err
+		}
+		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flagretract", taskID, cur.Attempts)+":"+itoa(parkEpoch), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": false, "retracted": true, "origin": PendingOriginWorker}); err != nil {
+			return res, nudge{}, err
+		}
+		resulting = from // the stage is unchanged; only the flag lifted
 
 	case cur.PendingInput && (toStage == StageBacklog || toStage == StageInProgress):
 		// FLAG CLEAR — the human exit (000050: the row's REAL stage was
@@ -455,7 +710,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			}
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog,
 				`claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
-				 claim_incremented_attempts=false, attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
+				 claim_incremented_attempts=false, attempts=0, review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
 		}
 
 	case (from == StageInProgress || from == StageInReview) && toStage == StageFailed:
@@ -640,7 +895,7 @@ func (s *Service) redispatchBounce(ctx context.Context, taskID, token, implement
 // findings whether it is re-dispatched or replaced.
 func bounceRedispatchText(t *Task, token string, verdicts []Verdict) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "BOARD BOUNCE RE-DISPATCH: your task %s failed review (verdict: fail) and was bounced back to in_progress.\n", t.ShortID)
+	fmt.Fprintf(&b, "BOARD BOUNCE RE-DISPATCH: your task %s failed review (verdict: fail) and is handed back to you (in_progress).\n", t.ShortID)
 	fmt.Fprintf(&b, "You are the ORIGINAL implementer — you hold the work's context. Address every outstanding finding below,\n")
 	fmt.Fprintf(&b, "then move the task back to in_review with evidence.\n\n")
 	fmt.Fprintf(&b, "Your FRESH claim token: %s (your prior token is void; this token authorizes your in-flight writes for this task only).\n\n", token)
@@ -737,51 +992,53 @@ func bounceImplementer(cur *Task) string {
 	return ""
 }
 
-// bounceImplementerGone reports whether the bounce's re-dispatch target
-// is PROVABLY dead — the review-lane lease-hold ruling's wedge-feeder
-// close (the 2026-12-14 finding): a bounce re-claim minted for a DEAD
-// implementer is a workerless claim nobody can serve; its lease lapses
-// through the full ladder (nudge → sentinel → wedge) and the row
-// terminalizes on a timer — the exact production shape (a merged,
-// reviewer-approved story failed purely on lease bookkeeping, then
-// auto-re-queued). When the target is provably gone the bounce falls
-// back to the fresh-implementer spawn arm (bounceTx with "") — a
-// BORN-ALIVE worker serves the re-claim and closes the work.
+// implementerGone reports whether an implementer-affinity target (the
+// manager bounce's re-dispatch, a re-queued story's next claim —
+// requeue.go) is PROVABLY gone, so the claim spawns fresh instead of
+// minting a workerless claim nobody can serve (the 2026-12-14 finding:
+// a claim minted for a dead implementer lapses through the full ladder
+// and wedge-terminalizes on a timer).
 //
-// Provably dead means the platform's own death evidence:
-//   - the session_index's durable death mark (#1882 — every
-//     platform-initiated delete writes it; a death-marked phrase still
-//     resolves through LookupSessionIDByPhrase, so the raw id is checked
-//     for BOTH identity forms), or
+// Provably gone means the platform's own evidence:
+//   - the session_index death mark (#1882) or archive marker (#2265 M1 —
+//     an archived worker is done with), for BOTH identity forms (raw id
+//     and phrase);
+//   - the durable tombstone (000073 — the delete tail hard-deletes the
+//     index row, the tombstone outlives it; the #1966 retainer's reap
+//     lands here);
 //   - the pod's record truth (the #2124 AssigneeDeathSource seam, when
 //     installed) reporting the record gone.
 //
-// An UNREGISTERED ref (no row at all) is NOT dead — resolution never
-// makes an id unaddressable (#1663), and the #1959 legacy retain
-// semantics keep their pinned shape for pre-registry rows. A consult
-// error degrades to not-dead (the re-dispatch proceeds; the ladder
-// still owns a genuinely-dead target's convergence).
-func (s *Service) bounceImplementerGone(ctx context.Context, ws, ref string) bool {
+// An UNREGISTERED ref with no tombstone is NOT gone — resolution never
+// makes an id unaddressable (#1663). A consult error degrades to
+// not-gone (the re-dispatch proceeds; its own delivery failure still
+// falls back to a fresh spawn — affinity is a preference, never a wait).
+//
+// q is the caller's Queryer: the callers hold a board-pool transaction
+// and pass txQ{tx} (#2535 class, pkg/lint/txacquire).
+func (s *Service) implementerGone(ctx context.Context, q Queryer, ws, ref string) bool {
 	if ws == "" || ref == "" {
 		return false
 	}
 	raw := ref
 	if shortid.IsShortIDForm(ref) {
-		var err error
-		raw, err = LookupSessionIDByPhrase(ctx, s.q(), ws, ref)
-		if err != nil || raw == "" {
-			return false // degraded posture: the ref stays addressable (#1663)
+		if r, err := LookupSessionIDByPhrase(ctx, q, ws, ref); err == nil && r != "" {
+			raw = r
 		}
 	}
 	var marked bool
-	if err := s.q().QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM session_index si
 			WHERE si.workspace_id = $1
-			  AND si.deleted_at IS NOT NULL
-			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))`,
+			  AND (si.deleted_at IS NOT NULL OR si.archived)
+			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))
+		    OR EXISTS (
+			SELECT 1 FROM session_tombstones st
+			WHERE st.workspace_id = $1
+			  AND (st.session_id = $2 OR lower(st.short_id) = lower($3)))`,
 		ws, raw, ref).Scan(&marked); err != nil {
-		slog.WarnContext(ctx, "board: bounce implementer death-mark consult failed — keeping the re-dispatch target",
+		slog.WarnContext(ctx, "board: implementer death-mark consult failed — keeping the affinity target",
 			"implementer", ref, "err", err.Error())
 		return false
 	}
@@ -899,7 +1156,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
-			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
+			review_rounds=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL
 		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())
 	if err != nil {
@@ -996,6 +1253,13 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// lease itself.
 	claimStage := (t.Stage == StageInProgress || (t.Stage == StageInReview && t.ClaimToken != "")) && !t.PendingInput
 	if !claimStage || actor.ClaimToken == "" || actor.ClaimToken != t.ClaimToken {
+		if actor.ClaimToken != t.ClaimToken {
+			if g, gerr := claimReapedGuard(ctx, s.q(), t.ID, t.ShortID, actor.ClaimToken); gerr != nil {
+				return HeartbeatResult{}, gerr
+			} else if g != nil {
+				return HeartbeatResult{}, g
+			}
+		}
 		return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "heartbeat requires a live claim (stage + token)"}
 	}
 	// RC-B S1 back-fill: a heartbeat is SUBSEQUENT EVIDENCE OF THE
@@ -1162,6 +1426,11 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			return HeartbeatResult{}, terr
 		}
 		if tag.RowsAffected() == 0 {
+			if g, gerr := claimReapedGuard(ctx, s.q(), t.ID, t.ShortID, actor.ClaimToken); gerr != nil {
+				return HeartbeatResult{}, gerr
+			} else if g != nil {
+				return HeartbeatResult{}, g
+			}
 			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved or its lease lapsed during the heartbeat — re-read the task (the token no longer arbitrates a live lease)"}
 		}
 	default:

@@ -115,6 +115,20 @@ type SessionListItem struct {
 	// suggestion candidates only (design 0066 §4.6) — internal, never
 	// serialized on the per-workspace list this type serves.
 	Workspace string `json:"-"`
+	// OrphanedAt is set on the rows of GET /workspaces/:id/sessions/orphaned
+	// (session anti-entropy S5): the time the reconcile pass confirmed a
+	// history-bearing row's session gone at the harness. Absent on the
+	// regular listing.
+	OrphanedAt *time.Time `json:"orphanedAt,omitempty"`
+}
+
+// SessionOrphanState is one session_index row's orphan bookkeeping
+// (session anti-entropy S5): Confirmations counts the reconcile passes
+// whose by-ID probe gave a definitive not-found verdict; OrphanedAt is
+// set once Confirmations reached the pass's threshold.
+type SessionOrphanState struct {
+	Confirmations int
+	OrphanedAt    *time.Time
 }
 
 // ActiveSessionsResponse is returned by GET /workspaces/:id/sessions/active.

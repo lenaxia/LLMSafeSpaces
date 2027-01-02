@@ -1,5 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { harnessesApi, type HarnessCatalog } from "../../api/harnesses";
 import { Button } from "../ui/Button";
 import { DEFAULT_HARNESS, FALLBACK_HARNESS_OPTIONS, harnessMeta } from "./harnessMeta";
 import { cn } from "../../lib/utils";
@@ -8,6 +10,13 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: string;
+  /** The workspace's phase (the listing's phase) — rendered
+   * pre-emptively at the choice (#2446): the picker opens on a
+   * parked-unbound workspace whose pod is built by the submit's own
+   * bind, so the workspace's state is visible where the choice
+   * happens, BEFORE the submit — never only as a post-failure error.
+   * Absent or Active renders nothing. */
+  phase?: string;
   /** Enabled harnesses for the workspace (harnessOptions on the
    * workspace listing) — the offer list, exactly as the server
    * renders it. */
@@ -18,6 +27,22 @@ interface Props {
    * sessions/new body — binding and session creation are atomic
    * server-side (the bind-once API story). */
   onSubmit: (harness: string) => void;
+}
+
+/**
+ * unavailableHarnesses — the harnesses harness.enabled lists that the
+ * platform's controller reports it cannot build (catalog `withheld`,
+ * with `buildable: false`). The server already drops them from the
+ * offer list and reports them `enabled: false`;
+ * the picker names them with the controller's reason so the omission is
+ * visible, never silent (tsk-crimson-tanker-endures: pi was offered but
+ * unbuildable on a single-container controller).
+ */
+export function unavailableHarnesses(catalog: HarnessCatalog | undefined, offer: string[]): { id: string; reason: string }[] {
+  if (!catalog) return [];
+  return catalog.harnesses
+    .filter((h) => h.withheld === true && h.buildable === false && !offer.includes(h.id))
+    .map((h) => ({ id: h.id, reason: h.unbuildableReason || "the platform's controller cannot build this harness" }));
 }
 
 /**
@@ -39,6 +64,7 @@ export function HarnessPickerDialog({
   open,
   onOpenChange,
   workspaceName,
+  phase,
   options,
   submitting,
   error,
@@ -47,6 +73,16 @@ export function HarnessPickerDialog({
   const offer = options && options.length > 0 ? options : FALLBACK_HARNESS_OPTIONS;
   const preselected = offer.includes(DEFAULT_HARNESS) ? DEFAULT_HARNESS : (offer[0] ?? DEFAULT_HARNESS);
   const [selected, setSelected] = useState<string>(preselected);
+  // The catalog read is best-effort: on any failure the picker still
+  // offers exactly the server's list, just without the unavailable note.
+  const { data: catalog } = useQuery({
+    queryKey: ["harness-catalog"],
+    queryFn: () => harnessesApi.list(),
+    enabled: open,
+    retry: false,
+    staleTime: 30_000,
+  });
+  const unavailable = unavailableHarnesses(catalog, offer);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
@@ -96,6 +132,26 @@ export function HarnessPickerDialog({
             entire lifetime — this choice cannot be changed later.
           </Dialog.Description>
 
+          {/* #2446: the workspace's phase at the choice, BEFORE the
+           * submit — a parked-unbound workspace (no pod until the
+           * bind) states the store-and-apply promise here: the choice
+           * binds now and applies when the workspace is ready. While
+           * the bind is in flight the same element carries the wait
+           * vocabulary; on failure the error class renders below and
+           * the phase text returns. */}
+          {phase && phase !== "Active" && (
+            <p
+              data-testid="harness-picker-phase"
+              data-phase={phase}
+              role="status"
+              className="mt-2 text-xs text-muted-foreground"
+            >
+              {submitting
+                ? "Binding your harness — waiting for the workspace"
+                : `Workspace is ${phase} — your choice binds now and applies when the workspace is ready.`}
+            </p>
+          )}
+
           <div
             role="radiogroup"
             aria-label="Harness"
@@ -133,6 +189,20 @@ export function HarnessPickerDialog({
               );
             })}
           </div>
+
+          {unavailable.length > 0 && (
+            <ul data-testid="harness-picker-unavailable" className="mt-3 flex flex-col gap-1">
+              {unavailable.map((u) => (
+                <li
+                  key={u.id}
+                  data-testid={`harness-picker-unavailable-${u.id}`}
+                  className="text-xs text-amber-700 dark:text-amber-400"
+                >
+                  {harnessMeta(u.id).name} is unavailable on this platform: {u.reason}
+                </li>
+              ))}
+            </ul>
+          )}
 
           <p aria-live="polite" className="sr-only" data-testid="harness-picker-announcement">
             Selected harness: {selected}

@@ -16,6 +16,7 @@ vi.mock("../api/workspaces", () => ({
     deleteWorkspace: vi.fn().mockResolvedValue({}),
     suspend: vi.fn().mockResolvedValue({}),
     getSessions: vi.fn().mockResolvedValue([]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 }),
     markSessionSeen: vi.fn().mockResolvedValue(undefined),
     ensureSession: vi.fn(),
     renameSession: vi.fn().mockResolvedValue(undefined),
@@ -103,9 +104,13 @@ describe("ChatPage — archived sessions are read-only (#1627)", () => {
   });
 
   it("hides the composer and shows the archived banner (history stays viewable)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-old", archived: true, title: "Old work", messageCount: 5, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderChat("/chat/ws-1/sess-old");
 
@@ -118,16 +123,20 @@ describe("ChatPage — archived sessions are read-only (#1627)", () => {
 
     // #1735: the sessions query feeds the shared sidebar cache (and its
     // Archived group) — the opted-in fetch is load-bearing here too.
-    expect(workspacesApi.getSessions).toHaveBeenCalledWith(
+    expect(workspacesApi.getSessionsWithTruthState).toHaveBeenCalledWith(
       "ws-1",
       { includeArchived: true },
     );
   });
 
   it("keeps the composer for a live session (archived absent)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-live", title: "Live work", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderChat("/chat/ws-1/sess-live");
 

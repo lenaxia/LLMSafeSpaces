@@ -1,32 +1,19 @@
 /**
- * Fold-driven stuck-session auto-abort tests (post US-69.10 hard cutover).
- *
- * The old D9/D10 evidence chain (the SSE busy/status dialect + the
- * the dialect. The new semantics (I12): the fold published by
- * useContractStream is projection-authoritative —
- *
- *   evidence = stuck question/permission tool as the last assistant part
- *              in history (toolState "running")
- *            + foldViewedSession.status === BUSY
- *            + foldViewedSession.pendingInputs.length === 0
- *            + no prompts in the provider store (pendingPromptCount 0)
- *            + a contract snapshot stamped AFTER this page started
- *              viewing the session (lastContractSnapshotAt >
- *              sessionMountedAt)
- *   dwell   = AUTO_ABORT_DWELL_MS (1500ms) → workspacesApi.abortSession
- *             → "Session was interrupted" banner + reconcile.
+ * The client never auto-aborts a session (design 0081 §3A). The former
+ * fold-driven stuck-session auto-abort decided "stuck" from cached
+ * history + a BUSY fold + empty pendingInputs + a 1.5s dwell — exactly
+ * the state right after a user answers a question — and killed the live
+ * turn (2026-12-27 rational-abbey-wiggles incident). These pins hold the
+ * removal: every former trigger shape leaves the turn alone. Stuck-on-
+ * lost-input recovery is agentd's, behind a revision-guarded check.
  *
  * All session state is driven through the mocked useContractStream: the
- * module-level `contractState` (the hook's return value) provides the
- * viewed session's fold snapshot, and `applySnapshot(...)` invokes the
- * captured onSnapshot callback to stamp lastContractSnapshotAt AFTER
- * mount. The platform stream (useEventStream) is captured but idle — it
- * carries no session state anymore.
+ * module-level `contractState` provides the viewed session's fold, and
+ * `applySnapshot(...)` invokes the captured onSnapshot callback.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, waitFor, act, screen, fireEvent } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { render, waitFor, act, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChatPage } from "./ChatPage";
 import { TooltipProvider } from "../components/ui";
@@ -37,7 +24,6 @@ import {
   EventType,
   PartType,
   SessionStatus,
-  InputKind,
 } from "../abi/llmsafespaces/abi/v1/contract_pb";
 import type { Event } from "../abi/llmsafespaces/abi/v1/contract_pb";
 import type { SessionSnapshot } from "../abi/llmsafespaces/abi/v1/abi_pb";
@@ -230,7 +216,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- Tests ---
 
-describe("Fold-driven auto-abort of sessions stuck on an input tool", () => {
+describe("No client auto-abort of sessions that look stuck on an input tool", () => {
   beforeEach(() => {
     capturedContractOptions = null;
     contractState = { seq: 0n, sessions: new Map() };
@@ -261,250 +247,51 @@ describe("Fold-driven auto-abort of sessions stuck on an input tool", () => {
     sendContractEvent(textPartEnd("p-ev", "streaming", sessionId));
   }
 
-  it("busy fold + stuck question tool + fresh snapshot without pendingInputs → abortSession after the dwell + interrupted banner", async () => {
+  // Design 0081 §3A (2026-12-27 rational-abbey-wiggles incident): the
+  // client never decides a session is stuck. Every shape the former
+  // client auto-abort fired on — including the just-answered question
+  // whose cached history still reads "running" — must leave the live
+  // turn alone. Each of these reddens against the auto-abort effect.
+  it("stuck-looking question tool + BUSY fold + no pendingInputs + fresh snapshot → NO client abort, no interrupted banner", async () => {
     const qc = makeQueryClient();
     await renderStuck(qc, "sess-stuck", stuckHistory(STUCK_QUESTION));
 
     armEvidence("sess-stuck");
 
-    await waitFor(
-      () => expect(abortMock()).toHaveBeenCalledWith("ws-1", "sess-stuck"),
-      { timeout: 5000 },
-    );
-    await waitFor(() =>
-      expect(screen.getByText(/session was interrupted/i)).toBeInTheDocument(),
-    );
+    // Well past the former 1500ms dwell.
+    await sleep(2800);
+    expect(abortMock()).not.toHaveBeenCalled();
+    expect(screen.queryByText(/session was interrupted/i)).toBeNull();
   }, 10000);
 
-  it("auto-aborts when the stuck tool is a permission (not just a question)", async () => {
+  it("stuck-looking permission tool → NO client abort", async () => {
     const qc = makeQueryClient();
     await renderStuck(qc, "sess-perm", stuckHistory(STUCK_PERMISSION));
 
     armEvidence("sess-perm");
 
-    await waitFor(
-      () => expect(abortMock()).toHaveBeenCalledWith("ws-1", "sess-perm"),
-      { timeout: 5000 },
-    );
-    await waitFor(() =>
-      expect(screen.getByText(/session was interrupted/i)).toBeInTheDocument(),
-    );
-  }, 10000);
-
-  it("abort failure still shows the interrupted banner and reconciles history", async () => {
-    abortMock().mockRejectedValue(new Error("network error"));
-    const qc = makeQueryClient();
-    await renderStuck(qc, "sess-abort-fail", stuckHistory(STUCK_QUESTION));
-
-    armEvidence("sess-abort-fail");
-
-    await waitFor(
-      () => expect(abortMock()).toHaveBeenCalledWith("ws-1", "sess-abort-fail"),
-      { timeout: 5000 },
-    );
-    // Even when abort fails, the banner must still appear.
-    await waitFor(() =>
-      expect(screen.getByText(/session was interrupted/i)).toBeInTheDocument(),
-    );
-  }, 10000);
-
-  it("does NOT abort when the fold carries the pending input (question is live in the projection)", async () => {
-    const qc = makeQueryClient();
-    await renderStuck(qc, "sess-live-fold", stuckHistory(STUCK_QUESTION));
-
-    // The fold is projection-authoritative: pendingInputs present means
-    // the question is still live — the tool is not stuck.
-    armEvidence("sess-live-fold", busyFold("sess-live-fold", [{
-      id: "q1",
-      sessionId: "sess-live-fold",
-      rootSessionId: "sess-live-fold",
-      kind: InputKind.QUESTION,
-      question: "Continue?",
-      header: "GitHub auth",
-      options: [{ label: "yes", description: "" }],
-      multiple: false,
-      custom: false,
-    }]));
-
-    // Longer than the 1500ms dwell — must not fire.
-    await sleep(2500);
+    await sleep(2800);
     expect(abortMock()).not.toHaveBeenCalled();
     expect(screen.queryByText(/session was interrupted/i)).toBeNull();
   }, 10000);
 
-  it("does NOT abort when a provider prompt is present (pendingPromptCount guard)", async () => {
-    promptStore.questions = [{
-      id: "q-live",
-      session_id: "sess-live-q",
-      questions: [{ question: "How to proceed?", header: "GitHub auth", options: [] }],
-    }];
+  it("the incident shape: a just-answered question (cached history still running, server says completed) → NO client abort", async () => {
     const qc = makeQueryClient();
-    await renderStuck(qc, "sess-live-q", stuckHistory(STUCK_QUESTION));
+    await renderStuck(qc, "sess-answered", stuckHistory(STUCK_QUESTION));
+    // The user answered: opencode completed the tool and the turn resumed,
+    // but this page's cached history has not refetched yet.
+    (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { id: "msg-user", role: "user", parts: [{ type: "text", text: "push to github" }] },
+      { id: "msg-asst", role: "assistant", parts: [{ type: "tool_use", text: STUCK_QUESTION, toolState: "completed" }] },
+    ]);
 
-    // Fold says BUSY with no pendingInputs, but the provider store has a
-    // live question (delivered outside this view's fold) — no abort.
-    armEvidence("sess-live-q");
+    armEvidence("sess-answered");
 
-    await sleep(2500);
+    await sleep(2800);
     expect(abortMock()).not.toHaveBeenCalled();
     expect(screen.queryByText(/session was interrupted/i)).toBeNull();
   }, 10000);
 
-  it("B — a user send during the dwell resets the anchor: the original deadline passes without an abort", async () => {
-    const qc = makeQueryClient();
-    await renderStuck(qc, "sess-send", stuckHistory(STUCK_QUESTION));
-
-    // Evidence holds; the dwell anchor is set at t0 with a 1500ms timer.
-    armEvidence("sess-send");
-
-    // Well inside the dwell, the user actively sends a message. The
-    // fold says the turn is mid-flight (the stuck session is BUSY) —
-    // the send goes to the QUEUE (the busy-session path; the provider
-    // map may read idle in this mock, but the pod projection is
-    // authority for the gate — the session-view resume fix's
-    // foldSaysViewedBusy leg), and handleSend drops the abort anchor on
-    // BOTH paths.
-    await sleep(1000);
-    const textarea = screen.getByRole("textbox");
-    await userEvent.type(textarea, "hello there");
-    // Re-query: async query resolution can re-render ChatView between the
-    // type and the keypress, detaching the earlier node.
-    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-    await waitFor(() => expect(messagesApi.queueMessage).toHaveBeenCalled());
-
-    // Past the ORIGINAL dwell deadline: handleSend dropped the abort
-    // anchor on the enqueue path too, so the armed timer was discarded (a
-    // fresh dwell would only re-anchor while evidence still holds —
-    // active use resets it).
-    await sleep(800);
-    expect(abortMock()).not.toHaveBeenCalled();
-
-    // The fold then reports the session idle (the turn the user started
-    // completes) — evidence broken permanently, anchor never re-arms.
-    applySnapshot(2n, [makeSessionSnapshot("sess-send", { status: SessionStatus.IDLE })]);
-    sendContractEvent(textPartEnd("p-ev2", "done", "sess-send"));
-
-    await sleep(1700);
-    expect(abortMock()).not.toHaveBeenCalled();
-    expect(screen.queryByText(/session was interrupted/i)).toBeNull();
-  }, 15000);
-
-  it("snapshot stamped BEFORE this page started viewing the session is not evidence (busy→busy session switch)", async () => {
-    // N4/e staleness: the snapshot was received while viewing session A
-    // (or by an earlier view) — session B's mount time postdates it, so
-    // it cannot prove anything about B's pending inputs. B must NOT be
-    // aborted even though B's history shows a stuck tool and the fold
-    // says BUSY.
-    const healthyA = [
-      { id: "a1", role: "user", parts: [{ type: "text", text: "hello a" }] },
-    ];
-    (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mockImplementation(
-      async (_ws: string, sid: string) => ({
-        messages: sid === "sess-b" ? stuckHistory(STUCK_QUESTION) : healthyA,
-        nextCursor: undefined,
-      }),
-    );
-    (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockImplementation(
-      async (_ws: string, sid: string) => (sid === "sess-b" ? stuckHistory(STUCK_QUESTION) : healthyA),
-    );
-
-    function SwitchButton() {
-      const navigate = useNavigate();
-      return <button data-testid="switch-btn" onClick={() => navigate("/chat/ws-1/sess-b")}>switch</button>;
-    }
-
-    const qc = makeQueryClient();
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/chat/ws-1/sess-a"]}>
-          <TooltipProvider delayDuration={0}>
-            <SwitchButton />
-            <Routes>
-              <Route path="/chat/:workspaceId/:sessionId" element={<ChatPage />} />
-            </Routes>
-          </TooltipProvider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(capturedContractOptions).not.toBeNull());
-    await waitFor(() => expect(getRenderedMessages()).toHaveLength(1));
-
-    // Snapshot (with B BUSY in the fold) stamped while still viewing A.
-    applySnapshot(1n, [busyFold("sess-b")]);
-
-    // Navigate within the SPA to busy session B — its mount stamp now
-    // postdates the snapshot.
-    act(() => { screen.getByTestId("switch-btn").click(); });
-
-    // B's stuck history loads; everything holds EXCEPT snapshot freshness.
-    await waitFor(
-      () => expect(getRenderedMessages().some((m) => m.parts.some((p) => p.type === "tool_use"))).toBe(true),
-      { timeout: 5000 },
-    );
-
-    await sleep(2500);
-    expect(abortMock()).not.toHaveBeenCalled();
-    expect(screen.queryByText(/session was interrupted/i)).toBeNull();
-  }, 15000);
-
-  it("R1 — busy→busy switch with a FRESH post-switch snapshot still aborts the newly-viewed stuck session", async () => {
-    // The staleness guard must not permanently disarm recovery: after
-    // switching to B, a snapshot stamped after the switch is valid
-    // evidence and the abort fires for B.
-    const healthyA = [
-      { id: "a1", role: "user", parts: [{ type: "text", text: "hello a" }] },
-    ];
-    (messagesApi.getHistoryPage as ReturnType<typeof vi.fn>).mockImplementation(
-      async (_ws: string, sid: string) => ({
-        messages: sid === "sess-b2" ? stuckHistory(STUCK_PERMISSION) : healthyA,
-        nextCursor: undefined,
-      }),
-    );
-    (messagesApi.getHistory as ReturnType<typeof vi.fn>).mockImplementation(
-      async (_ws: string, sid: string) => (sid === "sess-b2" ? stuckHistory(STUCK_PERMISSION) : healthyA),
-    );
-
-    function SwitchButton() {
-      const navigate = useNavigate();
-      return <button data-testid="switch-btn" onClick={() => navigate("/chat/ws-1/sess-b2")}>switch</button>;
-    }
-
-    const qc = makeQueryClient();
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/chat/ws-1/sess-a"]}>
-          <TooltipProvider delayDuration={0}>
-            <SwitchButton />
-            <Routes>
-              <Route path="/chat/:workspaceId/:sessionId" element={<ChatPage />} />
-            </Routes>
-          </TooltipProvider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(capturedContractOptions).not.toBeNull());
-    await waitFor(() => expect(getRenderedMessages()).toHaveLength(1));
-
-    act(() => { screen.getByTestId("switch-btn").click(); });
-
-    // B's stuck history loads while the fold is still empty — no abort.
-    await waitFor(
-      () => expect(getRenderedMessages().some((m) => m.parts.some((p) => p.type === "tool_use"))).toBe(true),
-      { timeout: 5000 },
-    );
-
-    // A FRESH snapshot arrives after the switch — valid evidence for B.
-    applySnapshot(1n, [busyFold("sess-b2")]);
-    sendContractEvent(textPartEnd("p-ev", "streaming", "sess-b2"));
-
-    await waitFor(
-      () => expect(abortMock()).toHaveBeenCalledWith("ws-1", "sess-b2"),
-      { timeout: 5000 },
-    );
-    await waitFor(() =>
-      expect(screen.getByText(/session was interrupted/i)).toBeInTheDocument(),
-    );
-  }, 15000);
 });
 
 describe("Contract-stream reconnect reconciliation", () => {

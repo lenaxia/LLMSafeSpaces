@@ -29,7 +29,21 @@ import (
 // first bumps the resourceVersion via the spec Update, causing the
 // subsequent Status().Update to 409 on the stale local RV and
 // permanently lose the request.
+//
+// The clear is a compare-and-swap on the CONSUMED value (audit L5):
+// workspace.Spec.Suspend is the request the caller just acted on, and the
+// fresh copy is cleared only while it still holds that value. A different
+// value is a newer owner request written between the consume and this
+// clear (resume consumed → owner clicks suspend); clearing it would
+// silently lose it, so it is left for the next reconcile to act on. The
+// Update carries the fresh resourceVersion, so a write landing after the
+// re-fetch 409s and the retry re-checks the value.
 func (r *WorkspaceReconciler) clearSuspendRequest(ctx context.Context, workspace *v1.Workspace) error {
+	consumed := workspace.Spec.Suspend
+	if consumed == nil {
+		return nil // nothing was consumed, nothing to acknowledge
+	}
+	want := *consumed
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var fresh v1.Workspace
 		nn := types.NamespacedName{Name: workspace.Name, Namespace: workspace.Namespace}
@@ -38,6 +52,9 @@ func (r *WorkspaceReconciler) clearSuspendRequest(ctx context.Context, workspace
 		}
 		if fresh.Spec.Suspend == nil {
 			return nil // already cleared
+		}
+		if *fresh.Spec.Suspend != want {
+			return nil // a newer, different request: not ours to clear
 		}
 		fresh.Spec.Suspend = nil
 		return r.Update(ctx, &fresh)

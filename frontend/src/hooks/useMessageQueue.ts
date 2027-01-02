@@ -22,6 +22,11 @@ export type QueuedMessage = {
    * of minting a duplicate turn. Captured from the server queue where
    * present (getQueue returns it), minted at enqueue otherwise. */
   clientMessageID?: string;
+  /** The server says this pending entry waits behind a delivery in
+   * flight on the same session (the outbox's #1019 D blockedByInFlight):
+   * it is queued behind the running turn and sends when that turn
+   * settles. Refreshed on every queue refresh. */
+  waitingBehindTurn?: boolean;
 };
 
 const RESTART_PHASES = ["Creating", "Pending", "Suspending"];
@@ -54,11 +59,19 @@ export function useMessageQueue(
           return st !== "delivering" && st !== "verifying";
         });
         const redisIds = new Set(displayed.map((m) => m.id));
-        const kept = prev.filter((m) =>
-          m.status === "error" ||
-          redisIds.has(m.id) ||
-          m.sessionId !== sessionId,
-        );
+        const blocked = new Map(displayed.map((m) => [m.id, m.blockedByInFlight === true]));
+        const kept = prev
+          .filter((m) =>
+            m.status === "error" ||
+            redisIds.has(m.id) ||
+            m.sessionId !== sessionId,
+          )
+          .map((m) => {
+            const waiting = blocked.get(m.id);
+            return waiting === undefined || waiting === (m.waitingBehindTurn ?? false)
+              ? m
+              : { ...m, waitingBehindTurn: waiting };
+          });
         const existingIds = new Set(kept.map((m) => m.id));
         const added: QueuedMessage[] = displayed
           .filter((m) => !existingIds.has(m.id))
@@ -74,6 +87,7 @@ export function useMessageQueue(
             // The server's dedupe identity for this entry — a later
             // local re-enqueue reuses it (#1320).
             clientMessageID: m.clientMessageID,
+            waitingBehindTurn: m.blockedByInFlight === true,
           }));
         return [...kept, ...added];
       });

@@ -86,6 +86,83 @@ func pullSessionShortIDsRateLimited(ctx context.Context) bool {
 	return pullSessionShortIDs(ctx)
 }
 
+// emissionMissFirstWarn records the session's first unresolved-emission
+// miss (#2469) and reports whether THIS caller owns the warn. The warn
+// fires once per miss episode (pruned with the warm entries) — never per
+// frame: a hot stream must cost one warn, not one per delta.
+func emissionMissFirstWarn(harnessID string) bool {
+	warmMu.Lock()
+	defer warmMu.Unlock()
+	if _, warned := warmEmissionWarned[harnessID]; warned {
+		return false
+	}
+	warmEmissionWarned[harnessID] = struct{}{}
+	return true
+}
+
+// registerSessionShortIDs asks the control plane to register (mint or
+// return, idempotent) the platform phrase for ONE harness session id —
+// the #2469 register arm of the emission warm. The pull alone cannot
+// repair a session the platform index lacks (its registry rows ARE the
+// index): #2470's class — sessions that never registered have no phrase
+// at all, so every warm pull returns unresolved and the emission frames
+// leave harness-keyed FOREVER (the phrase-keyed chat view can never join
+// them; the live plane is dead until something else happens to mint the
+// row — the usage bridge's accident path, itself dependent on the
+// #2367-mortal busy-gated lane). Registering from the EMISSION path
+// closes the class at the seam that owns it: the pod is emitting a live
+// harness event for this session, so the session is alive pod-side (the
+// strongest freshness signal available here — a PlatformSessionDelete
+// removes the session from the pod's own store, so no events exist to
+// trigger the arm). Best-effort: false on any failure (the warm worker's
+// backoff bounds the retry; the next successful pull or register
+// converges).
+func registerSessionShortIDs(ctx context.Context, sessionID string) bool {
+	client, saToken, workspaceID, err := podPlatformClient()
+	if err != nil {
+		return false
+	}
+	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = client.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID)
+	return err == nil
+}
+
+// registerFreshSessionAtMint is the #2470 user-session variant's
+// CREATION-PATH registration: a seam that just minted a harness session
+// asks the control plane to register it immediately (the single mint
+// owner behind POST /internal/v1/session-register → EnsureSessionRegistered,
+// short_session_ids.go:88 — the #2474 spawner fix's shape mirrored at the
+// pod's creation seams) and installs the returned phrase into the replica
+// so the FIRST surface read already resolves. The verified gap: sessions
+// created outside the platform's own CRUD (the owner's chat sessions
+// driven on the harness directly, the harness's own subagent spawns) had
+// NO registration moment at all — they stayed invisible to every
+// phrase-keyed join until an accident minted them (the #2469 streaming
+// join's root cause on those sessions). Returns (phrase, true) when the
+// platform confirmed the registration; best-effort by contract — a
+// failed register degrades to the heal window (the warm worker's #2469
+// register arm converges later; the harness-observation arm in
+// session_tracker.go re-enqueues), and it must never fail the creation
+// it rides.
+func registerFreshSessionAtMint(ctx context.Context, sessionID string) (string, bool) {
+	if sessionID == "" {
+		return "", false
+	}
+	client, saToken, workspaceID, err := podPlatformClient()
+	if err != nil {
+		return "", false
+	}
+	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	phrase, err := client.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID)
+	if err != nil || phrase == "" {
+		return "", false
+	}
+	currentSessionShortIDs().put(phrase, sessionID)
+	return phrase, true
+}
+
 // Emission-path warm worker (#1817 r6 findings 1-4). The per-emission
 // goroutine and its in-flight CAS could not bound a hot stream: every
 // unresolved frame forked a goroutine, an overlapping id was dropped, and
@@ -132,6 +209,13 @@ var (
 	// warmFloorWaitNotify is a test-only observer signaled when the worker
 	// parks on the global pull floor. Nil in production.
 	warmFloorWaitNotify chan time.Duration
+
+	// warmEmissionWarned (#2469) is the loud-once set: the session ids
+	// whose first unresolved-emission miss already warned. Guarded by
+	// warmMu; pruned with the backoff entries (the same idle TTL) so a
+	// long-lived session that resolves and later re-misses warns again
+	// on its NEW miss episode rather than staying silent forever.
+	warmEmissionWarned = map[string]struct{}{}
 )
 
 type shortIDWarmBackoff struct {
@@ -251,8 +335,31 @@ func shortIDWarmWorker(ctx context.Context) {
 					}
 				}
 			}
+			// #2469 register-after-pull: a pull cannot repair a session the
+			// platform index lacks (its registry rows ARE the index) — but
+			// the register must never GATE the pull either: the pull cadence
+			// is the worker's contract (the shutdown-join pin times the
+			// pull's start; a slow or failed register cannot delay it). So:
+			// pull FIRST (the existing cadence, byte-identical), then
+			// register the ids the pull could not resolve and the replica
+			// still lacks (idempotent mint; the arm's own guards hold), so
+			// the NEXT cycle's pull — bounded by the floor — resolves the
+			// minted phrase. One register per warm cycle, never one per
+			// frame. The archived set (the #1735 freshness-gated read) is
+			// the cheap second guard: an archived session's phrase is not
+			// worth a mint on this path; the ghost-resurrection class the
+			// usage bridge's r2-finding-4 closed stays closed.
 			lastPull = time.Now()
 			_ = pullSessionShortIDs(ctx)
+			for _, id := range due {
+				if currentSessionShortIDs().shortIDFor(id) != "" {
+					continue // the pull resolved it — never re-register
+				}
+				if archived := filterableArchivedSet(); archived != nil && archived[id] {
+					continue
+				}
+				_ = registerSessionShortIDs(ctx, id)
+			}
 			shortIDWarmSettle(due)
 		}
 	}
@@ -353,6 +460,16 @@ func shortIDWarmPruneLocked(now time.Time) {
 		delete(warmBackoff, v.id)
 		delete(warmPending, v.id)
 	}
+	// The #2469 warn-once set rides the same lifecycle: an id whose warm
+	// entries expired (a session deleted/renamed away) may warn again on
+	// its next emission episode.
+	for id := range warmEmissionWarned {
+		if _, stillTracked := warmBackoff[id]; !stillTracked {
+			if _, stillPending := warmPending[id]; !stillPending {
+				delete(warmEmissionWarned, id)
+			}
+		}
+	}
 }
 
 // bootPullSessionShortIDs warms the replica at agentd start (§4.3
@@ -398,8 +515,8 @@ func deprecationNote(ref string) string {
 // sessionArgsDeprecationNote scans one tools/call argument set for
 // caller-typed session refs in deprecated form (full/hashed ids) and
 // returns the standalone notice block for the result envelope (""
-// when every ref is clean). Covers `session_id` and the board manager
-// tools' camelCase `sessionId` — the CALLER-typed session args left
+// when every ref is clean). Covers `sessionId` and `destination` —
+// the CALLER-typed session args left
 // in the catalog (#1849: from_session_id is gone, origin is injected;
 // `lsp_injected_session` is the harness's own attestation, never
 // caller-typed, deliberately exempt — a deprecated INJECTED origin is
@@ -407,9 +524,9 @@ func deprecationNote(ref string) string {
 // platform can see it). #1816: envelope-level §2 parity with the REST
 // Deprecation/Sunset headers.
 func sessionArgsDeprecationNote(args map[string]any) string {
-	// #1849 casing pass: sessionId/destination are canonical; the
-	// snake_case spellings resolve as one-release legacy aliases.
-	for _, key := range []string{"session_id", "sessionId", "destination"} {
+	// #1849 casing pass: sessionId/destination are the only spellings
+	// (snake_case keys are ignored by dispatch, so never scanned here).
+	for _, key := range []string{"sessionId", "destination"} {
 		if ref, ok := args[key].(string); ok && shortid.IsDeprecatedInputForm(ref) {
 			return "DEPRECATED: you addressed a session by its full/hashed id; " +
 				"use the 3-word phrase (see session_list). Full/hashed session-id inputs are " +
@@ -420,7 +537,7 @@ func sessionArgsDeprecationNote(args map[string]any) string {
 	// deprecated form anywhere in the batch carries the same notice
 	// (the envelope-level carrier covers array-shaped tools the string
 	// scan cannot see).
-	for _, key := range []string{"sessionIds", "session_ids"} {
+	for _, key := range []string{"sessionIds"} {
 		items, ok := args[key].([]any)
 		if !ok {
 			continue
@@ -453,7 +570,7 @@ func (e *errSessionRef) Error() string { return e.msg }
 func resolveSessionRef(ctx context.Context, password, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 
 	// 1. short id, case-insensitive — replica, then on-miss pull.

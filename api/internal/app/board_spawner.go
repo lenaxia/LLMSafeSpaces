@@ -130,6 +130,19 @@ func boardCharterPrompt(c *board.Claim) string {
 		fmt.Fprintf(&b, "Deliver the '%s' agent role's outcome for stage %s per the role's charter — the task\n", c.Persona.Label(), stage)
 		b.WriteString("body is your working context, not an implementer loop to run. The claim token above\n")
 		b.WriteString("authorizes your in-flight writes for this task only.\n")
+		if stage == board.StageInReview {
+			// tsk-salted-hurdle-covers: the engine-side half of the refused-
+			// verdict teaching (the seeded role prompt is not re-seeded on
+			// existing installs; this trailer reaches every reviewer).
+			b.WriteString("A verdict response with applied=false means the transition was REFUSED — the task did NOT\n")
+			b.WriteString("move. Read its notice / verdict.nextStep and act on it (e.g. unmet criteria: flag the ones\n")
+			b.WriteString("you verified via setCriteriaMet with your claim token, then record the verdict again).\n")
+			// tsk-tonal-sitar-generates: a reviewer may event-wait on the
+			// PR's CI (the in_review claim is held while declared); the
+			// verdict clears the wait.
+			b.WriteString("Waiting on the PR's CI? Declare board_wait {waitOn: \"event\", condition: \"ci_green(<pr>)\"} with\n")
+			b.WriteString("your claim token and end the turn — your claim is held; recording your verdict clears the wait.\n")
+		}
 	} else {
 		b.WriteString("Work the task to completion: when the work is done, move the task to in_review with\n")
 		b.WriteString("evidence. The claim token above authorizes your in-flight writes for this task only.\n")
@@ -247,6 +260,12 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 	spec := map[string]any{
 		"prompt":  boardCharterPrompt(c),
 		"session": "new", // fresh-charter, preserved: the worker's session outlives the dispatch turn (R9)
+		// tsk-spurious-wagon-types: the worker session is created TITLED
+		// (agentd's create passes it to the harness seam) — never left to
+		// harness title generation, which named every board worker
+		// "New chat" (the 2026-12-26 raw-stone-80 sidebar). An older
+		// agentd ignores the key (the spec decode is lenient).
+		"title": boardWorkerSessionTitle(c),
 	}
 	if c.Persona != nil && c.Persona.RoleID != "" && !c.PersonaCharterInline {
 		spec["agent"] = c.Persona.RoleID
@@ -268,6 +287,40 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 		WorkflowID: "board:" + c.ProjectID, RunID: boardRunID(c),
 		Spec: specJSON, Timeout: "30m",
 	}
+}
+
+// boardWorkerSessionTitleMaxRunes is the platform's session-title cap
+// (the create_session tool's 200-char bound).
+const boardWorkerSessionTitleMaxRunes = 200
+
+// boardWorkerSessionTitle is the spawned worker session's creation
+// title: "<short id> <story title>" ("<short id> review: <story title>"
+// on the review lane — a distinct session on the same story, the
+// sidebar must tell them apart). Whitespace collapses (one sidebar
+// row, one line); the short id alone when the claim carries no story
+// title; the task id when it carries no short id — never empty (an
+// empty title re-opens the untitled "New chat" row).
+func boardWorkerSessionTitle(c *board.Claim) string {
+	id := c.ShortID
+	if id == "" {
+		id = c.TaskID
+	}
+	story := ""
+	if c.Task != nil {
+		story = strings.Join(strings.Fields(c.Task.Title), " ")
+	}
+	title := id
+	if story != "" {
+		if boardClaimIsReviewLane(c) {
+			title = id + " review: " + story
+		} else {
+			title = id + " " + story
+		}
+	}
+	if r := []rune(title); len(r) > boardWorkerSessionTitleMaxRunes {
+		title = string(r[:boardWorkerSessionTitleMaxRunes])
+	}
+	return title
 }
 
 // boardSpawnRequestPersonalessRetry builds the DEGRADED re-dispatch for
@@ -336,7 +389,18 @@ type spawnOriginRecorder interface {
 	DeleteSessionOrigin(ctx context.Context, sessionID string) error
 }
 
-func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins spawnOriginRecorder, retain func(ctx context.Context, workspaceID, podIP, keepSessionID string)) board.WorkerSpawner {
+// spawnSessionRegistrar is the #2470 narrow seam the spawner registers
+// the freshly-minted worker session through — the session registry's
+// Create (session anti-entropy ID1; structurally satisfied by
+// *sessionindex.Service, the ONE row-birth path, so the spawner never
+// mints its own row). Nil ⇒ registration skipped (the same
+// nil-tolerance as spawnOriginRecorder; the reconciler's #2470 index-gap
+// sweep queues the claim's session for the registry's adopter).
+type spawnSessionRegistrar interface {
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
+}
+
+func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins spawnOriginRecorder, registrar spawnSessionRegistrar, retain func(ctx context.Context, workspaceID, podIP, keepSessionID string)) board.WorkerSpawner {
 	return func(ctx context.Context, c *board.Claim) (string, error) {
 		if c.WorkspaceID == "" {
 			return "", fmt.Errorf("board: spawn: claim carries no workspace (task %s)", c.TaskID)
@@ -424,6 +488,39 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 		if resp.SessionID == "" {
 			return "", fmt.Errorf("board: spawn: agentd returned no session id (errorCode=%s detail=%s)",
 				resp.ErrorCode, resp.Detail)
+		}
+		// #2470: register the spawned session AT THE MINT — immediately
+		// after the session is created, BEFORE the claim is recorded
+		// (spawnAfter's assignee stamp runs after this closure returns)
+		// and BEFORE any surface reads it. This is the root-cause fix of
+		// the raw-ID claim cascade: the session index is what mints the
+		// 3-word name (EnsureSessionRegistered, short_session_ids.go:88)
+		// and the spawner was the ONE creation path that never called it
+		// — the spawned worker's claim resolved to its raw harness id +
+		// the assignee_session_deprecated flag, send_message routing
+		// failed for it ("session not found in this workspace"), the
+		// Workers group omitted it (the sidebar builds from
+		// ListSessionIndex), and the claim-integrity chain (the phantom
+		// reap, the generation tracking) saw an unresolvable identity.
+		// A worker got a name only BY ACCIDENT, when an unrelated path
+		// happened to see it (the context-usage updates streamed from
+		// the pod — proxy_usagestream.go:421 — the busy-status snapshot,
+		// a UI title read); #2367's usagestream lane tears kill that
+		// accident path, turning the symptom cluster from intermittent
+		// to constant. Best-effort like every registration call site
+		// (#1915 discipline): a failed registration logs and the spawn
+		// still succeeds — the reconciler's #2470 index-gap sweep
+		// converges the claim's session on its next pass. ID1: agentd's
+		// execute response is the existence evidence.
+		if registrar != nil {
+			if phrase, err := registrar.Create(ctx, c.WorkspaceID, resp.SessionID, types.SessionBirth{
+				Evidence: types.SessionEvidenceCreated,
+				Harness:  "opencode",
+				Origin:   types.SessionOriginWorker,
+			}); err != nil || phrase == "" {
+				slog.WarnContext(ctx, "board: spawn: session-index registration degraded — the reconciler's index-gap sweep converges",
+					"workspaceID", c.WorkspaceID, "sessionId", resp.SessionID, "taskId", c.TaskID)
+			}
 		}
 		// #1966: stamp the worker-class origin mark so the sidebar's
 		// Workers folder can classify this session (presentation-only

@@ -349,6 +349,58 @@ async def test_async_admin_provider_credentials_update():
     assert result.id == "cred-1"
 
 
+@respx.mock
+async def test_async_admin_provider_credentials_bedrock_status():
+    # Follow-up to #2444 ("configurable via UX/API/MCP/SDK").
+    respx.get(f"{BASE}/api/v1/admin/bedrock/status").respond(
+        json={
+            "enabled": True,
+            "credentialSeeded": True,
+            "region": "us-west-2",
+            "roleARN": "arn:aws:iam::572169125554:role/BedrockInvokeRole",
+            "modelAllowlist": ["us.anthropic.claude-sonnet-5-5"],
+            "slug": "amazon-bedrock",
+        }
+    )
+    async with AsyncLLMSafeSpaces(BASE, api_key="lsp_test") as c:
+        result = await c.admin_provider_credentials.bedrock_status()
+    assert result.enabled is True
+    assert result.credentialSeeded is True
+    assert result.slug == "amazon-bedrock"
+
+
+@respx.mock
+async def test_async_admin_provider_credentials_bedrock_candidate_models():
+    # This task, 2026-12-23 -- the write half of Bedrock configurability.
+    respx.get(f"{BASE}/api/v1/orgs/org-1/policies/bedrock-models").respond(
+        json={
+            "candidates": ["us.anthropic.claude-sonnet-5-5"],
+            "allowedSubset": ["us.anthropic.claude-sonnet-5-5"],
+            "restricted": True,
+        }
+    )
+    async with AsyncLLMSafeSpaces(BASE, api_key="lsp_test") as c:
+        result = await c.admin_provider_credentials.bedrock_candidate_models("org-1")
+    assert result.candidates == ["us.anthropic.claude-sonnet-5-5"]
+    assert result.allowedSubset == ["us.anthropic.claude-sonnet-5-5"]
+    assert result.restricted is True
+
+
+@respx.mock
+async def test_async_admin_provider_credentials_set_org_bedrock_models():
+    route = respx.put(f"{BASE}/api/v1/orgs/org-1/policies/allowed_models").respond(
+        json={"status": "ok"}
+    )
+    async with AsyncLLMSafeSpaces(BASE, api_key="lsp_test") as c:
+        await c.admin_provider_credentials.set_org_bedrock_models(
+            "org-1", ["us.anthropic.claude-sonnet-5-5"]
+        )
+    assert route.called
+    import json as _json
+
+    assert _json.loads(route.calls[0].request.content) == ["us.anthropic.claude-sonnet-5-5"]
+
+
 # ── Workspace model round-trips, async twins (PR #870) ────────────────────
 # async_client.py duplicates the parse paths (Workspace(**...),
 # WorkspaceListItem(**...)); these pin the full server payload against the

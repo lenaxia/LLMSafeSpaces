@@ -38,7 +38,7 @@ A `Workspace` is the unit of lifecycle management. It owns a PVC and (when activ
 | `storage` | [WorkspaceStorageConfig](#workspacestorageconfig) | *required* | PVC configuration. |
 | `networkAccess` | [WorkspaceNetworkAccess](#workspacenetworkaccess) | *nil* | Network access rules. `securityPolicy.network` supersedes. |
 | `autoSuspend` | [WorkspaceAutoSuspend](#workspaceautosuspend) | *nil* | Auto-suspend after idle. |
-| `ttlSecondsAfterSuspended` | int64 | `0` | Seconds before a Suspended workspace is auto-deleted. `0` = never. |
+| `ttlSecondsAfterSuspended` | int64 | `0` | Seconds before a Suspended workspace is auto-deleted, including its PVC (all workspace data). Held while board work targets the workspace (`TTLDeletionDeferred` condition). `0` = never. |
 | `packages` | [][WorkspacePackageSet](#workspacepackageset) | *nil* | Runtime-specific packages installed by init container on every pod start. Idempotent. |
 | `initScript` | string | *nil* | Shell script run by the `workspace-setup` init container before the main container starts. Runs on every pod start (including resume). |
 | `maxActiveSessions` | int32 | `5` | Max concurrent active sessions (in-flight or open connections). Range 1–20. Enforced by the API proxy. |
@@ -84,7 +84,7 @@ A `Workspace` is the unit of lifecycle management. It owns a PVC and (when activ
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Enable auto-suspend. |
-| `idleTimeoutSeconds` | int64 | `86400` | Idle threshold (seconds). Min 1. |
+| `idleTimeoutSeconds` | int64 | `86400` | Idle threshold (seconds). Min 1. Activity counts from the user-proxy path (the `last-activity-at` annotation, which the pod's board/workflow tool calls also refresh), from agentd session frames, and from live board-claim heartbeats; each counts only while younger than this threshold. See [lifecycle](../architecture/lifecycle.md#auto-suspend). |
 
 #### WorkspacePackageSet
 

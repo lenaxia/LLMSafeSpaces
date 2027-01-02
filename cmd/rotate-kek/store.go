@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -163,7 +164,15 @@ func (s *pgRotationStore) ListRotationRows(ctx context.Context, table, resumeFro
 	return out, rows.Err()
 }
 
-func (s *pgRotationStore) UpdateRotationRow(ctx context.Context, table, rowID string, newCT []byte, newVer int) error {
+// UpdateRotationRow is a compare-and-swap: the re-wrapped ciphertext lands
+// only if the row still holds oldCT, the ciphertext the coordinator listed
+// and decrypted. The rotation runs while the API is live, so a credential
+// update can commit between the listing and this write; a blind write would
+// re-wrap the stale plaintext over it (audit L2). AES-GCM's random nonce
+// makes every write's ciphertext distinct, so ciphertext equality is a sound
+// "unchanged since read" witness. A miss returns secrets.ErrRotationRowChanged
+// and leaves the row (still below the target version) for a re-run.
+func (s *pgRotationStore) UpdateRotationRow(ctx context.Context, table, rowID string, oldCT, newCT []byte, newVer int) error {
 	cols, ok := rotationTableColumns[table]
 	if !ok {
 		return fmt.Errorf("unknown rotation table %q", table)
@@ -172,8 +181,14 @@ func (s *pgRotationStore) UpdateRotationRow(ctx context.Context, table, rowID st
 	if cols.idIsUUID {
 		idMatch = fmt.Sprintf(`%s = $3::uuid`, cols.id)
 	}
-	query := fmt.Sprintf(`UPDATE %s SET %s = $1, key_version = $2 WHERE %s`, table, cols.ciphertext, idMatch)
-	return s.db.Exec(ctx, query, newCT, newVer, rowID)
+	query := fmt.Sprintf(`UPDATE %s SET %s = $1, key_version = $2 WHERE %s AND %s = $4 RETURNING 1`,
+		table, cols.ciphertext, idMatch, cols.ciphertext)
+	var one int
+	err := s.db.QueryRow(ctx, query, newCT, newVer, rowID, oldCT).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return secrets.ErrRotationRowChanged
+	}
+	return err
 }
 
 func (s *pgRotationStore) FlushDEKCache(ctx context.Context) error {
@@ -263,8 +278,8 @@ func (c *compositeRotationStore) ListRotationRows(ctx context.Context, table, re
 	return c.pg.ListRotationRows(ctx, table, resumeFromID, targetVersion, limit)
 }
 
-func (c *compositeRotationStore) UpdateRotationRow(ctx context.Context, table, rowID string, newCT []byte, newVer int) error {
-	return c.pg.UpdateRotationRow(ctx, table, rowID, newCT, newVer)
+func (c *compositeRotationStore) UpdateRotationRow(ctx context.Context, table, rowID string, oldCT, newCT []byte, newVer int) error {
+	return c.pg.UpdateRotationRow(ctx, table, rowID, oldCT, newCT, newVer)
 }
 
 func (c *compositeRotationStore) FlushDEKCache(ctx context.Context) error {

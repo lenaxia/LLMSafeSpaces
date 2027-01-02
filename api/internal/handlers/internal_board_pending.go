@@ -21,6 +21,22 @@ type internalBoardPendingReader interface {
 	PendingWorkForWorkspace(ctx context.Context, workspaceID string) (*board.WorkspacePendingWork, error)
 }
 
+// internalBoardActivityReader is the optional activity half of the answer
+// (pkg/board/idle_activity.go — agent session frames and live claims, the
+// idle detector's agent-side sources). *board.Service satisfies it; a store
+// without it answers counts only, which the controller reads as "no agent
+// activity known" (the pre-activity semantics).
+type internalBoardActivityReader interface {
+	IdleActivityForWorkspace(ctx context.Context, workspaceID string) (*board.WorkspaceIdleActivity, error)
+}
+
+// boardPendingResponse is the endpoint's wire shape: the pending-work
+// counts (flattened, the original contract) plus the activity answer.
+type boardPendingResponse struct {
+	*board.WorkspacePendingWork
+	Activity *board.WorkspaceIdleActivity `json:"activity,omitempty"`
+}
+
 // InternalBoardPendingHandler serves GET
 // /api/v1/internal/workspaces/:workspaceID/board-pending — the
 // cluster-internal endpoint the workspace controller polls (with a tight
@@ -28,9 +44,12 @@ type internalBoardPendingReader interface {
 // 2026-12-15 incident, workspace b7e9c337: the controller suspended a
 // workspace holding six pending board stories because its heuristic counted
 // live sessions/leases and was blind to pending work sitting between claim
-// cycles). The answer is the counts of non-terminal rows (every stage except
-// done) across every project targeting the workspace; total > 0 vetoes the
-// AUTOMATIC idle-suspend.
+// cycles). The answer is the counts of pending rows (claimable backlog,
+// in_progress, live reviewer claims; see pkg/board/pending_counts.go) across
+// every active, unpaused project targeting the workspace; total > 0 vetoes
+// the AUTOMATIC idle-suspend. The "activity" member carries the agent-side
+// idle sources (newest session frame / live-claim heartbeat, live claims
+// and declared waits in any pause state — tsk-visioned-toybox-restricts).
 //
 // Auth contract is the InternalOrgStatusHandler's, byte for byte: NOT behind
 // AuthMiddleware (the controller has no user identity); the PRIMARY boundary
@@ -94,5 +113,16 @@ func (h *InternalBoardPendingHandler) GetBoardPending(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "board pending-work lookup failed"})
 		return
 	}
-	c.JSON(http.StatusOK, counts)
+	resp := boardPendingResponse{WorkspacePendingWork: counts}
+	if ar, ok := h.store.(internalBoardActivityReader); ok {
+		activity, err := ar.IdleActivityForWorkspace(c.Request.Context(), workspaceID)
+		if err != nil {
+			// Same fail-toward-defer decode as a counts failure: an
+			// unreadable activity source is not evidence of idleness.
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "board idle-activity lookup failed"})
+			return
+		}
+		resp.Activity = activity
+	}
+	c.JSON(http.StatusOK, resp)
 }

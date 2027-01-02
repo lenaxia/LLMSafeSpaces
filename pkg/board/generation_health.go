@@ -65,6 +65,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // ActionGenerationUnhealthy is the breaker's board event action: one
@@ -226,6 +228,11 @@ func ClassifyGenerationCause(verbatim string) (GenerationCauseClass, GenerationP
 	low := strings.ToLower(verbatim)
 	if isUnresolvable(low) {
 		return GenerationCauseUnresolvable, GenerationPolicySpawnRefusal, 0
+	}
+	// A provider POLICY refusal is permanent for the request (2026-12-27
+	// aacdc929), whatever status shape wraps it: never a cooldown retry.
+	if session.IsProviderPolicyRefusal("", verbatim) {
+		return GenerationCauseUnknown, GenerationPolicyEscalate, 0
 	}
 	if isCapacity429(low) {
 		if d := retryAfterHint(verbatim); d > 0 {

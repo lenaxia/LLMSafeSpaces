@@ -27,26 +27,28 @@ namespace:
 api:
   enabled: true
   replicaCount: 2
+  # Delivery-regime flags (S8, settings audit F23 — first-class values;
+  # both live deploys used to hand-inject them via extraEnv). Rendered as
+  # OPENCODE_V2_DELIVERY / AGENTD_STATE_AUTHORITY ("1"/"0") on the API
+  # container — never kubectl set env, which drifts from the release and
+  # reverts on the next upgrade.
+  #   opencodeV2Delivery — V2 inboard delivery (design 0052); requires
+  #     runtime opencode >= 1.18.15.
+  #   agentdStateAuthority — the agentd session-state authority (design
+  #     0055, Epic 69): moves the outbox delivery terminus and
+  #     session-state truth into the pod's ledger. REQUIRES
+  #     opencodeV2Delivery — the chart refuses to render
+  #     authority-on/V2-off and ValidateDeliveryFlags rejects it at API
+  #     boot (M4: single delivery regime). Flip/rollback procedure:
+  #     docs/runbooks/authority-flip.md (drain-or-park first).
+  # An api.extraEnv entry with the same name still wins (and suppresses
+  # the first-class one — no duplicate env names), so existing overlays
+  # keep working unchanged.
+  opencodeV2Delivery: true
+  agentdStateAuthority: true
   # Extra environment variables for the API container. Standard
   # [{name, value}] passthrough (valueFrom is NOT supported — mount
   # secrets via the existing secret mechanisms instead).
-  # Notable flags (both set via this block — never kubectl set env,
-  # which drifts from the release and reverts on the next upgrade):
-  #   OPENCODE_V2_DELIVERY=1  — V2 inboard delivery (design 0052);
-  #     requires runtime opencode >= 1.18.15; see the rollout runbook
-  #     before enabling in production.
-  #   AGENTD_STATE_AUTHORITY=1 — the agentd session-state authority
-  #     (design 0055, Epic 69): moves the outbox delivery terminus and
-  #     session-state truth into the pod's ledger. REQUIRES
-  #     OPENCODE_V2_DELIVERY=1 — ValidateDeliveryFlags rejects
-  #     authority-on/V2-off as an illegal combination at API boot (M4:
-  #     single delivery regime). Flip/rollback procedure:
-  #     docs/runbooks/authority-flip.md (drain-or-park first).
-  # extraEnv:
-  #   - name: OPENCODE_V2_DELIVERY
-  #     value: "1"
-  #   - name: AGENTD_STATE_AUTHORITY
-  #     value: "1"
   extraEnv: []
   # US-70.0 (#1182): deterministic API fault injection for the e2e chaos
   # harness ONLY — never set in production. Rule format
@@ -86,6 +88,24 @@ api:
     # Workspace classes to probe — runtime-environment names. At least
     # one is REQUIRED when enabled.
     classes: []
+  # 2027-01-02 incident (the API was not ready for 72 minutes after an
+  # RDS credential rotation and nothing alerted): the readiness heartbeat.
+  # Every replica probes its own /readyz each interval and publishes
+  # ApiReady (1/0) + DbAuthFailures (28P01 count) to CloudWatch under
+  # <namespace> with dimension Cluster=<cluster>. Pair it with a
+  # CloudWatch alarm on Maximum(ApiReady) < 1 that treats MISSING data
+  # as breaching (docs/runbooks/db-credential-rotation.md): it
+  # then also fires when the pod, node or cluster is gone. Needs
+  # cloudwatch:PutMetricData (conditioned on the namespace) on the api
+  # ServiceAccount's IRSA role. region and cluster are REQUIRED when
+  # enabled (the API refuses to boot without them).
+  readinessHeartbeat:
+    enabled: false
+    namespace: LLMSafeSpaces/API
+    region: ""
+    cluster: ""
+    # Go duration. The alarm's period assumes 60s.
+    interval: 60s
   # #1019 C: pod termination grace. Must cover a worst-case in-flight
   # outbox delivery (10m delivery + verify margin) so rolling deploys
   # never SIGKILL a delivering worker — that leaves the session's
@@ -184,23 +204,19 @@ api:
       # that should not accept each other's tokens.
       jwtIssuer: ""
       jwtAudience: ""
-    rateLimiting:
-      enabled: true
-      limits:
-        default:
-          requests: 1000
-          window: 1h
-        create_workspace:
-          requests: 100
-          window: 1h
-        execute_code:
-          requests: 500
-          window: 1h
+    # NOTE: there is no rateLimiting block. Global rate limiting is the
+    # rateLimiting.* instance settings (/admin/settings), read per request;
+    # the old api.config.rateLimiting values were always shadowed by them
+    # (`enabled: false` could not disable the limiter) and `limits` was
+    # never read (settings audit S6, F15).
 
     security:
       # allowedOrigins: list of origins permitted to make cross-origin
-      # requests to this API. Default is the production hostname; replace
-      # with your own.
+      # requests to this API (e.g. ["https://app.example.com"]). Empty by
+      # default — no operator's hostname is baked into the public chart
+      # (S8, settings audit 05 §5.1). REQUIRED when frontend.enabled is
+      # true: the render fails on an empty list, because the browser UI
+      # cannot reach the API without its origin here.
       #
       # allowCredentials: when true, the API sets
       # Access-Control-Allow-Credentials: true on CORS responses, allowing
@@ -209,8 +225,7 @@ api:
       # and the API refuses to start in that state (fail-closed guard in
       # config.validateSecurity). If you need credentials, list each
       # origin explicitly.
-      allowedOrigins:
-        - "https://safespace.thekao.cloud"
+      allowedOrigins: []
       allowCredentials: false
 
   # Liveness / readiness probes hit /livez and /readyz.
@@ -267,18 +282,13 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
-  # #2420: workspace pods' build-cache tmpfs CEILING override. The
-  # build-cache emptyDir is MEMORY-backed tmpfs (the disk-backed 8Gi
-  # SizeLimit shape was enforced by kubelet eviction and killed pods
-  # mid-turn), and its SizeLimit is DERIVED min(memoryLimit/4, ceiling)
-  # so cache growth alone can never OOM the pod. This dial overrides the
-  # CEILING only (default 8Gi — the #1758 addendum's bound, kept as the
-  # fleet-wide RAM ceiling); the bound can be LOWERED but never lifted
-  # past the memoryLimit/4 fraction, so the invariant (the build fails
-  # ENOSPC, the pod survives) is not dialable away. Empty keeps the
-  # default. Must parse as a Kubernetes quantity and be positive —
-  # anything else is rejected at controller startup.
-  workspaceBuildCacheSizeLimit: ""
+  # Settings audit S3: ceiling on how long the automatic idle-suspend may
+  # stay deferred once a workspace's idle timeout has passed (busy agent
+  # session, pending board work, or the board answer unavailable). A
+  # deferral older than this suspends anyway; the board resumes the
+  # workspace when it next dispatches. Go duration ("24h", "90m"). Empty
+  # keeps the controller default (24h).
+  idleSuspendMaxDeferral: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag
@@ -751,9 +761,14 @@ workspace:
   # `workspace.defaultStorageClass` instance setting to this value at API
   # boot (SetHelmOverrides). The admin UX will show it disabled with a
   # "Managed by Helm" badge; PUT /admin/settings/workspace.defaultStorageClass
-  # returns 409. When empty (default), the setting stays admin-mutable via
-  # the settings UI/API — falling through to the DB-backed value (schema
-  # default "" = use cluster-default StorageClass).
+  # returns 409. The pin is POLICY, not just a default (settings audit S5):
+  # POST /workspaces with a different `storageClass` returns 422, and when
+  # webhooks.allowedStorageClassNames is unset the chart renders the
+  # admission allow-list to this class (an explicit list must include it,
+  # or the render fails). When empty (default), the setting stays
+  # admin-mutable via the settings UI/API — falling through to the
+  # DB-backed value (schema default "" = use cluster-default StorageClass)
+  # — and a save naming a StorageClass that does not exist returns 422.
   #
   # Set this when the cluster provides a dedicated lower-durability
   # StorageClass for ephemeral workspaces (e.g. Longhorn 2-replica) that
@@ -787,16 +802,11 @@ workspace:
 terminal:
   allowedOrigins: []
 
-# ----------------------------------------------------------------------------
-# CRDs
-# ----------------------------------------------------------------------------
-# CRDs are installed from the chart's crds/ directory by default.
-# Set install: false to manage CRDs out-of-band (recommended for production
-# upgrade safety, since Helm 3 does not upgrade CRDs in crds/).
-crds:
-  install: true
-  # If install is false, you MUST apply the CRDs from helm/crds/
-  # before installing this chart.
+# CRDs: Helm 3 installs the chart's crds/ directory on first install and
+# never upgrades it. There is no values toggle (the former crds.install
+# key was read by no template — S8, settings audit 05 §6 #7); to manage
+# CRDs out-of-band, install with `helm install --skip-crds` and apply
+# helm/crds/ yourself (kubectl apply -f helm/crds/) before every upgrade.
 
 # ----------------------------------------------------------------------------
 # External dependencies
@@ -1085,6 +1095,19 @@ networkPolicy:
   workspaceEgress:
     enabled: true
 
+    # Replacement egress policies, REQUIRED when enabled=false unless
+    # networkPolicy.cilium.enabled is true (the render fails otherwise —
+    # the 2026-12 prod incident: this NP was disabled in favor of a
+    # CNP that no longer existed, so workspaces had no egress policy at
+    # all). Each entry names a policy in the workspace namespace:
+    #   - kind: CiliumNetworkPolicy   # or NetworkPolicy
+    #     name: workspace-egress-allowlist
+    # The controller checks every required sandbox policy (these, the
+    # chart's own, the Cilium deny) exists before it creates a workspace
+    # pod, and holds the workspace in Creating with a PodBuildFailed
+    # condition naming the missing one otherwise.
+    externalPolicies: []
+
     # Egress posture (#821, Epic 67 — staged rollout).
     #
     #   public (default)
@@ -1250,17 +1273,126 @@ networkPolicy:
     - 100.64.0.0/10     # CGNAT — used by managed Kubernetes pod CIDRs (AKS, some EKS, k3s default)
     - 127.0.0.0/8       # loopback
     - 224.0.0.0/4       # multicast
+    - 0.0.0.0/8         # "this network" (0.0.0.0 reaches local listeners on Linux)
+
+  # Workspace network sandbox (tsk-mild-uniform-reviews, GuardDuty P0
+  # 2027-01). See docs/operator/networking.md "Workspace network sandbox".
+  #
+  # IPv6 ranges a workspace must never reach. Rendered as the except:
+  # list of the ::/0 internet rule (the IPv4 list above is the except:
+  # list of 0.0.0.0/0) and as the Cilium deny. fc00::/7 includes the AWS
+  # IPv6 instance-metadata endpoint fd00:ec2::254.
+  blockedEgressCIDRsV6:
+    - fc00::/7          # ULA — includes AWS IMDS fd00:ec2::254
+    - fe80::/10         # link-local
+    - ::1/128           # loopback
+    - ff00::/8          # multicast
+
+  # Deployment profile. "production" makes every clusterCIDRs list below
+  # REQUIRED (the render fails on an empty one) and requires
+  # networkPolicy.enabled. "" (the default) renders with the safe
+  # defaults above (RFC1918 + CGNAT + link-local cover the usual cluster
+  # ranges), so a dev/kind install needs no cluster-specific values.
+  profile: ""
+
+  # The cluster's own address ranges, subtracted from the internet rules
+  # (IPv4 and IPv6 entries may be mixed; each lands in the matching
+  # family's rule) and denied by the Cilium deny policy. Usually inside
+  # RFC1918 already; they matter when a range is NOT (a public-IP VPC,
+  # a re-used public block for pods/services), and they document the
+  # sandbox boundary for the cluster.
+  clusterCIDRs:
+    # VPC (or node network) CIDR(s). On EKS with Cilium ENI IPAM the pod
+    # IPs are VPC IPs, so pod == vpc there.
+    vpc: []
+    # Node addresses.
+    node: []
+    # Pod CIDR(s).
+    pod: []
+    # Service (ClusterIP) CIDR(s).
+    service: []
+    # Extra kube-apiserver addresses (e.g. the EKS control-plane ENIs'
+    # subnet). The in-cluster endpoints of default/kubernetes are inside
+    # vpc on EKS, and Cilium's kube-apiserver entity covers them too.
+    kubeAPIServer: []
+
+  # Cilium (the CNI in production). When enabled the chart ALWAYS
+  # renders the CiliumNetworkPolicy <release>-workspace-internal-deny:
+  # egressDeny rules (which win over every allow, from any policy) for
+  # the host, remote nodes, the kube-apiserver, health/unmanaged
+  # endpoints, every non-platform pod, the internal CIDRs above and
+  # DNS (53/853) to anything outside the cluster. enableDefaultDeny is
+  # off, so the policy only subtracts and never blocks the internet on
+  # its own. It renders whether or not workspaceEgress.enabled is set,
+  # so the internal deny holds even with the chart NetworkPolicy
+  # switched off in favor of a CNP.
+  cilium:
+    enabled: false
+    internalDeny:
+      # Namespaces whose pods workspaces may reach when an ALLOW policy
+      # grants it (e.g. kubernetes-mcp). Pods in other namespaces are
+      # denied outright, whatever an allow policy says.
+      allowedNamespaces: []
+      # app.kubernetes.io/component values of release-namespace pods
+      # that are not denied: the platform endpoints a workspace needs.
+      allowedReleaseComponents:
+        - api
+        - relay-router
+        - workspace-dns
 
 # ----------------------------------------------------------------------------
-# Kyverno admission policies (Section 9.6 of EVOLUTION-V2.md)
+# Workspace DNS resolver (tsk-mild-uniform-reviews)
 # ----------------------------------------------------------------------------
-# DEFERRED to V2.1 in EVOLUTION-V2.md, but US-5.4 acceptance criteria require
-# the chart to support them. Disabled by default; opt in by setting
-# enabled: true. Requires Kyverno to be installed in the cluster.
-kyverno:
-  enabled: false
-  # If enabled is false, the chart prints a warning in NOTES.txt that
-  # Kyverno-enforced workspace pod security is not active.
+# A dedicated CoreDNS that ONLY workspace pods use (the controller sets
+# dnsPolicy: None and points the pod at this Service). It refuses
+# DNS-rebind names — names that embed a private, link-local, loopback-
+# network or CGNAT address (169.254.169.254.nip.io, 10-0-0-1.sslip.io,
+# a9fea9fe.nip.io) — with REFUSED, before the query leaves the cluster,
+# and forwards everything else to the cluster DNS. The workspace egress
+# policies allow port 53 only to these pods. Residual risk: an arbitrary
+# domain whose A record points at an internal address still resolves;
+# the connection is then dropped by the egress deny (the primary
+# control). See docs/operator/networking.md.
+workspaceDNS:
+  enabled: true
+  replicas: 2
+  image:
+    repository: registry.k8s.io/coredns/coredns
+    tag: v1.14.6
+    # Multi-arch index digest for v1.14.6.
+    digest: sha256:900f9c109f7a33545d3c811516e8376df9019147b750f5ce3e254468769176ea
+    pullPolicy: IfNotPresent
+  # Cluster DNS domain, for the workspace pods' search path.
+  clusterDomain: cluster.local
+  # Wildcard-IP DNS services (a name maps to the address written in it).
+  # Inside these zones the hex and IPv6 spellings are refused too. The
+  # decimal spelling (169.254.169.254 / 169-254-169-254) is refused in
+  # EVERY zone.
+  rebindZones:
+    - nip.io
+    - sslip.io
+    - xip.io
+    - traefik.me
+    - local.gd
+    - 1u.ms
+    - rbndr.us
+    - rebind.it
+    - rebind.network
+  # Zones refused outright (every name, every type).
+  extraBlockedZones: []
+  # Rollout lever: keep DNS to the cluster DNS (kube-dns) open for
+  # workspace pods. Pods created before workspaceDNS was enabled still
+  # point at kube-dns and lose DNS without it. Set true for one release,
+  # recycle the workspaces, then set false — while true a workspace can
+  # bypass the rebind refusal by querying kube-dns directly.
+  legacyClusterDNSEgress: false
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
 
 # ----------------------------------------------------------------------------
 # Service accounts
@@ -1271,6 +1403,10 @@ serviceAccount:
     annotations: {}
     name: ""
   controller:
+    create: true
+    annotations: {}
+    name: ""
+  frontend:
     create: true
     annotations: {}
     name: ""
@@ -1363,9 +1499,12 @@ webhooks:
     - "ghcr.io/lenaxia/"
   #
   # allowedStorageClassNames: optional. If non-empty, the
-  # Spec.Storage.StorageClassName must be one of these. Empty means
-  # any StorageClassName is allowed (operator-defined cluster default
-  # always passes; this list constrains user-supplied values).
+  # Spec.Storage.StorageClassName must be one of these on CREATE (and on
+  # an UPDATE that changes it; an unchanged class is grandfathered — the
+  # PVC's class is immutable). Empty StorageClassName (cluster default)
+  # always passes. Unset + workspace.defaultStorageClass pinned → renders
+  # as [<pin>]; unset + no pin → any class allowed. An explicit list
+  # must contain the pin, or the render fails.
   allowedStorageClassNames: []
   #
   # maxWorkspaceStorageGi: maximum requested workspace storage in GiB.
@@ -1456,14 +1595,54 @@ runtimeEnvironments:
 
 # --- Image Factory (custom workspace images, design/0046) ---
 #
-# When ghDispatcher.apiToken is empty, image builds are disabled (POST
-# /configs returns 503). Set all four ghDispatcher fields to enable.
-# The apiToken is a GitHub PAT with `repo` + `workflow` scopes.
+# Builds run on a provider (image-factory design §3): one registered
+# implementation of the build backend + registry. Two shapes:
 #
-# llmExplainer wires the build-failure LLM seam. When empty, the
-# callback handler uses a fallback string. Point at your in-cluster
-# LiteLLM/vLLM instance.
+# 1. Explicit (recommended for new deployments): set `provider` to a
+#    registered name and its config under `providers.<name>`. Each
+#    provider decodes ONLY its own subtree; the chart passes it through
+#    verbatim, so a new provider needs no template change. An unknown
+#    provider name, or an invalid subtree, FAILS API boot with the
+#    registry's message ("… is not a registered provider (registered:
+#    …)"). Provider secrets go in `providerSecretEnv` (or, for
+#    github-runner, ghDispatcher.appCredentials below).
+#
+#      provider: github-runner
+#      providers:
+#        github-runner:
+#          owner: lenaxia                # required
+#          repo: llmsafespaces-images    # required
+#          workflowId: image-build.yml   # required
+#          ref: main                     # default main
+#          imageRepo: ghcr.io/lenaxia/llmsafespaces-images/ws   # default; must equal the workflow's IMAGE_NAME
+#          callbackURL: ""               # optional override of callbackURL below
+#
+# 2. Legacy (provider unset — today's keys, unchanged behavior):
+#    imageRepo, callbackURL and ghDispatcher configure github-runner. Image
+#    builds are disabled (POST /configs returns 503) until
+#    ghDispatcher.appCredentials.secretName names a Secret holding the
+#    GitHub App credentials (a GitHub App, not a PAT; it needs
+#    Actions: write on ghDispatcher.owner/repo).
+#
+# callbackURL is the API's completion endpoint base for push providers
+# (github-runner's workflow POSTs ${callbackURL}/builds/<id>/callback);
+# it must be reachable from the build runner.
+#
+# llmExplainer wires the build-failure LLM seam (any provider). When
+# empty, a fallback string is used. Point at your in-cluster LiteLLM/vLLM
+# instance.
 imageFactory:
+  # Registered provider name ("github-runner", …). "" = legacy keys.
+  provider: ""
+  # Per-provider config, passed through verbatim to
+  # imageFactory.providers in the API config.
+  providers: {}
+  # Provider secrets as env vars from Secrets: a list of
+  # {name, secretName, key}. Each provider reads only the env names it
+  # declares (its README lists them), e.g. for github-runner:
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_ID, secretName: if-gh-app, key: app-id}
+  #   - {name: LLMSAFESPACES_IMAGE_FACTORY_APP_PRIVATE_KEY, secretName: if-gh-app, key: app-private-key}
+  providerSecretEnv: []
   imageRepo: "ghcr.io/lenaxia/llmsafespaces-images/ws"
   callbackURL: "/internal/image-factory"
   ghDispatcher:
@@ -1474,7 +1653,8 @@ imageFactory:
     appCredentials:
       # Name of a Kubernetes Secret containing the GitHub App credentials.
       # The Secret must have keys: app-id, app-private-key.
-      # When empty, image builds are disabled (POST /configs returns 503).
+      # When empty (and provider unset), image builds are disabled
+      # (POST /configs returns 503).
       secretName: ""
       appIdKey: "app-id"
       privateKeyKey: "app-private-key"
@@ -1486,9 +1666,12 @@ imageFactory:
       name: ""
       key: "llm-api-key"
 
-# --- Frontend (optional web UI) ---
+# --- Frontend (web UI) ---
+# Enabled by default (S8, settings audit 05 §5.1: every live deploy runs
+# it). Requires api.config.security.allowedOrigins to list the UI's
+# origin — the render fails otherwise.
 frontend:
-  enabled: false
+  enabled: true
   replicaCount: 1
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/frontend
@@ -1498,6 +1681,41 @@ frontend:
     pullPolicy: IfNotPresent
   # API base URL injected at container start via docker-entrypoint.sh
   apiBaseUrl: "/api/v1"
+  # Tunnels (tunnels.lab.aws.dev) AWS-mode sidecar — an alternative to the
+  # public ALB Ingress for personal/restricted access. Off by default.
+  # Needs: (1) `tunnel aws onboard` run once for this account, interactively,
+  # with Midway (cannot be automated); (2) serviceAccount.frontend.annotations
+  # set to the deployed TunnelsSidecarRole's ARN (llmsafespaces-aws-cdk PR #19)
+  # so IRSA grants the sidecar's AWS SDK default credential chain the
+  # execute-api:Invoke permission `tunnel aws policy` requires.
+  #
+  # `allow` names who the tunnel admits — a real identity, operator-
+  # specific. This chart is public (github.com/lenaxia/LLMSafeSpaces), so
+  # the default here is intentionally generic, not any one operator's
+  # alias. Set the real value in a private overlay (Secret-backed
+  # valuesFrom, not this file) — see llmsafespaces-ops-prod's
+  # llmsafespaces-tunnels-values Secret for this deployment's pattern.
+  tunnelsSidecar:
+    enabled: false
+    name: "llmsafespaces"
+    region: "us-west-2"
+    allow: ""
+    image:
+      # No published container image exists for the tunnel CLI; Toolbox
+      # installs it at image-build time (see Dockerfile.tunnels-sidecar).
+      # Build and push this yourself, then set repository/tag here.
+      repository: ""
+      tag: ""
+    # 256Mi limit (S8, settings audit 05 §5.1): the former 64Mi limit
+    # OOM-killed the sidecar in production (AWS ran an override until
+    # this default was raised).
+    resources:
+      requests:
+        cpu: 25m
+        memory: 128Mi
+      limits:
+        cpu: 100m
+        memory: 256Mi
   resources:
     requests:
       cpu: 50m
@@ -1543,15 +1761,15 @@ frontend:
     # Each entry: { host: "chat.example.com" [, tlsSecret: "override-secret"] }
     additionalHosts: []
 
+# MCP server deployment. Disabled by default (S8, settings audit 05 §5.1:
+# every live deploy disables it; the default image is not published).
 mcp:
-  enabled: true
+  enabled: false
   replicaCount: 1
   image:
     repository: llmsafespaces/mcp
     tag: ""
     pullPolicy: IfNotPresent
-  # Transport mode: "sse" for HTTP SSE server, "stdio" for sidecar/subprocess use
-  transport: "sse"
   service:
     type: ClusterIP
     port: 3001
@@ -1915,6 +2133,45 @@ previewOrigin:
     # Key within that Secret.
     key: "preview-origin-token-secret"
 
+# Bedrock-via-IRSA (bedrock-irsa-design-sketch.md): AWS region workspace
+# pods receive as AWS_REGION, consumed by opencode's and pi's native
+# Bedrock providers (neither the EKS Pod Identity webhook nor either
+# harness's config files set a region on their own). Must match the
+# region llmsafespaces-aws-cdk's BedrockInvokeRole IAM policy ARNs are
+# scoped to. Empty = no AWS_REGION set, Bedrock unusable. Normally
+# populated by ops-prod's Flux postBuild substitution of
+# ${BEDROCK_REGION} from the cluster-config ConfigMap, the same
+# mechanism BEDROCK_INVOKE_ROLE_ARN already uses.
+bedrock:
+  region: ""
+  # IAM role ARN every per-workspace ServiceAccount is annotated with
+  # (eks.amazonaws.com/role-arn). Sourced from llmsafespaces-aws-cdk's
+  # BedrockInvokeRole output via the cluster-config ConfigMap's
+  # BEDROCK_INVOKE_ROLE_ARN key (same Flux postBuild mechanism as
+  # EXTERNAL_SECRETS_ROLE_ARN). The controller — not this chart —
+  # creates per-workspace ServiceAccounts, so this value flows through
+  # as a --bedrock-invoke-role-arn flag rather than a templated SA
+  # manifest; see controller/internal/workspace/secrets.go's
+  # ensureWorkspaceServiceAccount. Empty = no annotation added.
+  invokeRoleArn: ""
+  # JSON array of model IDs the IRSA role is actually permitted to
+  # invoke (e.g. '["us.anthropic.claude-sonnet-5-5", ...]'). Sourced
+  # from llmsafespaces-aws-cdk's ClusterStack.bedrockInvokeModelIds
+  # output via the cluster-config ConfigMap's BEDROCK_INVOKE_MODEL_IDS
+  # key (same Flux postBuild mechanism as the other bedrock.* values).
+  # Read by the API (not the controller) at startup --
+  # api/internal/app/secrets_adapters.go's ensureBedrockCredential
+  # derives the seeded credential's ModelAllowlist/Models from this
+  # value, via the --bedrock-invoke-model-ids flag, instead of the
+  # hardcoded Go slice it used before. CDK/IAM is the single source of
+  # truth for which models are actually invokable (its policy's
+  # resource ARNs are the real, AWS-enforced boundary); this value is
+  # how the app derives its own allowlist from that, rather than
+  # keeping a second, hand-synced copy that can drift from what IAM
+  # actually permits. Empty = no models allowlisted, Bedrock unusable
+  # even if credentials.bedrockEnabled is on.
+  invokeModelIds: ""
+
 # Relay-only key delivery (Epic 72 / design 0058, US-72.2/72.3): LLM
 # provider keys never land in uid-1000 space — the controller seals them
 # into per-workspace envelope Secrets in a dedicated namespace and the
@@ -2030,6 +2287,10 @@ board:
   # Attempts-cap N: the (N+1)th claim attempt escalates to pending_input
   # instead of granting (lease lapse → attempts++ → at-cap escalation).
   attemptsCap: 3
+  # Review-round cap (tsk-torrid-pulley-types): a fail verdict re-queues
+  # the story to backlog (no strike, no attempt); the fail verdict that
+  # reaches this many review rounds lands the story failed for a human.
+  reviewRoundCap: 5
   # Lease window in seconds (000050 seamless lease): wall-clock is the
   # DEATH detector, not the liveness detector — the reconciler renews on
   # observed assignee movement and runs the nudge ladder on quiet, so
@@ -2108,12 +2369,12 @@ board:
   # #2100 store-native evidence transport — the ENGINE half's switch:
   # false makes the API derive no advance store-side (the emitter's
   # declared flag is trusted verbatim). The AGENTD half (ungated
-  # emission) reads the same LLMSAFESPACES_BOARD_PRESENCEV2 env
-  # directly; its pod-spec injection from this chart is a sequenced
-  # follow-up — until it lands, flipping this value flips the engine
-  # half only (a mixed state that nudges every turn: safe-direction,
-  # loud, not a recommended steady state). Default true — the
-  # class-kill IS the fix.
+  # emission) reads the same LLMSAFESPACES_BOARD_PRESENCEV2 env: false
+  # here also renders the controller's --board-presence-v2=false, which
+  # injects the env into every workspace pod's agentd (S8). Pods pick
+  # it up when they are next (re)created — until then a running pod
+  # keeps its old value (the mixed state nudges every turn:
+  # safe-direction, loud). Default true — the class-kill IS the fix.
   presenceV2: true
   # Design 0073 (lease ladder v3, §11 lane 2): the board engine's
   # presence consult — the v3 decision rungs (store-native ordinal
@@ -2152,7 +2413,14 @@ board:
   # every claim-mint site. The real concurrency limit whatever the
   # project count; per-project worker_slots becomes a per-project
   # preference tier (project-selection order), never a wall.
-  workerCap: 8
+  workerCap: 25
+  # The session quota's caps (the owner's 2026-12-21 ruling): the
+  # top-level 75 (active AND archived counted, creation refused at the
+  # cap, never auto-deleted) and the worker 25's display mirror (the
+  # board's workerCap is the enforcement; this is the quota surface's
+  # display). Admin-configurable — the defaults are the ruling's.
+  quotaMaxTopLevelSessions: 75
+  quotaMaxWorkerSessions: 25
   # #1747: DAG blast-radius bound — max dependency edges per task node.
   maxEdgesPerNode: 16
   # #1747: DAG blast-radius bound — max tasks per epic.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
 )
 
 // LLMExplainerConfig configures the LLM-based build-failure explainer.
@@ -71,7 +72,7 @@ type explainResponse struct {
 }
 
 // fallbackExplanation is returned when the LLM is unavailable or fails.
-const fallbackExplanation = "this combination failed to build; contact your administrator for details"
+const fallbackExplanation = buildsvc.FallbackExplanation
 
 // Explain calls the LLM with the build-failure log tail and resolved
 // values, asking for a plain-language explanation + attribution.

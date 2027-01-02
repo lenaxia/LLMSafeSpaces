@@ -31,6 +31,7 @@ vi.mock("../../api/workspaces", () => ({
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "sess-1", workspaceId: "ws-1" }),
     getSessions: vi.fn(),
+    getSessionsWithTruthState: vi.fn(),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteSession: vi.fn().mockResolvedValue(undefined),
@@ -85,26 +86,34 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   }
 
   it("renders no Archived group when nothing is archived", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByText("Live work")).toBeTruthy());
     expect(screen.queryByTestId("archived-group")).toBeNull();
   });
 
   it("renders the group (collapsed, with count) and hides archived rows from the live tree", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
       session("ses-old", "Old work", true),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByText("Live work")).toBeTruthy());
 
     // #1735: the Archived group renders from the opted-in fetch — the
     // sidebar MUST pass { includeArchived: true } (dropping it would
     // silently empty the group once the API default excludes archived).
-    expect(workspacesApi.getSessions).toHaveBeenCalledWith(
+    expect(workspacesApi.getSessionsWithTruthState).toHaveBeenCalledWith(
       "ws-1",
       { includeArchived: true },
     );
@@ -119,10 +128,14 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   });
 
   it("expands on click and lists the archived session", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
       session("ses-old", "Old work", true),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("archived-group")).toBeTruthy());
 
@@ -132,10 +145,14 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   });
 
   it("stays collapsed by default even when the archived session is selected", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
       session("ses-old", "Old work", true),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar("/chat/ws-1/ses-old");
     await waitFor(() => expect(screen.getByTestId("archived-group")).toBeTruthy());
     // Deliberate friction: selection NEVER auto-expands the group.
@@ -143,9 +160,13 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   });
 
   it("kebab Archive on a live session calls the API with archived:true", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar("/chat/ws-1/ses-live");
     await waitFor(() => expect(screen.getByText("Live work")).toBeTruthy());
 
@@ -159,9 +180,13 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   });
 
   it("kebab Unarchive on an archived row calls the API with archived:false", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-old", "Old work", true),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar("/chat/ws-1/ses-old");
     await waitFor(() => expect(screen.getByTestId("archived-group")).toBeTruthy());
 
@@ -180,14 +205,18 @@ describe("Sidebar — archived sessions group (#1627)", () => {
   // no invalidation, no refetch, the row stays live (cache changes only
   // on server confirm or SSE).
   it("kebab Archive on API failure: no refetch, row unchanged, alert fired", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-live", "Live work"),
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     (workspacesApi.setSessionArchived as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("network down"));
     const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
     renderSidebar("/chat/ws-1/ses-live");
     await waitFor(() => expect(screen.getByText("Live work")).toBeTruthy());
-    const fetchCount = (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mock.calls.length;
+    const fetchCount = (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mock.calls.length;
 
     const buttons = screen.getAllByLabelText("Actions");
     fireEvent.click(buttons[buttons.length - 1]!);
@@ -198,7 +227,7 @@ describe("Sidebar — archived sessions group (#1627)", () => {
     );
     // Give any (wrong) invalidation a chance to fire, then assert none did.
     await new Promise((r) => setTimeout(r, 50));
-    expect((workspacesApi.getSessions as ReturnType<typeof vi.fn>).mock.calls.length).toBe(fetchCount);
+    expect((workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mock.calls.length).toBe(fetchCount);
     expect(screen.getByText("Live work")).toBeTruthy();
     expect(screen.queryByTestId("archived-group")).toBeNull();
     // The failure must not be silent — the siblings' feedback contract.

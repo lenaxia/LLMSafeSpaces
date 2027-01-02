@@ -588,16 +588,9 @@ func mcpCreateSession(ctx context.Context, password, prompt, title string, subsc
 	// owner) and returns the short id beside the harness id. On
 	// control-plane timeout the harness id alone is returned —
 	// degraded, self-heals at the proxy's first observation of the
-	// session.
-	shortID := ""
-	if platClient, saToken, workspaceID, perr := podPlatformClient(); perr == nil {
-		regCtx, regCancel := context.WithTimeout(ctx, 5*time.Second)
-		if sid, rerr := platClient.RegisterSessionShortID(regCtx, saToken, workspaceID, sessionID); rerr == nil && sid != "" {
-			shortID = sid
-			currentSessionShortIDs().put(sid, sessionID)
-		}
-		regCancel()
-	}
+	// session. (#2470: this is registerFreshSessionAtMint — the shared
+	// creation-path registration seam every creation surface now rides.)
+	shortID, _ := registerFreshSessionAtMint(ctx, sessionID)
 
 	// §5 create_session+subscribe: the CALLER watches the NEW session.
 	// The child is top-level by construction (create_session births
@@ -718,6 +711,13 @@ func podPlatformClient() (*opencode.Client, string, string, error) {
 // immediately), "unverified" when the read failed or disagreed (the
 // state still holds; listings may lag up to one cache window).
 func mcpSessionArchive(ctx context.Context, password, sessionID string, archived bool) (string, error) {
+	return mcpSessionArchiveDecision(ctx, password, sessionID, archived, opencode.OrchestratorDecision{})
+}
+
+// mcpSessionArchiveDecision is session_archive carrying the
+// orchestrator decision (successor / replace=fresh) the platform needs
+// to archive the workspace orchestrator (tsk-junior-henna-wounds).
+func mcpSessionArchiveDecision(ctx context.Context, password, sessionID string, archived bool, decision opencode.OrchestratorDecision) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return "", fmt.Errorf("sessionId is required")
@@ -737,7 +737,7 @@ func mcpSessionArchive(ctx context.Context, password, sessionID string, archived
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := client.SessionArchive(ctx, saToken, workspaceID, sessionID, archived); err != nil {
+	if err := client.SessionArchiveWithDecision(ctx, saToken, workspaceID, sessionID, archived, decision); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663: the platform's index lookup 404s the mistyped id;
 			// the pod's live inventory still names the near match. The
@@ -788,6 +788,12 @@ func mcpSessionArchive(ctx context.Context, password, sessionID string, archived
 // is still running, and the tool result would have nowhere to land
 // (the abort_session convention).
 func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession string) (string, error) {
+	return mcpDeleteSessionDecision(ctx, password, sessionID, injectedSession, opencode.OrchestratorDecision{})
+}
+
+// mcpDeleteSessionDecision is delete_session carrying the orchestrator
+// decision (successor / replace=fresh).
+func mcpDeleteSessionDecision(ctx context.Context, password, sessionID, injectedSession string, decision opencode.OrchestratorDecision) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return "", fmt.Errorf("sessionId is required")
@@ -817,7 +823,7 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := client.PlatformSessionDelete(ctx, saToken, workspaceID, sessionID); err != nil {
+	if err := client.PlatformSessionDeleteWithDecision(ctx, saToken, workspaceID, sessionID, decision); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663 near-miss clause, same as archive: the delete is
 			// refused either way — destructive verbs never act on a
@@ -827,6 +833,9 @@ func mcpDeleteSession(ctx context.Context, password, sessionID, injectedSession 
 		}
 		return "", fmt.Errorf("failed to delete session: %w", err)
 	}
+	// tsk-rainy-gondola-exhales: release the deleted session's snapshot
+	// data (the one session-delete hook; debounced, snapshot-only).
+	notifyOpencodeSessionDeleted()
 	id, idDegraded := emitIDFields(sessionID)
 	res := map[string]string{
 		"status":     "deleted",
@@ -887,6 +896,10 @@ const (
 	sessionBulkErrNotFound     = "not_found"           // resolve miss, platform 404, or (delete) absence
 	sessionBulkErrInternal     = "internal_error"      // transport/5xx — honest, never a fabricated miss
 	sessionBulkErrSelfDelete   = "self_delete_refused" // the caller's own current session (delete bulk)
+	// the workspace orchestrator without a decision (deterministic: a
+	// retry never converges; use delete_session / session_archive with
+	// successor or replace="fresh").
+	sessionBulkErrOrchestrator = "orchestrator_needs_decision"
 )
 
 // sessionBulkItemError is one failed item's error: the class code plus
@@ -1065,6 +1078,10 @@ func mcpSessionArchiveBulk(ctx context.Context, password string, refs []any, arc
 						suggest.clause(resolved))))
 				continue
 			}
+			if isOrchestratorNeedsDecision(werr) {
+				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("archive", werr)))
+				continue
+			}
 			// Transient class: the item's own internal_error row —
 			// never a fabricated miss (a retry converges).
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,
@@ -1149,11 +1166,16 @@ func mcpDeleteSessionBulk(ctx context.Context, password string, refs []any, inje
 						suggest.clause(resolved))))
 				continue
 			}
+			if isOrchestratorNeedsDecision(werr) {
+				results = append(results, sessionBulkFailedItem(ref, sessionBulkErrOrchestrator, orchestratorBulkRefusal("delete", werr)))
+				continue
+			}
 			results = append(results, sessionBulkFailedItem(ref, sessionBulkErrInternal,
 				fmt.Sprintf("failed to delete session: %v", werr)))
 			continue
 		}
 		results = append(results, sessionBulkItem{Ref: ref, Status: sessionBulkDone})
+		notifyOpencodeSessionDeleted() // coalesces: one pass per burst
 	}
 	out, _ := json.Marshal(map[string]any{"results": results})
 	return string(out), nil
@@ -1398,7 +1420,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		default:
 			resolved, err := resolveSingleBusySession(ctx, client)
 			if err != nil {
-				return "", fmt.Errorf("no explicit session_id and no injectable current session — pass session_id explicitly, or all_sessions:true for every session: %v", err)
+				return "", fmt.Errorf("no explicit sessionId and no injectable current session — pass sessionId explicitly, or allSessions:true for every session: %v", err)
 			}
 			scope = resolved
 		}
@@ -1450,6 +1472,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 	if err != nil {
 		return "", fmt.Errorf("failed to read session statuses: %w", err)
 	}
+	truth := liveBusyTruth()
 	archivedSet := archivedSessionSet(ctx)
 	// #1879: one capture, two uses — the aggregate's freshness gate and
 	// the top-level staleness marker must describe the SAME set the
@@ -1498,11 +1521,11 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			IDDeprecated: mIDDegraded,
 			Title:        s.Title,
 			Agent:        s.Agent,
-			// The lane-6 table (session_status_vocab.go): the ONE
-			// raw-status busy vocabulary — statusz's floor and the
-			// presence row answer the same (D9: error/compacting are
-			// pre-idle turn activity, never a fabricated turn-end).
-			Busy:     sessionStatusSaysBusy(busy[s.ID]),
+			// The ONE busy verdict (busy_source.go): the live
+			// registry through the lane-6 table, minus the #1574
+			// pending-ask carve-out — what session_list's rows and
+			// statusz's rendered status answer too.
+			Busy:     sessionLiveBusy(busy, truth, s.ID),
 			Archived: archivedSet[s.ID],
 		}
 		if s.Time.Created > 0 {
@@ -1660,7 +1683,7 @@ func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (str
 	case 1:
 		return busyIDs[0], nil
 	case 0:
-		return "", fmt.Errorf("no session is currently running — pass session_id explicitly (find IDs with session_metadata)")
+		return "", fmt.Errorf("no session is currently running — pass sessionId explicitly (find IDs with session_metadata)")
 	default:
 		// #1816 emission closure: the caller sees PHRASES when the
 		// replica knows them — the raw harness ids never surface in
@@ -1669,7 +1692,7 @@ func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (str
 		for _, id := range busyIDs {
 			shown = append(shown, emitID(id))
 		}
-		return "", fmt.Errorf("multiple sessions are busy (%s) — pass session_id explicitly", strings.Join(shown, ", "))
+		return "", fmt.Errorf("multiple sessions are busy (%s) — pass sessionId explicitly", strings.Join(shown, ", "))
 	}
 }
 
@@ -2183,7 +2206,7 @@ func subscriptionEventsFromTopics(topics []string, broadcaster string) ([]string
 func mcpSubscribeSession(ctx context.Context, password, targetRef string, events []string, topics []string, injectedSession string) (string, error) {
 	targetRef = strings.TrimSpace(targetRef)
 	if targetRef == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 	// Fast-fail the closed vocabulary before any seam round trip.
 	if _, err := validateSubscriptionEvents(events); err != nil {
@@ -2272,7 +2295,7 @@ func mcpSubscribeSession(ctx context.Context, password, targetRef string, events
 func mcpUnsubscribeSession(ctx context.Context, password, targetRef, injectedSession string) (string, error) {
 	targetRef = strings.TrimSpace(targetRef)
 	if targetRef == "" {
-		return "", fmt.Errorf("session_id is required")
+		return "", fmt.Errorf("sessionId is required")
 	}
 	caller, err := resolveSubscriptionCaller(ctx, password, injectedSession)
 	if err != nil {

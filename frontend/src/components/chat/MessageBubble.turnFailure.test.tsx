@@ -90,7 +90,7 @@ describe("B2 render arm — the failure envelope renders (MessageBubble)", () =>
     expect(aborted.error).toEqual({ code: "aborted", message: "assistant turn aborted" });
     render(<MessageBubble message={aborted} />);
     const marker = screen.getByTestId("turn-failure");
-    expect(marker.textContent).toContain("Turn aborted");
+    expect(marker.textContent).toContain("Stopped"); // design 0081 §3B label
     expect(marker.textContent).toContain("assistant turn aborted");
     // The provider-failure label must NOT appear for an aborted turn.
     expect(marker.textContent).not.toContain("Turn failed");
@@ -106,7 +106,7 @@ describe("B2 render arm — the failure envelope renders (MessageBubble)", () =>
     ]);
     expect(messages).toHaveLength(1);
     expect(messages[0]!.error).toEqual({
-      code: "provider_error",
+      code: "empty_completion", // design 0081 §3B
       message: "generation produced no content (empty assistant turn)",
     });
     render(<MessageBubble message={messages[0]!} />);
@@ -152,5 +152,37 @@ describe("B2 render arm — the transcript view (MessageList)", () => {
     const marker = screen.getByTestId("turn-failure");
     expect(marker).toBeVisible();
     expect(marker.textContent).toContain('429 "No deployments available for selected model"');
+  });
+});
+
+// Design 0081 §3B: every outcome in the closed vocabulary renders its own
+// label and recovery hint — an abort never reads as a failure, and an
+// empty completion never as a provider error.
+describe("outcome taxonomy render arm", () => {
+  it.each([
+    ["aborted", "Stopped", /send a message to continue/i],
+    ["aborted_system", "Interrupted by a platform restart", /continue/i],
+    ["interrupted_awaiting_input", "Interrupted while waiting for your answer", /answer the question/i],
+    ["empty_completion", "The model returned no content", /retry/i],
+    ["provider_error", "Turn failed", /retry/i],
+  ])("%s → %s + its recovery hint", (code, label, hint) => {
+    render(<MessageBubble message={{ id: "m-" + code, role: "assistant", parts: [], error: { code, message: "why" } }} />);
+    const marker = screen.getByTestId("turn-failure");
+    expect(marker).toHaveAttribute("data-outcome", code);
+    expect(marker.textContent).toContain(label);
+    expect(screen.getByTestId("turn-failure-hint").textContent).toMatch(hint);
+  });
+
+  it("provider_policy_refusal shows the provider's own text and the switch-model / new-session hint — never 'send again'", () => {
+    const refusal = "validationException: cyber_policy: This request has been flagged for potentially high-risk cyber activity";
+    render(<MessageBubble message={{ id: "m-policy", role: "assistant", parts: [], error: { code: "provider_policy_refusal", message: refusal } }} />);
+    const marker = screen.getByTestId("turn-failure");
+    expect(marker).toHaveAttribute("data-outcome", "provider_policy_refusal");
+    expect(marker.textContent).toContain("The provider refused this request");
+    expect(marker.textContent).toContain(refusal);
+    const hint = screen.getByTestId("turn-failure-hint").textContent ?? "";
+    expect(hint).toMatch(/switch to a different model/i);
+    expect(hint).toMatch(/start a new session/i);
+    expect(hint).not.toMatch(/send your message again to retry/i);
   });
 });

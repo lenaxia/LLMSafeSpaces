@@ -77,6 +77,21 @@ type InMemoryStore struct {
 	// expired entry is an unclaimed window.
 	reconcileTurn   map[string]time.Time
 	reconcileTurnMu sync.Mutex
+
+	// reconcileProgress: workspace ID -> session ID -> probe rotation
+	// state (session anti-entropy S3). Whole-map replace on write.
+	reconcileProgress   map[string]map[string]ReconcileProbeProgress
+	reconcileProgressMu sync.RWMutex
+
+	// reconcilePass: workspace ID -> the pass lock's holder and expiry
+	// (S2). Guarded by reconcileTurnMu.
+	reconcilePass    map[string]reconcilePassHold
+	reconcilePassSeq uint64
+}
+
+type reconcilePassHold struct {
+	seq uint64
+	exp time.Time
 }
 
 // NewInMemoryStore returns a Store backed by process-local maps. The
@@ -391,6 +406,31 @@ func (s *InMemoryStore) ClaimReconcileTurn(_ context.Context, workspaceID string
 	return true
 }
 
+func (s *InMemoryStore) AcquireReconcilePass(_ context.Context, workspaceID string, ttl time.Duration) (func(), bool) {
+	s.reconcileTurnMu.Lock()
+	defer s.reconcileTurnMu.Unlock()
+	now := time.Now()
+	if s.reconcilePass == nil {
+		s.reconcilePass = map[string]reconcilePassHold{}
+	}
+	if hold, ok := s.reconcilePass[workspaceID]; ok && now.Before(hold.exp) {
+		return func() {}, false
+	}
+	s.reconcilePassSeq++
+	seq := s.reconcilePassSeq
+	s.reconcilePass[workspaceID] = reconcilePassHold{seq: seq, exp: now.Add(ttl)}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.reconcileTurnMu.Lock()
+			defer s.reconcileTurnMu.Unlock()
+			if hold, ok := s.reconcilePass[workspaceID]; ok && hold.seq == seq {
+				delete(s.reconcilePass, workspaceID)
+			}
+		})
+	}, true
+}
+
 func (s *InMemoryStore) SetReconcileMisses(_ context.Context, workspaceID string, misses map[string]int) {
 	s.reconcileMissesMu.Lock()
 	defer s.reconcileMissesMu.Unlock()
@@ -406,6 +446,37 @@ func (s *InMemoryStore) SetReconcileMisses(_ context.Context, workspaceID string
 		cp[k] = v
 	}
 	s.reconcileMisses[workspaceID] = cp
+}
+
+func (s *InMemoryStore) GetReconcileProbeProgress(_ context.Context, workspaceID string) map[string]ReconcileProbeProgress {
+	s.reconcileProgressMu.RLock()
+	defer s.reconcileProgressMu.RUnlock()
+	progress, ok := s.reconcileProgress[workspaceID]
+	if !ok || len(progress) == 0 {
+		return nil
+	}
+	out := make(map[string]ReconcileProbeProgress, len(progress))
+	for k, v := range progress {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *InMemoryStore) SetReconcileProbeProgress(_ context.Context, workspaceID string, progress map[string]ReconcileProbeProgress) {
+	s.reconcileProgressMu.Lock()
+	defer s.reconcileProgressMu.Unlock()
+	if len(progress) == 0 {
+		delete(s.reconcileProgress, workspaceID)
+		return
+	}
+	if s.reconcileProgress == nil {
+		s.reconcileProgress = map[string]map[string]ReconcileProbeProgress{}
+	}
+	cp := make(map[string]ReconcileProbeProgress, len(progress))
+	for k, v := range progress {
+		cp[k] = v
+	}
+	s.reconcileProgress[workspaceID] = cp
 }
 
 // --- Bulk invalidation ---
@@ -431,6 +502,7 @@ func (s *InMemoryStore) InvalidateAll(ctx context.Context, workspaceID string) {
 	s.InvalidateWorkspaceConfig(ctx, workspaceID)
 	s.DeleteParentBackfilled(ctx, workspaceID)
 	s.SetReconcileMisses(ctx, workspaceID, nil)
+	s.SetReconcileProbeProgress(ctx, workspaceID, nil)
 	s.reconcileTurnMu.Lock()
 	delete(s.reconcileTurn, workspaceID)
 	s.reconcileTurnMu.Unlock()

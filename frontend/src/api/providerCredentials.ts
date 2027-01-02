@@ -80,6 +80,34 @@ export const adminProviderCredentialsApi = {
 };
 
 // ---------------------------------------------------------------------------
+// Bedrock-via-IRSA dedicated status (follow-up to #2444 — "configurable
+// via UX/API/MCP/SDK"). Route: GET /api/v1/admin/bedrock/status.
+// Read-only: Bedrock is enabled/disabled via the generic admin settings
+// endpoint (PUT /admin/settings/credentials.bedrockEnabled), not
+// through this surface — see
+// api/internal/handlers/bedrock_status.go in the backend for the full
+// design rationale.
+// ---------------------------------------------------------------------------
+
+export interface BedrockStatus {
+  enabled: boolean;
+  // credentialSeeded can legitimately disagree with enabled for one
+  // restart cycle: flipping the admin setting to true does not
+  // retroactively seed the admin credential row until the next
+  // reconciliation (today: next API process start). Poll this field
+  // rather than inferring it from `enabled`.
+  credentialSeeded: boolean;
+  region?: string;
+  roleARN: string;
+  modelAllowlist: string[];
+  slug?: string;
+}
+
+export const bedrockStatusApi = {
+  get: () => api.get<BedrockStatus>("/admin/bedrock/status"),
+};
+
+// ---------------------------------------------------------------------------
 // User provider credentials (Epic 30 US-30.8)
 // Routes: /api/v1/provider-credentials
 // The backend returns the shared CredentialResponse for user creds too, so

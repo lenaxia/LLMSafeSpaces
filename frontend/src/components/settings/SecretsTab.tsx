@@ -8,17 +8,22 @@ import { useConfirmDialog } from "../../hooks/useConfirmDialog";
 import { normalizeSSHPrivateKeyForSave } from "../../lib/sshPrivateKey";
 
 const SECRET_TYPES = [
-  { value: "llm-provider", label: "LLM Providers", icon: "🤖", metaFields: ["provider", "apiKey"] },
   { value: "ssh-key", label: "SSH Keys", icon: "🔑", metaFields: ["key_type", "host"] },
   { value: "git-credential", label: "Git Credentials", icon: "📦", metaFields: ["host"] },
   { value: "secret-file", label: "Secret Files", icon: "📄", metaFields: ["mount_path"] },
   { value: "env-secret", label: "Environment Variables", icon: "⚙️", metaFields: ["var_name"] },
-  // api-key is a legacy type superseded by llm-provider. New secrets of this
+  // api-key is a legacy type superseded by Provider Keys. New secrets of this
   // type cannot be created from the UI; this entry exists solely to render
   // existing api-key secrets returned by GET /secrets (which would otherwise
   // be silently filtered out by the grouped display logic).
   { value: "api-key", label: "API Keys (legacy)", icon: "🗝️", metaFields: [] as string[], legacyOnly: true },
+  // llm-provider user secrets are never injected (pkg/secrets/injection.go
+  // drops them); LLM keys live on the Provider Keys tab. Listed only so
+  // existing rows stay visible and deletable.
+  { value: "llm-provider", label: "LLM Providers (unused)", icon: "🤖", metaFields: [] as string[], legacyOnly: true },
 ] as const;
+
+const DEFAULT_CREATE_TYPE = "env-secret";
 
 // API_KEY_SUNSET_DATE is the fixed date after which new api-key secrets are
 // rejected by the API (US-44.9). Kept as an ISO string to mirror the backend
@@ -35,9 +40,6 @@ function formatSunsetDate(iso: string): string {
 }
 
 const FIELD_INFO: Record<string, string> = {
-  provider: "LLM provider name (e.g. anthropic, openai, deepseek). Used to configure the agent's API endpoint.",
-  apiKey: "API key for the LLM provider (e.g. sk-ant-... for Anthropic).",
-  baseURL: "Optional: override the provider's default API endpoint (e.g. for Ollama or a proxy).",
   key_type: "SSH key algorithm. Determines the filename (~/.ssh/id_{type}) and ssh-agent configuration.",
   host: "Remote hostname this credential is for (e.g. github.com). Used to configure SSH config entries or git credential helpers.",
   mount_path: "File path inside the workspace where this secret will be written (with 0600 permissions).",
@@ -46,7 +48,14 @@ const FIELD_INFO: Record<string, string> = {
 };
 
 const KEY_TYPE_OPTIONS = ["ed25519", "rsa", "ecdsa"] as const;
-const PROVIDER_OPTIONS = ["anthropic", "openai", "deepseek", "google", "ollama", "other"] as const;
+const DEFAULT_KEY_TYPE = KEY_TYPE_OPTIONS[0];
+
+/** Metadata a freshly selected type starts with: the ssh-key select shows
+ * ed25519 by default, so the state must hold it too (the API requires
+ * key_type for ssh-key). */
+function initialMetadata(type: string): Record<string, string> {
+  return type === "ssh-key" ? { key_type: DEFAULT_KEY_TYPE } : {};
+}
 
 type SecretType = (typeof SECRET_TYPES)[number]["value"];
 
@@ -184,10 +193,17 @@ export function SecretsTab() {
                 </span>
                 <span className="text-xs text-muted-foreground">{collapsed[group.value] ? "▶" : "▼"}</span>
               </button>
-              {"legacyOnly" in group && group.legacyOnly && (
+              {group.value === "llm-provider" && (
                 <div className="border-t border-border px-4 py-2 bg-amber-50 dark:bg-amber-950/20">
                   <p className="text-xs text-amber-700 dark:text-amber-400">
-                    ⚠️ <code>api-key</code> secrets are deprecated. Migrate to <code>llm-provider</code> (for LLM APIs) or <code>env-secret</code> (for other APIs). <code>api-key</code> will be removed on {formatSunsetDate(API_KEY_SUNSET_DATE)}.
+                    ⚠️ <code>llm-provider</code> secrets are not injected into workspaces. Add LLM keys under Provider Keys instead; these can be deleted.
+                  </p>
+                </div>
+              )}
+              {group.value === "api-key" && (
+                <div className="border-t border-border px-4 py-2 bg-amber-50 dark:bg-amber-950/20">
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    ⚠️ <code>api-key</code> secrets are deprecated: new ones cannot be created since {formatSunsetDate(API_KEY_SUNSET_DATE)}; existing ones are still injected. Use <a className="underline" href="/settings/provider-keys">Provider Keys</a> for LLM APIs or <code>env-secret</code> for other APIs.
                   </p>
                 </div>
               )}
@@ -517,9 +533,9 @@ function padToBlockSize(data: Uint8Array, blockSize: number): Uint8Array {
 function CreateSecretForm({ onCreated, onError }: { onCreated: () => void; onError: (e: string) => void }) {
   const { toast } = useToast();
   const [name, setName] = useState("");
-  const [type, setType] = useState<SecretType>("llm-provider");
+  const [type, setType] = useState<SecretType>(DEFAULT_CREATE_TYPE);
   const [value, setValue] = useState("");
-  const [metadata, setMetadata] = useState<Record<string, string>>({});
+  const [metadata, setMetadata] = useState<Record<string, string>>(() => initialMetadata(DEFAULT_CREATE_TYPE));
   const [globalDefault, setGlobalDefault] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [createdValue, setCreatedValue] = useState<string | null>(null);
@@ -532,7 +548,7 @@ function CreateSecretForm({ onCreated, onError }: { onCreated: () => void; onErr
     if (type === "ssh-key") {
       const kp = await generateSSHKeypair();
       setValue(kp.privateKey);
-      setMetadata((m) => ({ ...m, public_key: kp.publicKey, key_type: m.key_type || "ed25519" }));
+      setMetadata((m) => ({ ...m, public_key: kp.publicKey, key_type: m.key_type || DEFAULT_KEY_TYPE }));
     } else {
       setValue(generateRandomSecret(48));
     }
@@ -614,13 +630,16 @@ function CreateSecretForm({ onCreated, onError }: { onCreated: () => void; onErr
           <label className="text-sm font-medium">Type</label>
           <select
             value={type}
-            onChange={(e) => { setType(e.target.value as SecretType); setMetadata({}); setValue(""); }}
+            onChange={(e) => { setType(e.target.value as SecretType); setMetadata(initialMetadata(e.target.value)); setValue(""); }}
             className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
           >
             {SECRET_TYPES.filter((t) => !("legacyOnly" in t && t.legacyOnly)).map((t) => (
               <option key={t.value} value={t.value}>{t.icon} {t.label}</option>
             ))}
           </select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            LLM API keys go in <a className="underline" href="/settings/provider-keys">Provider Keys</a>.
+          </p>
         </div>
       </div>
 
@@ -639,7 +658,7 @@ function CreateSecretForm({ onCreated, onError }: { onCreated: () => void; onErr
         <textarea
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder={type === "ssh-key" ? "-----BEGIN OPENSSH PRIVATE KEY-----" : type === "env-secret" ? "postgres://user:pass@host/db" : "sk-..."}
+          placeholder={type === "ssh-key" ? "-----BEGIN OPENSSH PRIVATE KEY-----" : type === "env-secret" ? "postgres://user:pass@host/db" : "secret value"}
           className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm font-mono min-h-[80px] resize-y"
           required
         />
@@ -673,23 +692,11 @@ function CreateSecretForm({ onCreated, onError }: { onCreated: () => void; onErr
                 </div>
               ) : field === "key_type" ? (
                 <select
-                  value={metadata[field] || "ed25519"}
+                  value={metadata[field] || DEFAULT_KEY_TYPE}
                   onChange={(e) => setMetadata({ ...metadata, [field]: e.target.value })}
                   className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                 >
                   {KEY_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>{opt}</option>
-                  ))}
-                </select>
-              ) : field === "provider" ? (
-                <select
-                  value={metadata[field] || ""}
-                  onChange={(e) => setMetadata({ ...metadata, [field]: e.target.value })}
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-                  required
-                >
-                  <option value="" disabled>Select provider...</option>
-                  {PROVIDER_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>{opt}</option>
                   ))}
                 </select>

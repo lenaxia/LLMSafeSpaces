@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,3 +103,33 @@ func TestLogRestartReason_ConsumesNewestAndSweepsSiblings(t *testing.T) {
 }
 
 func older(t time.Time) time.Time { return t.Add(-time.Hour) }
+
+// TestWritePlatformRestartReason_SharedModeAndForeignReplace: the PVC
+// copy (platform/last-restart-reason.json) follows the sharedmode rule
+// — born 0660 under a 022 umask — and replaces a file it cannot write
+// (the other mode's uid left it behind on a flipped PVC; modeled as a
+// 0444 file) via temp+rename, needing only the dir's write bit.
+func TestWritePlatformRestartReason_SharedModeAndForeignReplace(t *testing.T) {
+	old := syscall.Umask(0o022)
+	defer syscall.Umask(old)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "last-restart-reason.json")
+
+	require.NoError(t, writePlatformRestartReason(path, restartReason{Reason: "first"}))
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o660), fi.Mode().Perm())
+
+	require.NoError(t, os.Chmod(path, 0o444))
+	require.NoError(t, writePlatformRestartReason(path, restartReason{Reason: "second"}))
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var m restartReason
+	require.NoError(t, json.Unmarshal(raw, &m))
+	require.Equal(t, "second", m.Reason)
+	fi, err = os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o660), fi.Mode().Perm())
+	_, err = os.Stat(path + ".tmp")
+	require.True(t, os.IsNotExist(err), "no temp residue")
+}

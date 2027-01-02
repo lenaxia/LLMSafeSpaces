@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -45,6 +46,10 @@ var boardPressureDefault = boardPressureThresholds{
 type boardPressureState struct {
 	cpu, mem, disk bool
 	spawnDefer     bool
+	// blind is the last reading's unavailable state and sampled whether
+	// any reading was taken (the transition logger's latches: one line
+	// on the first sample, then one per blind↔seeing transition).
+	blind, sampled bool
 }
 
 // The spawn-admission floor (#2265 M3, design 0076 §5.3): available
@@ -90,6 +95,16 @@ func spawnAdmissionFloor(limit, absoluteBytes int64) int64 {
 	return absoluteBytes
 }
 
+// spawnAdmissionReopen is the latched guard's release mark: floor +
+// 25% × limit (the ONE place the band is computed — spawnAdmission and
+// the sample's mem_reopen_bytes both read it).
+func spawnAdmissionReopen(limit, absoluteBytes int64) int64 {
+	if limit <= 0 {
+		return 0
+	}
+	return spawnAdmissionFloor(limit, absoluteBytes) + int64(float64(limit)*spawnAdmissionClear)
+}
+
 // spawnAdmission hysteresis: defer latches below the floor; clear only
 // at floor + 25% × limit (real headroom returned, not a page-cache
 // blip). A zero/unreadable limit reads OPEN (no sample = no guard —
@@ -98,11 +113,10 @@ func spawnAdmission(latched bool, avail, limit, absoluteBytes int64) bool {
 	if limit <= 0 {
 		return false
 	}
-	floor := spawnAdmissionFloor(limit, absoluteBytes)
 	if latched {
-		return avail < floor+int64(float64(limit)*spawnAdmissionClear)
+		return avail < spawnAdmissionReopen(limit, absoluteBytes)
 	}
-	return avail < floor
+	return avail < spawnAdmissionFloor(limit, absoluteBytes)
 }
 
 // sampleBoardPressure computes one sample from the sysmetrics
@@ -113,9 +127,25 @@ func spawnAdmission(latched bool, avail, limit, absoluteBytes int64) bool {
 // cgroup IS the fleet's footprint). absoluteFloorBytes is the floor's
 // absolute half (env-resolved by the caller, one place).
 func sampleBoardPressure(st *boardPressureState, th boardPressureThresholds, absoluteFloorBytes int64) map[string]any {
+	return sampleBoardPressureFrom(st, th, absoluteFloorBytes, boardMemoryReader())
+}
+
+// sampleBoardPressureFrom is sampleBoardPressure over ONE memory
+// reading (the topology's source — memory_source.go): every memory
+// figure in the sample comes from the same observation.
+//
+// FAIL LOUD (2026-12-28 sidecar cgroup fix): an unavailable reading is
+// NEVER "no pressure". The sample carries mem_source_unavailable=true,
+// the source and the reason, and spawn_defer=true — the engine defers
+// claim mints into a workspace whose memory it cannot see (an older
+// engine that ignores the new fields still defers on spawn_defer). The
+// hysteresis latch is left untouched: when the source returns the guard
+// resumes from its pre-blind state, never from a blind-forced latch.
+func sampleBoardPressureFrom(st *boardPressureState, th boardPressureThresholds, absoluteFloorBytes int64, mr memoryReading) map[string]any {
 	cpuRate, cpuOK := boardCPUUtilizationRate()
-	memRate, memOK := boardMemoryUtilizationRate()
+	memRate, memOK := boardMemoryUtilizationRateOf(mr)
 	diskRate, diskOK := boardDiskUtilizationRate()
+	recordMemorySourceAvailable(mr.Source, memOK)
 
 	if cpuOK {
 		st.cpu = hysteresis(st.cpu, cpuRate, th.cpuEnter, th.cpuExit)
@@ -136,27 +166,86 @@ func sampleBoardPressure(st *boardPressureState, th boardPressureThresholds, abs
 		"mem_rate":  round3(memRate),
 		"disk_rate": round3(diskRate),
 	}
+	if mr.Source != "" {
+		sample["mem_source"] = mr.Source
+	}
 	// #2265 M3: the guard verdict rides the same sample (one push, no
-	// new transport). memOK=false (cgroup v2 absent, the F5 host) → no
-	// fields, no gate: silence heals engine-side.
+	// new transport). 2026-12-28: memOK=false is the BLIND source — an
+	// explicit unavailable state that defers, never the pre-fix silence
+	// (no fields, no gate) that admitted unbounded spawns.
+	if !memOK {
+		sample["mem_source_unavailable"] = true
+		sample["spawn_defer"] = true
+		if mr.Err != nil {
+			sample["mem_source_reason"] = truncateReason(mr.Err.Error(), 240)
+		}
+	}
 	if memOK {
-		memAvail := boardMemoryAvailable()
-		memLimit := boardMemoryLimit()
+		memAvail := boardMemoryAvailableOf(mr)
+		memLimit := mr.Usage.TotalBytes
 		st.spawnDefer = spawnAdmission(st.spawnDefer, memAvail, memLimit, absoluteFloorBytes)
 		sample["spawn_defer"] = st.spawnDefer
 		if memLimit > 0 {
 			sample["mem_avail_bytes"] = memAvail
+			// The reclaim credit inside memAvail (inactive_file +
+			// active_file) — rides the sample so the engine's numbers
+			// are auditable ("available 12.1 GiB, 7.9 GiB of it page
+			// cache").
+			sample["mem_reclaimable_bytes"] = mr.Reclaimable
 			sample["mem_limit_bytes"] = memLimit
-			sample["mem_floor_bytes"] = spawnAdmissionFloor(memLimit, absoluteFloorBytes)
+			floor := spawnAdmissionFloor(memLimit, absoluteFloorBytes)
+			sample["mem_floor_bytes"] = floor
+			// The hysteresis release mark (floor + 25% × limit): the
+			// engine's reason text names it while the latch is in the
+			// recovering band — "admission reopens above Y" — instead
+			// of claiming available is below a floor it is above.
+			sample["mem_reopen_bytes"] = spawnAdmissionReopen(memLimit, absoluteFloorBytes)
 		}
 	}
 	return sample
 }
 
-// boardMemoryAvailable is the pod cgroup's headroom: limit − current
-// (the fleet's true cost — all children + the harness + caches; the
-// agentd's own RSS is blind to the 94 children it supervises). The
-// /proc/meminfo fallback's used figure already nets available out.
+// boardMemoryAvailable is the pod cgroup's ADMISSION headroom: the
+// memory a new worker could actually get before the cgroup OOMs.
+//
+// How it is computed (2026-12-27, the orchestrator's 07:45 finding):
+//
+//	available = limit − (memory.current − reclaimable_file)
+//	reclaimable_file = memory.stat inactive_file + active_file
+//
+// i.e. limit − (anon + shmem + kernel + everything else unreclaimable).
+// The pre-fix measure was limit − memory.current, and memory.current
+// CHARGES PAGE CACHE: the incident pod read memory.current 11.8 GiB of
+// 16 GiB while anon was only 0.67 GiB — file was 10.2 GiB of it
+// (inactive_file 3.7 GiB + active_file 4.2 GiB + shmem 2.3 GiB). The
+// guard reported "available 4.5 GiB" and held six stories in the
+// hysteresis band for 17+ minutes on memory the kernel would have
+// handed a new worker by dropping clean cache.
+//
+// Why the two file LRUs and nothing else:
+//
+//   - inactive_file + active_file are clean-or-writeback page cache the
+//     kernel reclaims under memory.max pressure BEFORE it OOM-kills
+//     (cgroup v2 reclaim scans both file LRUs; the host's own
+//     MemAvailable counts the same page cache as available). Counting
+//     only inactive_file (the kubelet's working-set measure) answers a
+//     different question — "what is hot" for eviction ranking — and
+//     would still have read the incident pod as 3.7 GiB short.
+//   - shmem/tmpfs STAYS USED: cgroup v2 reports shmem inside `file`
+//     but keeps it on the ANON LRUs (it can only leave via swap, and
+//     the workspace pods run swapless). The incident's 2.3 GiB of
+//     tmpfs was genuinely unavailable — subtracting `file` wholesale
+//     would have over-reported by exactly that much. Using the two
+//     file LRUs (which exclude shmem by construction) instead of
+//     `file − shmem` keeps the arithmetic on the kernel's own split.
+//   - kernel memory (slab, stacks, page tables, sock) stays USED, even
+//     slab_reclaimable — the conservative direction: the guard may
+//     under-report headroom by a few hundred MiB, never over-report it.
+//
+// The /proc/meminfo fallback (no cgroup v2 limit) already nets
+// MemAvailable out, so no reclaim credit is applied there (the
+// reclaimable seam answers 0 when memory.max is not a number).
+//
 // The difference is CLAMPED at zero (r0 review's finding #2): the
 // kernel's charge-then-reclaim window can read memory.current ABOVE
 // memory.max (a transient over-commit, or a lowered limit) — a
@@ -166,24 +255,96 @@ func sampleBoardPressure(st *boardPressureState, th boardPressureThresholds, abs
 // the #1747 pressure latch for up to the sample TTL — the guard
 // disarming exactly at the limit, the incident's scenario. Zero is
 // the honest reading of that window: no headroom either way.
-func boardMemoryAvailable() int64 {
-	m := boardMemorySource()
-	if m == nil || m.TotalBytes <= 0 {
+//
+// The 2.4 GiB floor (min(15% × limit, 8 GiB)) itself is UNCHANGED —
+// only the measure compared against it became truthful.
+func boardMemoryAvailable() int64 { return boardMemoryAvailableOf(boardMemoryReader()) }
+
+// boardMemoryAvailableOf is boardMemoryAvailable over one reading.
+func boardMemoryAvailableOf(r memoryReading) int64 {
+	if !r.available() {
 		return 0
 	}
-	if avail := m.TotalBytes - m.UsedBytes; avail > 0 {
+	if avail := r.Usage.TotalBytes - boardMemoryWorkingSet(r); avail > 0 {
 		return avail
 	}
 	return 0
 }
 
-// boardMemoryLimit is the pod cgroup's memory.max.
-func boardMemoryLimit() int64 {
-	m := boardMemorySource()
-	if m == nil {
+// boardMemoryWorkingSet is the unreclaimable charge: memory.current
+// minus the reclaimable file LRUs (clamped at zero — a stat read racing
+// the current read must never invert the guard).
+func boardMemoryWorkingSet(r memoryReading) int64 {
+	used := r.Usage.UsedBytes - r.Reclaimable
+	if used < 0 {
 		return 0
 	}
-	return m.TotalBytes
+	return used
+}
+
+// boardMemoryReader is the reporter's memory source seam: the local
+// cgroup in single-container mode (localMemoryReading over the
+// boardMemorySource/boardReclaimableSource seams); runSidecarCommand
+// passes the control-socket source to its own reporter instead
+// (memory_source.go — the sidecar's own cgroup is the wrong container).
+var boardMemoryReader = localMemoryReading
+
+// truncateReason bounds a reason string carried on the sample.
+func truncateReason(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// boardReclaimableSource is the reclaimable-page-cache seam (tests
+// substitute fixtures; production reads the pod cgroup's memory.stat).
+var boardReclaimableSource = cgroupReclaimableFileBytes
+
+// cgroupMemoryStatPath / cgroupMemoryMaxPath are the cgroup v2 files
+// the reclaimable seam reads (package vars for the fixture tests).
+var (
+	cgroupMemoryStatPath    = "/sys/fs/cgroup/memory.stat"
+	cgroupMemoryMaxPath     = "/sys/fs/cgroup/memory.max"
+	cgroupMemoryCurrentPath = "/sys/fs/cgroup/memory.current" // getMemoryUsage's usage read
+)
+
+// cgroupReclaimableFileBytes reads the reclaim credit from the pod
+// cgroup: 0 unless memory.max is a NUMBER (the cgroup leg of
+// getMemoryUsage is the one in force — the meminfo fallback already
+// nets page cache out, and double-crediting would inflate headroom).
+func cgroupReclaimableFileBytes() int64 {
+	maxRaw, err := os.ReadFile(cgroupMemoryMaxPath)
+	if err != nil {
+		return 0
+	}
+	if _, err := strconv.ParseInt(strings.TrimSpace(string(maxRaw)), 10, 64); err != nil {
+		return 0 // "max" (unlimited) — getMemoryUsage fell back to /proc/meminfo
+	}
+	stat, err := os.ReadFile(cgroupMemoryStatPath)
+	if err != nil {
+		return 0
+	}
+	return reclaimableFromMemoryStat(string(stat))
+}
+
+// reclaimableFromMemoryStat is the pure parse: inactive_file +
+// active_file from a cgroup v2 memory.stat body (shmem is NOT a file
+// LRU member — it stays counted as used). Unparseable lines are
+// skipped; a body without either key credits 0 (the conservative
+// direction).
+func reclaimableFromMemoryStat(stat string) int64 {
+	var total int64
+	for _, line := range strings.Split(stat, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || (f[0] != "inactive_file" && f[0] != "active_file") {
+			continue
+		}
+		if n, err := strconv.ParseInt(f[1], 10, 64); err == nil && n > 0 {
+			total += n
+		}
+	}
+	return total
 }
 
 // boardCPUUtilizationRate computes the pod's CPU utilization fraction
@@ -230,13 +391,17 @@ func hysteresis(latched bool, v, enter, exit float64) bool {
 // memory.max) — the r0 review's negative-avail shape.
 var boardMemorySource = getMemoryUsage
 
-// boardMemoryUtilizationRate is the working-set fraction of the limit.
-func boardMemoryUtilizationRate() (float64, bool) {
-	m := boardMemorySource()
-	if m == nil || m.TotalBytes <= 0 {
+// boardMemoryUtilizationRateOf is the working-set fraction of the limit
+// — the SAME measure the spawn guard's available figure uses (charge
+// minus the reclaimable file LRUs; shmem counted used), so the #1747
+// memory latch and the guard never disagree about what "used" means
+// (pre-2026-12-27 the latch read page cache as pressure: "memory 99%"
+// on a pod whose anon was 0.67 GiB). ok=false on a blind reading.
+func boardMemoryUtilizationRateOf(r memoryReading) (float64, bool) {
+	if !r.available() {
 		return 0, false
 	}
-	return float64(m.UsedBytes) / float64(m.TotalBytes), true
+	return float64(boardMemoryWorkingSet(r)) / float64(r.Usage.TotalBytes), true
 }
 
 // boardDiskUtilizationRate is the workspace filesystem's used fraction.
@@ -255,6 +420,13 @@ func round3(v float64) float64 {
 // boardPressureLoop pushes one sample per interval until the context
 // ends (the rearm-loop pattern: quiet failure, next tick retries).
 func boardPressureLoop(ctx context.Context, log *slog.Logger, interval time.Duration) {
+	boardPressureLoopFrom(ctx, log, interval, nil)
+}
+
+// boardPressureLoopFrom is boardPressureLoop over an explicit memory
+// source (nil = the package seam boardMemoryReader — single-container).
+// The sidecar passes controlSocketMemoryReading.
+func boardPressureLoopFrom(ctx context.Context, log *slog.Logger, interval time.Duration, src func() memoryReading) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -266,18 +438,26 @@ func boardPressureLoop(ctx context.Context, log *slog.Logger, interval time.Dura
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pushBoardPressure(ctx, log, st)
+			pushBoardPressure(ctx, log, st, src)
 		}
 	}
 }
 
 // pushBoardPressure resolves the automation deps and posts one sample.
-func pushBoardPressure(ctx context.Context, log *slog.Logger, st *boardPressureState) {
+func pushBoardPressure(ctx context.Context, log *slog.Logger, st *boardPressureState, src func() memoryReading) {
+	if src == nil {
+		src = boardMemoryReader
+	}
+	// Sample BEFORE the automation-deps check: the memory-source state
+	// (agentd_memory_source_available, the transition log line) is
+	// observable even on a pod with no seam wired (the kind K16 lane).
+	mr := src()
+	sample := sampleBoardPressureFrom(st, boardPressureDefault, spawnFloorAbsoluteBytes(log), mr)
+	logBoardPressureSourceTransition(log, st, mr, sample)
 	saToken, apiURL, workspaceID, err := automationDeps()
 	if err != nil {
-		return // automation not configured on this pod — nothing to do
+		return // automation not configured on this pod — nothing to push
 	}
-	sample := sampleBoardPressure(st, boardPressureDefault, spawnFloorAbsoluteBytes(log))
 	body, err := json.Marshal(sample)
 	if err != nil {
 		return
@@ -288,4 +468,42 @@ func pushBoardPressure(ctx context.Context, log *slog.Logger, st *boardPressureS
 	if _, err := client.BoardResourcePressure(cctx, saToken, workspaceID, body); err != nil && log != nil {
 		log.Debug("board: resource-pressure push failed (next tick retries)", "error", err.Error())
 	}
+}
+
+// logBoardPressureSourceTransition logs the reporter's memory-source
+// state on the FIRST sample and on every blind↔seeing transition (never
+// per tick): Warn on entering the blind state, Info otherwise — the line
+// carries the sample's memory figures, so "what does the board see" is
+// answered from the agentd log (the kind K16 check reads it).
+func logBoardPressureSourceTransition(log *slog.Logger, st *boardPressureState, mr memoryReading, sample map[string]any) {
+	blind := !mr.available()
+	first := !st.sampled
+	changed := blind != st.blind
+	st.sampled, st.blind = true, blind
+	if log == nil || (!first && !changed) {
+		return
+	}
+	attrs := []any{"source", mr.Source}
+	for _, k := range []string{"mem_avail_bytes", "mem_limit_bytes", "mem_reclaimable_bytes", "mem_floor_bytes", "spawn_defer"} {
+		if v, ok := sample[k]; ok {
+			attrs = append(attrs, k, v)
+		}
+	}
+	if blind {
+		attrs = append(attrs, "mem_source_unavailable", true, "error", errString(mr.Err))
+		log.Warn("board: resource-pressure memory source unavailable — samples carry mem_source_unavailable+spawn_defer (claims into this workspace defer until the source returns; never read as no pressure)", attrs...)
+		return
+	}
+	msg := "board: resource-pressure memory source reading"
+	if !first {
+		msg = "board: resource-pressure memory source recovered"
+	}
+	log.Info(msg, attrs...)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

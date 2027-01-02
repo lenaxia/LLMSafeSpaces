@@ -29,6 +29,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +38,8 @@ import (
 )
 
 // ScriptedTurn is one scripted prompt outcome in the harness-agnostic
-// contract vocabulary (the same five fields every in-tree scripted
-// double accepts; each adapter translates it into its own wire):
+// contract vocabulary (the same fields every in-tree scripted double
+// accepts; each adapter translates it into its own wire):
 //
 //	Text        settled — the assistant's reply text (a text part rides the
 //	             transcript and the Send response).
@@ -52,17 +53,36 @@ import (
 //	             message and the content must survive the translation.
 //	PartialText the partial arm's emitted content (scriptedPartialText
 //	             when empty).
+//	Tool        the tool-call arm (the meta-action suite's edit-execution
+//	             leg): the assistant's turn makes ONE tool call and the
+//	             tool result lands as the sibling toolResult record —
+//	             IsError discriminates the apply arm from the typed
+//	             part-level failure arm (MA-1, docs/harness-behavior-
+//	             contract.md §2.11).
 type ScriptedTurn struct {
 	Text        string
 	Verbatim    string
 	ZeroPart    bool
 	Partial     bool
 	PartialText string
+	Tool        *ScriptedToolCall
+}
+
+// ScriptedToolCall is one scripted tool call + its result. pi's wire:
+// the assistant message carries a `toolCall` content block (id/name/
+// arguments) and the result arrives as a SEPARATE toolResult record
+// the history translation fuses by toolCallId (pkg/agent/pi/
+// translate.go's fusion pass) — the scripted double writes both.
+type ScriptedToolCall struct {
+	Name    string // the tool name (e.g. "edit")
+	Args    string // the arguments JSON object text (e.g. {"path":…, "oldString":…})
+	Result  string // the result's text content (the output / the verbatim failure text)
+	IsError bool   // true = the typed part-level failure arm (ToolStatusError)
 }
 
 // assistantMessage renders the turn as one pi assistant-message object
 // (the .jsonl entry's "message" payload).
-func (t ScriptedTurn) assistantMessage() map[string]any {
+func (t ScriptedTurn) assistantMessage(attempt int) map[string]any {
 	switch {
 	case t.ZeroPart:
 		return map[string]any{
@@ -91,19 +111,40 @@ func (t ScriptedTurn) assistantMessage() map[string]any {
 			"errorMessage": t.Verbatim,
 		}
 	default:
+		content := []any{
+			map[string]any{"type": "text", "text": t.Text},
+		}
+		if t.Tool != nil {
+			var args json.RawMessage
+			if t.Tool.Args != "" {
+				args = json.RawMessage(t.Tool.Args)
+			} else {
+				args = json.RawMessage(`{}`)
+			}
+			content = append(content, map[string]any{
+				"type": "toolCall", "id": scriptedToolCallID(t, attempt),
+				"name": t.Tool.Name, "arguments": args,
+			})
+		}
 		return map[string]any{
-			"role": "assistant",
-			"content": []any{
-				map[string]any{"type": "text", "text": t.Text},
-			},
-			"api": "openai-completions", "provider": "scripted", "model": "scripted-model",
+			"role":    "assistant",
+			"content": content,
+			"api":     "openai-completions", "provider": "scripted", "model": "scripted-model",
 			"stopReason": "stop",
 		}
 	}
 }
 
-// scriptedPartialText is the DEFAULT partial content a Partial turn
-// emits before the scripted stream break (the preservation arm asserts
+// scriptedToolCallID mints the attempt-scoped tool call id (the fusion
+// key pi's history translation indexes toolResults by — two scripted
+// tool turns in ONE session must never share an id, or the second
+// result overwrites the first in the fusion map).
+func scriptedToolCallID(t ScriptedTurn, attempt int) string {
+	return "call_scripted_" + t.Tool.Name + "_" + strconv.Itoa(attempt)
+}
+
+// partialText is the DEFAULT partial content a Partial turn emits
+// before the scripted stream break (the preservation arm asserts
 // it survives the translation); a turn's PartialText overrides it.
 const scriptedPartialText = "the answer begins — partial"
 
@@ -112,6 +153,23 @@ func (t ScriptedTurn) partialText() string {
 		return t.PartialText
 	}
 	return scriptedPartialText
+}
+
+// toolResultMessage renders the tool-call arm's result record (the
+// toolResult shape pi persists as its OWN .jsonl entry — the rich
+// fixture's e1000005 shape: role toolResult, toolCallId, toolName,
+// content blocks, isError). nil when the turn carries no tool call.
+func (t ScriptedTurn) toolResultMessage(attempt int) map[string]any {
+	if t.Tool == nil || t.ZeroPart || t.Partial {
+		return nil
+	}
+	return map[string]any{
+		"role":       "toolResult",
+		"toolCallId": scriptedToolCallID(t, attempt),
+		"toolName":   t.Tool.Name,
+		"content":    []any{map[string]any{"type": "text", "text": t.Tool.Result}},
+		"isError":    t.Tool.IsError,
+	}
 }
 
 // ScriptedHarness is a Transport over a session dir on disk whose
@@ -410,7 +468,7 @@ func (c *contractClient) deliver(command map[string]any, name string) (json.RawM
 	if script != nil {
 		turn = script(n)
 	}
-	assistant := turn.assistantMessage()
+	assistant := turn.assistantMessage(n)
 
 	h.broadcast(c.session, []byte(`{"type":"agent_start"}`))
 	h.broadcast(c.session, mustJSON(map[string]any{
@@ -445,6 +503,17 @@ func (c *contractClient) deliver(command map[string]any, name string) (json.RawM
 		"timestamp": then.Format("2006-01-02T15:04:05.000Z"),
 		"message":   assistant,
 	})
+	// The tool-call arm: pi persists the result as its OWN toolResult
+	// record (the history translation fuses it by toolCallId — the
+	// rich_session.jsonl shape). Appended AFTER the assistant entry so
+	// the post-settle authoritative read sees the fused pair.
+	if result := turn.toolResultMessage(n); result != nil {
+		h.appendEntry(c.session, map[string]any{
+			"type": "message", "id": h.newID(), "parentId": nil,
+			"timestamp": then.Format("2006-01-02T15:04:05.000Z"),
+			"message":   result,
+		})
+	}
 	return scriptedOKEnvelope(name, map[string]any{"disposition": "started"}), nil
 }
 

@@ -817,7 +817,14 @@ func TestProxy_DeleteSession_CleansUpSessionIndex(t *testing.T) {
 	assert.Equal(t, "s1", si.sessionID)
 }
 
-func TestProxy_DeleteSession_IndexErrorStillReturns200(t *testing.T) {
+// TestProxy_DeleteSession_TombstoneFaultIsNotDone is session anti-entropy
+// S4 criterion 2 (N6): a DB fault in the delete-effects tail — the
+// durable tombstone + row removal did not commit — is the caller's
+// error, never a silent done. Pre-S4 the tail logged the fault and the
+// route answered 204 while the row stayed counted (the 30-minute
+// wsstate tombstone was the only guard). The harness delete already
+// happened and is idempotent, so the caller's retry converges.
+func TestProxy_DeleteSession_TombstoneFaultIsNotDone(t *testing.T) {
 	si := &failingDeleteSessionIndex{}
 	env := newTestEnvWithBackend(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -832,7 +839,11 @@ func TestProxy_DeleteSession_IndexErrorStillReturns200(t *testing.T) {
 	}
 
 	w := env.doRequestWithT(t, "DELETE", "/api/v1/workspaces/ws-1/sessions/s1", nil)
-	assert.Equal(t, http.StatusNoContent, w.Code, "should still return 200 even if index delete fails")
+	assert.Equal(t, http.StatusBadGateway, w.Code, "a tombstone fault must fail the delete, not report it done")
+
+	err := env.handler.HardDeleteSession(context.Background(), "ws-1", "s1")
+	require.Error(t, err, "HardDeleteSession reports the effects-tail fault")
+	assert.Contains(t, err.Error(), "durable tombstone")
 }
 
 // ctxRecordingStore wraps an InMemoryStore to capture the context passed to
@@ -900,6 +911,10 @@ type recordingDeleteSessionIndex struct {
 	sessionID   string
 }
 
+func (r *recordingDeleteSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (r *recordingDeleteSessionIndex) RecordMessage(_, _, _ string, _ time.Time) {}
 func (r *recordingDeleteSessionIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
 	return nil, nil
@@ -907,8 +922,11 @@ func (r *recordingDeleteSessionIndex) ListByWorkspace(_ context.Context, _ strin
 func (r *recordingDeleteSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error {
 	return nil
 }
-func (r *recordingDeleteSessionIndex) MarkSessionDeleted(_ context.Context, _, _ string) error {
-	return nil
+func (r *recordingDeleteSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+func (r *recordingDeleteSessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
 }
 func (r *recordingDeleteSessionIndex) DeleteSession(_ context.Context, workspaceID, sessionID string) error {
 	r.mu.Lock()
@@ -946,13 +964,27 @@ func (r *recordingDeleteSessionIndex) Stop() error  { return nil }
 
 type failingDeleteSessionIndex struct{}
 
+func (f *failingDeleteSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (f *failingDeleteSessionIndex) RecordMessage(_, _, _ string, _ time.Time) {}
 func (f *failingDeleteSessionIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
 	return nil, nil
 }
 func (f *failingDeleteSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
-func (f *failingDeleteSessionIndex) MarkSessionDeleted(_ context.Context, _, _ string) error {
-	return nil
+func (f *failingDeleteSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	return f.DeleteSession(ctx, workspaceID, sessionID)
+}
+func (f *failingDeleteSessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
+}
+func (f *failingDeleteSessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (f *failingDeleteSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (f *failingDeleteSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return f.DeleteSession(ctx, workspaceID, sessionID)
 }
 func (f *failingDeleteSessionIndex) DeleteSession(_ context.Context, _, _ string) error {
 	return fmt.Errorf("db connection lost")
@@ -1148,7 +1180,7 @@ func TestProxy_BridgeSessionTitle_SkipsDeletedSession(t *testing.T) {
 
 	env.handler.MarkSessionDeletedForTest("ws-1", "s1")
 
-	(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s1", "Late Title")
+	(&usageBridge{h: env.handler}).SessionTitle("ws-1", "s1", "Late Title", "")
 
 	si.mu.Lock()
 	assert.Empty(t, si.titleUpserts, "UpsertTitle should be skipped for deleted session")
@@ -1181,6 +1213,10 @@ type recordingActivitySessionIndex struct {
 	deleteCalled   bool
 	deleteWID      string
 	deleteSID      string
+}
+
+func (r *recordingActivitySessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
+	return 0, nil
 }
 
 type upsertContextCall struct {
@@ -1218,8 +1254,11 @@ func (r *recordingActivitySessionIndex) ListByWorkspace(_ context.Context, _ str
 func (r *recordingActivitySessionIndex) DeleteByWorkspace(_ context.Context, _ string) error {
 	return nil
 }
-func (r *recordingActivitySessionIndex) MarkSessionDeleted(_ context.Context, _, _ string) error {
-	return nil
+func (r *recordingActivitySessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+func (r *recordingActivitySessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
 }
 func (r *recordingActivitySessionIndex) DeleteSession(_ context.Context, workspaceID, sessionID string) error {
 	r.mu.Lock()
@@ -1470,6 +1509,15 @@ func (r *recordingActivitySessionIndex) Register(_ context.Context, _, _, _ stri
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingActivitySessionIndex) ResolveShortID(_ string, _ string) string { return "" }
 
+// Create / Observe / Reap: the ID1 registry seams — stubs for this fixture.
+func (r *recordingActivitySessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingActivitySessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingActivitySessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+
 // Register: design 0066 registration seam — no-op stub for this fixture.
 func (r *recordingDeleteSessionIndex) Register(_ context.Context, _, _, _ string) string {
 	return ""
@@ -1477,6 +1525,15 @@ func (r *recordingDeleteSessionIndex) Register(_ context.Context, _, _, _ string
 
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingDeleteSessionIndex) ResolveShortID(_ string, _ string) string { return "" }
+
+// Create / Observe / Reap: the ID1 registry seams — stubs for this fixture.
+func (r *recordingDeleteSessionIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingDeleteSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingDeleteSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
 
 // Register: design 0066 registration seam — no-op stub for this fixture.
 func (f *failingDeleteSessionIndex) Register(_ context.Context, _, _, _ string) string {

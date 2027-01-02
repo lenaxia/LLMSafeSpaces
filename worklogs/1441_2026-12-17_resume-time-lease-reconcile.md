@@ -249,3 +249,52 @@ integration ./pkg/board/ clean; gofmt clean.
 Local verification: helm render pins green (both arms); pkg/board +
 api/internal/config full suites green; TestBoardEngineConfig green; go build
 ./... clean; gofmt clean.
+
+## Post-merge verification leg (2026-12-25 — the lane's closure record)
+
+**PR #2402 MERGED** into main @ `4cf1cda7a` on 2026-12-19T09:44:03Z (the operator's
+merge; the review ledger closed with 3× APPROVED after 2× CHANGES_REQUESTED — rounds
+recorded above). The salvage pointer carried into this session named an unrelated
+worklog branch (`docs/opencode-245-worklog-final` @ 8b4bdb06d) — verified against the
+remotes and superseded: the lane's pushed state lived on `fix/resume-time-lease-reconcile`
+(app-push @ 9001a678e = PR head; origin branch carried the later main-merge), and the
+review-r1 follow-up was already ON the merged head. Nothing was redone.
+
+Verification re-run FIRST-HAND on the current main tip (`b8544d7fa`, a fresh detached
+worktree, a clean scratch Postgres 15 on :5433, all 69 up-migrations applied in order):
+
+- The lane's 8 PG integration pins — `TestBoardSuite/TestResumeReconcile_{RefreshStarvationBornRed_ThenUnstarves,
+  RestoredLiveSessionVouched, PeriodicChainCheckReapsGhost, DarkLiveLegSkipsReaps,
+  ArmedSentinelSkipped, InertPostures, ComposesWithSuspendVeto_ExternalSuspendCarriesPendingWork,
+  ObservabilityLogs}` — ALL GREEN on main (11.3s).
+- The FULL `pkg/board` PG integration suite — GREEN (1029 tests, 151.2s). A first
+  full-suite run FAILED; the clean-state rerun went green with zero lane files touched —
+  the same shared-DB pollution flake class the branch-phase run documented (adopt/2128E
+  "no rows" shapes), dispositioned identically (sandbox artifact, not the change).
+- The deploy-chain wiring pins — `TestBoardEngineConfig_ResumeReconcileGraceWired`
+  (app), `TestConfig_Board_ResumeReconcileGrace_ProductionLiteral` (the loader's 300
+  default + the 400 env override + the 0 disable), `TestBoardEnvOverrides_R6` (+ its
+  invalid-ignored variant) — ALL GREEN on main.
+- `api/internal/services/wsstate` (the `Ping` outage-visibility addition) — GREEN.
+
+Composition status on main: the quiet-wake lane's reconciliation takeover leg
+(tsk-profound-trinket-prosper, #2428 — the successor to tsk-windy-cyclone-weeds' #2391,
+per #2428's own title) landed AFTER this merge and rebased onto this lane's evolved
+config struct (its own words: "the #2391 reconciliation rebase onto main's evolved config
+struct") — the composition
+holds in the shipped tree: the wake reaches live-idle holders, this arm reaps the ghosts
+no wake can reach, and both ride the same sweep. The full board suite going green at the
+tip with both lanes present is the post-merge composition evidence.
+
+Honest record: the PR head's check run had one failing gate — "SDK Integration (live API
+canaries)" (run 50468620273, 1m52s) — 37 other checks green; the operator merged with
+that status visible. The failed-step log FETCHES and names the root cause verbatim:
+`FAIL create-ws: no error: llmsafespaces: 429 login failed` — a live-provider 429 rate
+limit on login during the create-ws canary step, the known live-canary noise class; zero
+lane surface (nothing in this lane's pkg/board, wsstate, or config surface participates
+in the login/create-ws path). CORRECTION (review r0, finding canary-log-fetchable): the
+closure record originally marked this log as un-fetchable — wrong at record time; the
+root cause STRENGTHENS the disposition, so it is now cited in full.
+
+The lane is CLOSED: delivered, reviewed to APPROVED, merged, and re-verified on main.
+

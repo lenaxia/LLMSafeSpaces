@@ -64,11 +64,11 @@ func (b *syncBridge) SessionStatus(workspaceID, sessionID string, busy bool) {
 	defer b.mu.Unlock()
 	b.statuses = append(b.statuses, workspaceID+":"+sessionID+":"+boolWord(busy))
 }
-func (b *syncBridge) InputRequested(workspaceID string, req *abiv1.InputRequest) {}
-func (b *syncBridge) InputResolved(workspaceID, sessionID, inputID string)       {}
-func (b *syncBridge) SessionTitle(workspaceID, sessionID, title string)          {}
-func (b *syncBridge) ContextUsed(workspaceID, sessionID string, used int64)      {}
-func (b *syncBridge) AgentDied(workspaceID string)                               {}
+func (b *syncBridge) InputRequested(workspaceID string, req *abiv1.InputRequest)  {}
+func (b *syncBridge) InputResolved(workspaceID, sessionID, inputID string)        {}
+func (b *syncBridge) SessionTitle(workspaceID, sessionID, title, parentID string) {}
+func (b *syncBridge) ContextUsed(workspaceID, sessionID string, used int64)       {}
+func (b *syncBridge) AgentDied(workspaceID string)                                {}
 
 func (b *syncBridge) snapshot() []string {
 	b.mu.Lock()

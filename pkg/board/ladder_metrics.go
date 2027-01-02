@@ -48,6 +48,11 @@ const (
 	// it" as the alternative arm; this counter plus the payload reason
 	// NudgeReasonHeartbeatLapse are that arm, always-on.
 	LadderHeartbeatLapseMetricName = "board_ladder_heartbeat_lapse_total"
+	// LadderWedgeActivityMetricName counts the wedge verdicts re-examined
+	// against session activity (the 2026-12-27 fix, session_activity.go),
+	// by outcome: idle (the verdict stands), deferred (session_active
+	// hold), escalated (stuck_turn owner question at the cap).
+	LadderWedgeActivityMetricName = "board_ladder_wedge_activity_checks_total"
 	// LadderFreshDueMarkGuardMetricName — would-be renewal evidence
 	// denied by the #2128 fresh-due-mark veto: a lease-due,
 	// sentinel-less row whose due-mark stamp is younger than
@@ -185,6 +190,11 @@ var (
 		Help: "Board ladder heartbeat-lapse arms fired (#2043): lease-due rows whose worker-anchored progress clock (last_progress_at) is stale past HeartbeatLapseThreshold (nil = lapsed by default) had their observation renewal evidence (movement/busy/post-nudge reaction) overridden into the quiet arms (nudge → heartbeat-or-wedge). The suppressed-renewal count is the two-clock split's always-on signature — the 2026-11-15 incident was invisible because renewal masqueraded as progress.",
 	})
 
+	ladderWedgeActivityChecks = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: LadderWedgeActivityMetricName,
+		Help: "Board ladder wedge verdicts re-examined against the holder session's activity (the 2026-12-27 incident fix): outcome=idle — no worker-activity frame inside SessionActivityWindow and not busy inside SessionBusyQuietBound, the wedge stands; outcome=deferred — the session was executing (fresh frame or a tool call in flight), the wedge is vetoed into a session_active deferral (busy-cap bounded); outcome=escalated — vetoed at the cap, parked as the stuck_turn owner question with the claim held.",
+	}, []string{"outcome"})
+
 	ladderFreshDueMarkGuard = promauto.NewCounter(prometheus.CounterOpts{
 		Name: LadderFreshDueMarkGuardMetricName,
 		Help: "Board ladder fresh-due-mark vetoes fired (#2128): lease-due, sentinel-less rows whose due-mark stamp is younger than DueMarkObservationLag had movement/busy renewal evidence zeroed (the observation plane trails reality by ~1s — a parking turn's trailing frames still read as liveness inside the window) and fell through to the quiet arms. The counterfactual scrape for the v0.44.20 probe-B shape: pre-fix, the masking ladderRenew silently erased the fresh due-mark and deferred the park's nudge by a full lease window (45m) with no nudge and no event until the deferred lapse.",
@@ -235,6 +245,10 @@ var (
 		Help: "Whole-sweep aborts of the RC1 renewal pass (#2420 class 2): a fault that discarded every renewal/nudge/reclaim decision in the pass — pre-fix the ONLY failure surface was a bare log line (the #2043/#2128 class's silent drop under sustained PG contention). The renewal-plane writes no longer abort (the per-write savepoint retry absorbs them); the residual abort surface (scan, commit, non-renewal arms, ctx death) is rate-bounded by the lease cadence, the #2100-R4 auditability precedent.",
 	})
 
+	quotaEvictions = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_board_quota_evictions_total",
+		Help: "Worker quota evictions: the oldest surplus worker archived to make room for dispatch (the owner's 2026-12-21 ruling — dispatch never blocks, the sweep converges).",
+	})
 	renewalWriteRetries = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: RenewalWriteRetriesMetricName,
 		Help: "Bounded retry attempts of one renewal-plane write (applyRenewTx / applyLadderDeferTx — #2420 class 2), by op (renew|defer): each tick is one fault the per-write savepoint guard absorbed (rollback to savepoint, bounded backoff, re-attempt) that pre-fix aborted the ENTIRE sweep transaction. Healthy plane: zero. Retries at ceiling + exhaustion climbing = sustained contention.",
@@ -310,6 +324,11 @@ func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }
 // tests and dashboards (#2420 class 2 — the abort is counted, never a
 // bare log line).
 func LadderSweepAbortsCounter() prometheus.Counter { return ladderSweepAborts }
+
+// QuotaEvictionsCounter is the worker quota eviction counter's read
+// seam (the pins' assertion surface — the counter follows the
+// persisted eviction, never the pre-commit attempt).
+func QuotaEvictionsCounter() prometheus.Counter { return quotaEvictions }
 
 // RenewalWriteRetries exposes the bounded retry counter (by op) for
 // tests and dashboards (#2420 class 2).

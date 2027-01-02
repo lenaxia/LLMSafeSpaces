@@ -106,6 +106,20 @@ type sessionStatusTracker struct {
 	// finishes). Called synchronously in processEvent; the supervisor's
 	// own resume action is bounded (admit-and-schedule prompt).
 	onTurnEvent func(eventType string, props []byte)
+
+	// connected closes the FIRST time connectAndRead's SSE stream
+	// opens successfully (HTTP 200, scanning about to start). 2026-12-
+	// 24: closing this race is the whole point — subscribe() runs as
+	// an independent background goroutine with its own 2s-30s backoff
+	// on connection failure, started roughly concurrently with
+	// opencode's own process launch; nothing previously let a caller
+	// (startBootTurnReplay) know when the stream actually opened, so a
+	// resumed turn's session.execution.failed event could be emitted
+	// and lost before the SSE subscriber had reconnected past its
+	// first connection-refused attempt. WaitConnected lets a caller
+	// block on the real signal instead of guessing a delay.
+	connectedOnce sync.Once
+	connected     chan struct{}
 }
 
 func newSessionStatusTracker() *sessionStatusTracker {
@@ -116,6 +130,22 @@ func newSessionStatusTracker() *sessionStatusTracker {
 		lastMessageAt:  make(map[string]time.Time),
 		promptTokens:   make(map[string]int64),
 		idleObservedAt: make(map[string]time.Time),
+		connected:      make(chan struct{}),
+	}
+}
+
+// WaitConnected blocks until the SSE stream has opened successfully
+// at least once, or ctx is done, whichever comes first. Returns
+// ctx.Err() on timeout/cancellation, nil once connected. Safe to call
+// before subscribe() has started its goroutine (the channel exists
+// from construction) and safe to call after connection has already
+// happened (closed channels always select immediately).
+func (t *sessionStatusTracker) WaitConnected(ctx context.Context) error {
+	select {
+	case <-t.connected:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -149,6 +179,20 @@ func (t *sessionStatusTracker) observedIdleAfter(sessionID string, at time.Time)
 	return ok && obs.After(at)
 }
 
+// observedBusyAfter is observedIdleAfter's twin for the registry
+// ceiling: the tracker holds the session busy and its busy stretch
+// began strictly after the given instant (a turn the registry read
+// predates).
+func (t *sessionStatusTracker) observedBusyAfter(sessionID string, at time.Time) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.statuses[sessionID] != "busy" {
+		return false
+	}
+	since, ok := t.busySince[sessionID]
+	return ok && since.After(at)
+}
+
 // noteActivity stamps the session's progress signal (#1342). Called for
 // every SSE event that carries the session's ID — part updates, usage
 // steps, and status transitions alike: any harness activity for the
@@ -160,6 +204,23 @@ func (t *sessionStatusTracker) noteActivity(sessionID string) {
 	t.mu.Lock()
 	t.lastEventAt[sessionID] = time.Now()
 	t.mu.Unlock()
+	// #2470 user-session variant: the pod's FIRST observation of a
+	// harness session is the registration opportunity for the sessions
+	// no platform seam ever minted — the harness-native creations (the
+	// owner's chat sessions driven on the harness directly, the
+	// harness's own subagent spawns) whose creation moment the platform
+	// never sees. A replica miss here enqueues the id for the warm
+	// worker's #2469 register arm (pull → the idempotent mint → the
+	// next pull resolves), so a harness-native session converges at its
+	// first observed event instead of riding the emission translator
+	// (which only fires on contract-stream frames) or the usage
+	// bridge's accident path — the verified gap window the phrase-keyed
+	// joins died in. One O(1) replica lookup per event; the pending set
+	// dedups, the backoff bounds the retries, and a known session costs
+	// the lookup alone.
+	if currentSessionShortIDs().shortIDFor(sessionID) == "" {
+		warmSessionShortIDsOnMiss(sessionID)
+	}
 }
 
 // noteMessage stamps MESSAGE-LEVEL progress (#1685): only the classifier
@@ -427,6 +488,13 @@ func isTimeoutError(err error) bool {
 // goroutine leaks from half-open sockets.
 var sseConnectionTimeout = 5 * time.Minute
 
+// sseBootConnectTimeout bounds how long main.go's boot sequence waits
+// for sseTracker.WaitConnected before firing the boot turn-replay
+// regardless. Generous relative to the real observed connect latency
+// (sub-second once opencode is actually listening) — this exists to
+// close a real race, not to model steady-state timing.
+var sseBootConnectTimeout = 10 * time.Second
+
 func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenCodeClient) error {
 	connCtx, cancel := context.WithTimeout(ctx, sseConnectionTimeout)
 	defer cancel()
@@ -462,6 +530,13 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("SSE returned status %d", resp.StatusCode)
 	}
+
+	// The real "connected" moment: the stream is open, about to start
+	// scanning. sync.Once makes this safe across every reconnect this
+	// loop performs for the life of the process — only the FIRST
+	// successful open fires WaitConnected's waiters; reconnects after
+	// that are ordinary steady-state churn, not a boot race.
+	t.connectedOnce.Do(func() { close(t.connected) })
 
 	scanner := bufio.NewScanner(resp.Body)
 	// 16 MB buffer per line (was 64 KB). SSE events like
@@ -832,7 +907,11 @@ func refreshRegistryLocked(ctx context.Context, client *OpenCodeClient, cache *p
 // holding opposite answers), then overlays the harness live-turn
 // registry as a busy FLOOR (#1672: both event-fed legs miss turns that
 // start inside SSE recycle/backoff gaps — the registry is the live
-// truth the platform's own status consumers read). busyTruth may be nil
+// truth the platform's own status consumers read). The registry is also
+// a CEILING (applyRegistryCeilingLocked): a session it does not list as
+// live renders idle unless the tracker saw a newer turn start, so the
+// rendered status is the same verdict MCP session_list and
+// session_metadata serve (busy_source.go). busyTruth may be nil
 // (no authority wired: bare tracker behavior, preserved for
 // constructions without one).
 func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCache, tracker *sessionStatusTracker, busyTruth busyTruthFn) ([]string, int, []agentd.SessionInfo, bool) {
@@ -845,6 +924,7 @@ func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCac
 		}
 		applyBusyTruthLocked(cache.sessions, busyTruth)
 		applyRegistryFloorLocked(cache.sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
+		applyRegistryCeilingLocked(cache.sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
 		settleTrackerBusyLocked(tracker, cache.sessions, busyTruth)
 		return cache.connected, cache.configured, cache.sessions, cache.sessionsOK
 	}
@@ -880,6 +960,7 @@ func cachedState(ctx context.Context, client *OpenCodeClient, cache *providerCac
 	// fresh tracker/authority input on every render).
 	refreshRegistryLocked(ctx, client, cache)
 	applyRegistryFloorLocked(sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
+	applyRegistryCeilingLocked(sessions, cache.registry, cache.registryFetchedAt, tracker, busyTruth)
 	settleTrackerBusyLocked(tracker, sessions, busyTruth)
 	cache.connected = connected
 	cache.configured = configured
@@ -949,7 +1030,7 @@ func applyRegistryFloorLocked(sessions []agentd.SessionInfo, registry map[string
 		if verdicts == nil && busyTruth != nil {
 			verdicts = busyTruth()
 		}
-		if v, seen := verdicts[sid]; seen && !v.Busy && v.PendingUserAsk {
+		if !sessionLiveBusy(registry, verdicts, sid) {
 			continue // #1574 carve-out: user-blocked ≠ busy
 		}
 		sessions[i].Status = "busy"

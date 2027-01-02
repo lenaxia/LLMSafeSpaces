@@ -1594,6 +1594,16 @@ func (c *Client) BoardManagerTaskAction(ctx context.Context, saToken, workspaceI
 		fmt.Sprintf("/internal/v1/automation/board/tasks/%s/%s", taskID, verb), json.RawMessage(`{}`))
 }
 
+// BoardResumeTask is the task resume verb with its wire body (the
+// requestId and the explicit rerun lever past the merged-PR hold).
+func (c *Client) BoardResumeTask(ctx context.Context, saToken, workspaceID, sessionID, taskID string, body json.RawMessage) (*AutomationResponse, error) {
+	if err := validateBoardRef(taskID); err != nil {
+		return nil, err
+	}
+	return c.boardManagerPost(ctx, saToken, workspaceID, sessionID,
+		fmt.Sprintf("/internal/v1/automation/board/tasks/%s/resume", taskID), body)
+}
+
 // BoardRearmTask is the attempts-exhaustion re-pool (#1832 WS3).
 func (c *Client) BoardRearmTask(ctx context.Context, saToken, workspaceID, sessionID, taskID string, body json.RawMessage) (*AutomationResponse, error) {
 	if err := validateBoardRef(taskID); err != nil {
@@ -1711,11 +1721,37 @@ func sessionGoneVerdict(err error) error {
 // SessionArchive sets the platform-level archived marker on one session
 // of this pod's workspace (#1627) via the pod-identity internal API.
 func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessionID string, archived bool) error {
-	body, err := json.Marshal(map[string]any{
+	return c.SessionArchiveWithDecision(ctx, saToken, workspaceID, sessionID, archived, OrchestratorDecision{})
+}
+
+// OrchestratorDecision is the delete/archive caller's choice when the
+// session is the workspace orchestrator (tsk-junior-henna-wounds): the
+// role moves to Successor first, or a fresh orchestrator is provisioned
+// first (Replace = "fresh"). Empty for ordinary sessions.
+type OrchestratorDecision struct {
+	Successor string
+	Replace   string
+}
+
+func (d OrchestratorDecision) apply(body map[string]any) {
+	if d.Successor != "" {
+		body["successor"] = d.Successor
+	}
+	if d.Replace != "" {
+		body["replace"] = d.Replace
+	}
+}
+
+// SessionArchiveWithDecision is SessionArchive carrying the
+// orchestrator decision.
+func (c *Client) SessionArchiveWithDecision(ctx context.Context, saToken, workspaceID, sessionID string, archived bool, d OrchestratorDecision) error {
+	req := map[string]any{
 		"workspaceID": workspaceID,
 		"sessionID":   sessionID,
 		"archived":    archived,
-	})
+	}
+	d.apply(req)
+	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
@@ -1728,15 +1764,50 @@ func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessi
 // pod-identity internal API — the same flow the REST DELETE rides.
 // (Client.SessionDelete is the LOCAL agent-side seam delete.)
 func (c *Client) PlatformSessionDelete(ctx context.Context, saToken, workspaceID, sessionID string) error {
-	body, err := json.Marshal(map[string]string{
+	return c.PlatformSessionDeleteWithDecision(ctx, saToken, workspaceID, sessionID, OrchestratorDecision{})
+}
+
+// PlatformSessionDeleteWithDecision is PlatformSessionDelete carrying the
+// orchestrator decision.
+func (c *Client) PlatformSessionDeleteWithDecision(ctx context.Context, saToken, workspaceID, sessionID string, d OrchestratorDecision) error {
+	req := map[string]any{
 		"workspaceID": workspaceID,
 		"sessionID":   sessionID,
-	})
+	}
+	d.apply(req)
+	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
 	_, err = c.automationCall(ctx, http.MethodPost, "/internal/v1/session-delete", saToken, body)
 	return sessionGoneVerdict(err)
+}
+
+// SessionOrchestratorGet reads the workspace orchestrator pointer; with
+// callerSessionID set the reply's "you" says whether the caller is it.
+func (c *Client) SessionOrchestratorGet(ctx context.Context, saToken, workspaceID, callerSessionID string) (*AutomationResponse, error) {
+	q := url.Values{}
+	q.Set("workspaceID", workspaceID)
+	if callerSessionID != "" {
+		q.Set("callerSessionID", callerSessionID)
+	}
+	return c.automationCall(ctx, http.MethodGet, "/internal/v1/session-orchestrator?"+q.Encode(), saToken, nil)
+}
+
+// SessionOrchestratorSet moves the workspace orchestrator pointer to
+// sessionID (session_set_orchestrator). Only the current orchestrator
+// session may move it from inside the pod.
+func (c *Client) SessionOrchestratorSet(ctx context.Context, saToken, workspaceID, sessionID, expected, callerSessionID string) (*AutomationResponse, error) {
+	body, err := json.Marshal(map[string]string{
+		"workspaceID":     workspaceID,
+		"sessionID":       sessionID,
+		"expected":        expected,
+		"callerSessionID": callerSessionID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c.automationCall(ctx, http.MethodPost, "/internal/v1/session-orchestrator", saToken, body)
 }
 
 // SessionArchivedSet returns the archived session IDs of this pod's

@@ -49,6 +49,12 @@ func (s *reloadE2ECredStore) GetWorkspaceCredentials(_ context.Context, _ string
 func (s *reloadE2ECredStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error {
 	return nil
 }
+func (s *reloadE2ECredStore) UpsertBedrockCredential(_ context.Context, _ []byte) error {
+	return nil
+}
+func (s *reloadE2ECredStore) RemoveBedrockCredential(_ context.Context) error {
+	return nil
+}
 func (s *reloadE2ECredStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil
 }
@@ -71,6 +77,12 @@ func (s *reloadE2EStore) GetWorkspaceCredentials(ctx context.Context, ws string)
 }
 func (s *reloadE2EStore) UpsertFreeTierCredential(ctx context.Context, b []byte) error {
 	return s.cred.UpsertFreeTierCredential(ctx, b)
+}
+func (s *reloadE2EStore) UpsertBedrockCredential(ctx context.Context, b []byte) error {
+	return s.cred.UpsertBedrockCredential(ctx, b)
+}
+func (s *reloadE2EStore) RemoveBedrockCredential(ctx context.Context) error {
+	return s.cred.RemoveBedrockCredential(ctx)
 }
 func (s *reloadE2EStore) SeedWorkspaceCredentials(ctx context.Context, w, u string, o *string) error {
 	return s.cred.SeedWorkspaceCredentials(ctx, w, u, o)

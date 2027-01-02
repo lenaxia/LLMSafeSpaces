@@ -4,9 +4,6 @@
 package handlers
 
 import (
-	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,37 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 )
-
-// buildDispatcher fires a GitHub Actions workflow_dispatch for an image
-// factory build. The handler calls Dispatch BEFORE committing the config row
-// (design/0046 #17 — dispatch-before-commit: rollback on failure, no config
-// stranded at 'building' with null gh_run_id).
-//
-// Returns the GH Actions run ID. A fake implementation in tests scripts the
-// outcome; the production implementation calls the GH Actions API.
-type buildDispatcher interface {
-	Dispatch(ctx context.Context, req dispatchRequest) (ghRunID int64, err error)
-	// Cancel aborts a dispatched workflow run (#936): when a config save
-	// fails AFTER dispatch (scoped-name conflict), the already-fired run
-	// must not churn as an orphan. Best-effort — cancellation failure is
-	// logged by the caller, never fatal.
-	Cancel(ctx context.Context, ghRunID int64) error
-}
-
-// dispatchRequest is the input to the GH Actions workflow_dispatch. Mirrors
-// the dispatch contract in design/0046 "Build dispatch contract".
-type dispatchRequest struct {
-	BuildID       string
-	CallbackURL   string
-	CallbackToken string
-	Hash          string
-	BaseName      string
-	BaseVersion   string
-	Architectures []string
-	Dockerfile    string
-}
 
 // createConfigRequest is the body of POST /v1/image-factory/configs.
 type createConfigRequest struct {
@@ -98,7 +68,7 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 	scope imagefactory.ConfigScope,
 	ownerID, orgID *string,
 ) {
-	if h.dispatcher == nil {
+	if h.provider == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "image builds are not configured"})
 		return
 	}
@@ -230,117 +200,63 @@ func (h *ImageFactoryHandler) createConfigAtScope(
 		return
 	}
 
-	// No existing build → dispatch before commit (design #17).
-	pc, err := h.store.GetPlatformConfig(ctx)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load platform config"})
-		return
-	}
-	callbackToken, err := generateCallbackToken()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate callback token"})
-		return
-	}
-
-	buildID := newUUID()
-	dockerfile, err := imagefactory.RenderDockerfile(resolved, base)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to render Dockerfile"})
-		return
-	}
-	ghRunID, err := h.dispatcher.Dispatch(ctx, dispatchRequest{
-		BuildID:       buildID,
-		CallbackURL:   h.callbackURL,
-		CallbackToken: callbackToken,
-		Hash:          hash,
-		BaseName:      baseName,
-		BaseVersion:   baseVersion,
-		Architectures: pc.Architectures,
-		Dockerfile:    dockerfile,
+	// No existing build → dispatch before commit (design #17). The
+	// orchestration (render → Dispatch → commit → cancel-on-conflict) is
+	// buildsvc.Start; this handler keeps only the status codes.
+	// The build targets provider.RequiredPlatforms whatever the stored
+	// platform config says (the multi-arch contract, design §3.11), so the
+	// config is not read here.
+	cfg, err := h.BuildService().Start(ctx, buildsvc.StartRequest{
+		Config: imagefactory.Config{
+			Hash:           hash,
+			Name:           req.Name,
+			Selection:      sel,
+			ResolvedValues: resolved,
+			BaseName:       baseName,
+			BaseVersion:    baseVersion,
+			Scope:          scope,
+			OwnerID:        ownerID,
+			OrgID:          orgID,
+		},
+		Base: base,
 	})
 	if err != nil {
-		if h.logger != nil {
-			h.logger.Error("image-factory: build dispatch failed", err,
-				"hash", hash, "baseName", baseName, "baseVersion", baseVersion)
-		}
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to dispatch build"})
-		return
-	}
-
-	// Dispatch succeeded — commit both rows atomically.
-	cfg := imagefactory.Config{
-		Hash:           hash,
-		Name:           req.Name,
-		Selection:      sel,
-		ResolvedValues: resolved,
-		BaseName:       baseName,
-		BaseVersion:    baseVersion,
-		Scope:          scope,
-		OwnerID:        ownerID,
-		OrgID:          orgID,
-		Status:         imagefactory.StatusBuilding,
-	}
-	build := imagefactory.Build{
-		ID:             buildID,
-		Hash:           hash,
-		BaseName:       baseName,
-		BaseVersion:    baseVersion,
-		ResolvedValues: resolved,
-		Architectures:  pc.Architectures,
-		Status:         imagefactory.BuildDispatched,
-		GHRunID:        &ghRunID,
-		CallbackToken:  callbackToken,
-		TriggeredBy:    ownerID,
-		Scope:          scope,
-		OrgID:          orgID,
-	}
-	if err := h.store.CreateConfigAndBuild(ctx, &cfg, &build); err != nil {
-		// #936: the dispatch already fired (dispatch-before-commit, by
-		// design) — a colliding name must cancel the run so the conflict
-		// doesn't leave an orphaned GH workflow churning, then 409.
-		if errors.Is(err, database.ErrConflict) {
-			// Dispatch returns the GH run ID only when the dispatch API
-			// provides one; the workflow_dispatch endpoint does NOT (the
-			// ID arrives via the callback), so this is 0 today and Cancel
-			// silently no-ops. The orphan is bounded: the run finishes,
-			// its callback 404s (no build row), nothing retries.
-			if build.GHRunID != nil {
-				if cerr := h.dispatcher.Cancel(ctx, *build.GHRunID); cerr != nil && h.logger != nil {
-					h.logger.Warn("image-factory: conflict cleanup — cancel dispatched run failed", "error", cerr.Error())
-				}
+		switch buildsvc.StageOf(err) {
+		case buildsvc.StageToken:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate callback token"})
+		case buildsvc.StageRender:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to render Dockerfile"})
+		case buildsvc.StageInvalid:
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "this combination is too large for the image builder"})
+		case buildsvc.StageDispatch:
+			if h.logger != nil {
+				h.logger.Error("image-factory: build dispatch failed", unwrapDispatchCause(err),
+					"hash", hash, "baseName", baseName, "baseVersion", baseVersion)
 			}
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to dispatch build"})
+		case buildsvc.StageConflict:
+			// #936: buildsvc already canceled the dispatched build.
 			c.JSON(http.StatusConflict, gin.H{
 				"error": fmt.Sprintf("a config named %q already exists in %s — pick another name", cfg.Name, scopeLabel(scope)),
 			})
-			return
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config and build"})
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config and build"})
 		return
 	}
 
 	c.JSON(http.StatusCreated, cfg)
 }
 
-// generateCallbackToken produces a 32-byte hex token for the build callback
-// (design/0046 #18). ConstantTimeCompare on the callback endpoint.
-func generateCallbackToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+// unwrapDispatchCause returns the backend's own error for the operator
+// log (e.g. "gh dispatch: unexpected status 403: …"), stripping the
+// core's and the provider seam's wrapping.
+func unwrapDispatchCause(err error) error {
+	var pe *provider.Error
+	if errors.As(err, &pe) && pe.Err != nil {
+		return pe.Err
 	}
-	return hex.EncodeToString(b), nil
-}
-
-// newUUID generates a UUID v4 string. Kept local to avoid importing google/uuid
-// just for one call site; the handler doesn't need UUID validation.
-func newUUID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		panic("crypto/rand failed: " + err.Error())
-	}
-	b[6] = (b[6] & 0x0f) | 0x40 // version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // variant 10
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	return err
 }
 
 // scopeLabel humanizes a config scope for error messages (#936 N2).

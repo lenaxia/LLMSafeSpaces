@@ -13,8 +13,9 @@ import (
 )
 
 // pending_counts_integration_test.go — the engine-side seam's live-DB pin
-// (tsk-fuzzy-whistle-recants): PendingWorkForWorkspace counts every
-// non-terminal row (stage <> done) across EVERY project targeting the
+// (tsk-fuzzy-whistle-recants; narrowed by settings audit S3 / F5):
+// PendingWorkForWorkspace counts claimable backlog rows and live
+// in_progress rows in active, unpaused, non-archived projects targeting the
 // workspace, breaks the total down by stage, counts pending_input rows, and
 // reports distinct contributing projects. Skips without a PG (the harness
 // suite's TEST_DATABASE_URL contract).
@@ -106,14 +107,14 @@ func (s *PendingCountsSuite) seedTask(projectID, epicID, stage string, pendingIn
 	s.Require().NoError(err)
 }
 
-func (s *PendingCountsSuite) TestCountsEveryNonTerminalStageAcrossProjects() {
+func (s *PendingCountsSuite) TestCountsClaimableAndLiveRowsAcrossProjects() {
 	const ws = "11111111-2222-3333-4444-555555555555"
 	p1, e1 := s.seedTargetingProject(ws, "alpha")
 	p2, e2 := s.seedTargetingProject(ws, "beta")
 
-	// The b7e9c337 board at suspend time: six pending rows across two
-	// projects — 4 backlog, 1 in_progress (re-queued), 1 failed; zero
-	// live leases (rows between claim cycles).
+	// The b7e9c337 board at suspend time: four backlog rows and one
+	// re-queued in_progress row across two projects defer; the failed
+	// terminus row does not (settings audit S3 / F5).
 	s.seedTask(p1, e1, "backlog", false)
 	s.seedTask(p1, e1, "backlog", false)
 	s.seedTask(p1, e1, "backlog", false)
@@ -124,29 +125,122 @@ func (s *PendingCountsSuite) TestCountsEveryNonTerminalStageAcrossProjects() {
 	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
 	s.Require().NoError(err)
 	s.Require().NotNil(w)
-	s.Require().Equal(6, w.Total)
+	s.Require().Equal(5, w.Total)
 	s.Require().Equal(4, w.Backlog)
 	s.Require().Equal(1, w.InProgress)
-	s.Require().Equal(0, w.InReview)
-	s.Require().Equal(1, w.Failed)
 	s.Require().Equal(2, w.Projects)
 	s.Require().False(w.IsZero())
 }
 
-func (s *PendingCountsSuite) TestDoneIsTerminalAndPendingInputCounts() {
+func (s *PendingCountsSuite) TestFailedInReviewAndDoneDoNotDefer() {
 	const ws = "aaaa1111-2222-3333-4444-555555555555"
 	p, e := s.seedTargetingProject(ws, "gamma")
 
-	s.seedTask(p, e, "done", false)       // settled — not pending
-	s.seedTask(p, e, "in_review", false)  // awaiting verdict — pending
-	s.seedTask(p, e, "in_progress", true) // parked on a pending ask — pending
+	s.seedTask(p, e, "done", false)
+	s.seedTask(p, e, "in_review", false)
+	s.seedTask(p, e, "failed", false)
+	s.seedTask(p, e, "failed", false)
 
 	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
 	s.Require().NoError(err)
-	s.Require().Equal(2, w.Total)
-	s.Require().Equal(1, w.InReview)
+	s.Require().True(w.IsZero(),
+		"failed and in_review rows hand no work to a running worker; they must not hold the pod up")
+	s.Require().Equal(0, w.Projects)
+}
+
+func (s *PendingCountsSuite) TestInReviewWithLiveReviewerClaimDefers() {
+	const ws = "aaaa7777-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "review")
+	s.seedTask(p, e, "in_review", false)
+	s.seedTask(p, e, "in_review", false)
+	_, err := s.pool.Exec(context.Background(), `
+		UPDATE tasks SET claim_token = gen_random_uuid(), lease_expires_at = now() + interval '10 minutes'
+		WHERE id = (SELECT id FROM tasks WHERE project_id=$1::uuid ORDER BY id LIMIT 1)`, p)
+	s.Require().NoError(err)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().Equal(1, w.Total, "a live reviewer claim is a claim suspend would burn; the unclaimed row is not")
+	s.Require().Equal(1, w.ReviewClaims)
+
+	_, err = s.pool.Exec(context.Background(), `
+		UPDATE tasks SET lease_expires_at = now() - interval '1 minute' WHERE project_id=$1::uuid AND claim_token IS NOT NULL`, p)
+	s.Require().NoError(err)
+	w, err = s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "a lapsed reviewer lease holds nothing")
+}
+
+func (s *PendingCountsSuite) TestPendingInputOnLiveRowCounts() {
+	const ws = "aaaa2222-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "delta")
+
+	s.seedTask(p, e, "in_progress", true)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().Equal(1, w.Total)
 	s.Require().Equal(1, w.InProgress)
 	s.Require().Equal(1, w.PendingInput, "a pending_input row is pending work with a named waiter")
+}
+
+func (s *PendingCountsSuite) TestArchivedProjectDoesNotDefer() {
+	const ws = "aaaa3333-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "archived")
+	s.seedTask(p, e, "backlog", false)
+	s.seedTask(p, e, "in_progress", false)
+	_, err := s.pool.Exec(context.Background(), `UPDATE projects SET status='archived' WHERE id=$1::uuid`, p)
+	s.Require().NoError(err)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "an archived project parks its rows; it must not hold the pod up")
+}
+
+func (s *PendingCountsSuite) TestPausedProjectDoesNotDefer() {
+	const ws = "aaaa4444-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "paused")
+	s.seedTask(p, e, "backlog", false)
+	s.seedTask(p, e, "in_progress", false)
+	_, err := s.pool.Exec(context.Background(), `UPDATE projects SET paused=true WHERE id=$1::uuid`, p)
+	s.Require().NoError(err)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "a paused project halts its workers; it must not hold the pod up")
+}
+
+func (s *PendingCountsSuite) TestPausedTaskAndPausedEpicDoNotDefer() {
+	const ws = "aaaa5555-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "mixed")
+	s.seedTask(p, e, "backlog", false)
+	_, err := s.pool.Exec(context.Background(), `UPDATE tasks SET paused=true WHERE project_id=$1::uuid`, p)
+	s.Require().NoError(err)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "a paused row is parked by its owner")
+
+	p2, e2 := s.seedTargetingProject(ws, "epic-paused")
+	s.seedTask(p2, e2, "in_progress", false)
+	_, err = s.pool.Exec(context.Background(), `UPDATE epics SET status='paused' WHERE id=$1::uuid`, e2)
+	s.Require().NoError(err)
+
+	w, err = s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "a paused epic parks every row under it")
+}
+
+func (s *PendingCountsSuite) TestBacklogUnderInactiveEpicDoesNotDefer() {
+	const ws = "aaaa6666-2222-3333-4444-555555555555"
+	p, e := s.seedTargetingProject(ws, "draft-epic")
+	s.seedTask(p, e, "backlog", false)
+	_, err := s.pool.Exec(context.Background(), `UPDATE epics SET status='draft' WHERE id=$1::uuid`, e)
+	s.Require().NoError(err)
+
+	w, err := s.svc.PendingWorkForWorkspace(context.Background(), ws)
+	s.Require().NoError(err)
+	s.Require().True(w.IsZero(), "backlog under a non-active epic is not claimable")
 }
 
 func (s *PendingCountsSuite) TestUnrelatedWorkspaceIsZero() {

@@ -220,7 +220,7 @@ func TestBoardConfigOverrideWireShape(t *testing.T) {
 
 	eff, err := json.Marshal(BoardConfig{ReviewColumn: "manual", AutoAssignReviewer: false, DefaultWorkerSlots: 2, StagePersonas: map[string]PersonaConfig{}, WrapUpReviewer: DefaultWrapUpReviewerRoleSlug})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"reviewColumn":"manual","autoAssignReviewer":false,"defaultWorkerSlots":2,"stagePersonas":{},"stagePersonasSet":false,"wrapUpReviewer":"`+DefaultWrapUpReviewerRoleSlug+`"}`, string(eff))
+	assert.JSONEq(t, `{"reviewColumn":"manual","autoAssignReviewer":false,"defaultWorkerSlots":2,"stagePersonas":{},"stagePersonasSet":false,"wrapUpReviewerSet":false,"wrapUpReviewer":"`+DefaultWrapUpReviewerRoleSlug+`"}`, string(eff))
 }
 
 // TestBoardConfigOverrideRowsRoundTrip pins the storage encoding seam:
@@ -510,4 +510,22 @@ func TestValidateTaskEpicModelRef(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestMergeBoardConfig_WrapUpReviewerSet pins the set-ness surface for
+// wrapUpReviewer: the REST user-tier GET renders only the effective map,
+// so a REPLACE-tier client (the Board defaults panel) needs to know whether
+// the reference was stored to carry it back on save. Without it every
+// Board-defaults save wiped an MCP/API-set wrapUpReviewer (F21).
+func TestMergeBoardConfig_WrapUpReviewerSet(t *testing.T) {
+	d := DefaultBoardConfig()
+	assert.False(t, d.WrapUpReviewerSet, "the code default is not a stored value")
+	assert.False(t, MergeBoardConfig(d, &BoardConfigOverride{ReviewColumn: strPtr("auto")}).WrapUpReviewerSet)
+
+	got := MergeBoardConfig(d, &BoardConfigOverride{WrapUpReviewer: strPtr("role-123")})
+	assert.True(t, got.WrapUpReviewerSet)
+	assert.Equal(t, "role-123", got.WrapUpReviewer)
+
+	// Set at the user tier, inherited through an empty project tier.
+	assert.True(t, MergeBoardConfig(got, &BoardConfigOverride{}).WrapUpReviewerSet)
 }

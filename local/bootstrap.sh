@@ -16,7 +16,7 @@
 # Environment overrides (sane defaults):
 #   CLUSTER_NAME      - kind cluster name (default: llmsafespaces)
 #   IMAGE_TAG         - tag used for built images (default: dev)
-#   OPENCODE_VERSION  - opencode version pinned into the delivery artifact (default: 2.4.5)
+#   OPENCODE_VERSION  - opencode version pinned into the delivery artifact (default: 2.5.1)
 #   GOPROXY           - Go proxy for module downloads in builds (default: $(go env GOPROXY))
 #   SKIP_BUILD        - set to 1 to skip docker build / load (re-use existing)
 #   SKIP_CERT_MANAGER - set to 1 if cert-manager is already installed
@@ -45,7 +45,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 CLUSTER_NAME="${CLUSTER_NAME:-llmsafespaces}"
 IMAGE_TAG="${IMAGE_TAG:-dev}"
-OPENCODE_VERSION="${OPENCODE_VERSION:-2.4.5}"
+OPENCODE_VERSION="${OPENCODE_VERSION:-2.5.1}"
 GOPROXY_BUILD="${GOPROXY:-$(go env GOPROXY 2>/dev/null || echo direct)}"
 NS="llmsafespaces"
 RELEASE_NAME="llmsafespaces"
@@ -204,7 +204,9 @@ else
         warn "  SKIP_RUNTIME_BUILD=1 — re-using ${RUNTIME_IMAGE}"
     else
         log "  building ${RUNTIME_IMAGE} (dev-OS content)"
-        docker build "${BUILD_ARGS[@]}" \
+        # github_token secret: authenticates mise's GitHub API calls when
+        # GITHUB_TOKEN is exported; unset builds unauthenticated.
+        docker build "${BUILD_ARGS[@]}" --secret id=github_token,env=GITHUB_TOKEN \
             -f runtimes/base/Dockerfile -t "${RUNTIME_IMAGE}" .
     fi
 
@@ -323,6 +325,10 @@ fi
 # Phase 6: helm install LLMSafeSpaces
 # -----------------------------------------------------------------------------
 log "Phase 6/6 — helm install LLMSafeSpaces"
+# frontend.enabled=false: the chart ships the frontend ON (S8) and refuses
+# to render it without api.config.security.allowedOrigins; the dev
+# bootstrap builds no frontend image, so it opts out. local/demo.sh's
+# HELM_EXTRA_ARGS re-enables it (later --set wins).
 helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install "${RELEASE_NAME}" \
     "${REPO_ROOT}/helm" \
     -n "${NS}" --create-namespace \
@@ -353,6 +359,7 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install "${RELEASE_NAME}" \
     --set "controller.piDelivery.image=${PI_REF}" \
     --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
     --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
+    --set "frontend.enabled=false" \
     ${HELM_EXTRA_ARGS:+${HELM_EXTRA_ARGS}} \
     --wait --timeout 5m
 
@@ -364,6 +371,10 @@ log "  waiting for controller rollout"
 kubectl --context "kind-${CLUSTER_NAME}" -n "${NS}" rollout status \
     deployment/llmsafespaces-controller --timeout=180s
 
+# #2538 ships an arm64 Workspace default (Graviton). On a single-arch
+# kind cluster whose nodes are amd64, every default workspace would stay
+# Pending forever, so pin the installed CRD's default to the node arch.
+bash "${REPO_ROOT}/hack/kind-pin-workspace-arch.sh" "kind-${CLUSTER_NAME}"
 ok "LLMSafeSpaces installed"
 
 # -----------------------------------------------------------------------------

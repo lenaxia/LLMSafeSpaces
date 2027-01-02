@@ -66,6 +66,16 @@ type DevPreviewHandler struct {
 	transport  http.RoundTripper
 	connCount  map[string]int
 	connMu     sync.Mutex
+	activity   ActivityRecorder
+}
+
+// SetActivityRecorder makes proxied path-route requests count as workspace
+// activity (settings audit S3): the path route sits behind the auth and
+// workspace-access middleware. Preview-origin host traffic does not record:
+// past its bootstrap it authenticates by the throwaway __Host-pv cookie,
+// not the owner's session.
+func (h *DevPreviewHandler) SetActivityRecorder(r ActivityRecorder) {
+	h.activity = r
 }
 
 // WorkspacePasswordProvider is the password-provider interface (mirrors
@@ -212,6 +222,9 @@ func (h *DevPreviewHandler) HandleDevPreview(c *gin.Context) {
 	}
 	defer h.releaseConnection(workspaceID)
 
+	if h.activity != nil {
+		h.activity.RecordActivity(workspaceID)
+	}
 	h.proxyToAgentd(c, workspace, port, subPath, password)
 }
 

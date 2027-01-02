@@ -50,7 +50,6 @@ const (
 	uploadCreateAttempts     = 3
 	defaultUploadMaxBytes    = int64(25 << 20)
 	defaultUploadBodyTimeout = 5 * time.Minute
-	uploadTimeoutEnvFloorMs  = 1000
 )
 
 // uploadOutcome labels the /v1/files Prometheus counter (design epic-68
@@ -115,13 +114,27 @@ func uploadConfigFromEnv() fileUploadConfig {
 		create:      openUploadTmpFile,
 		rename:      os.Rename,
 	}
-	if v := os.Getenv("UPLOAD_MAX_BYTES"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 && n+1 > 0 {
+	return cfg
+}
+
+// uploadLimitsFromRequest applies the API-forwarded upload limits (S8,
+// settings audit F22): the instance settings uploads.maxBytes /
+// uploads.timeoutMs ride agentd.UploadMaxBytesHeader /
+// UploadTimeoutMsHeader on every API→agentd hop, so agentd enforces the
+// SAME numbers the API applied (the old per-hop UPLOAD_* env pair is
+// gone). A header that is absent, malformed, non-positive, below the 1 s
+// timeout floor, or above the shared ceilings is ignored and the base
+// (code-default) value stands. Called only AFTER Basic auth — the headers
+// are trusted exactly as far as the caller is.
+func uploadLimitsFromRequest(r *http.Request, base fileUploadConfig) fileUploadConfig {
+	cfg := base
+	if v := r.Header.Get(agentd.UploadMaxBytesHeader); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 && n <= agentd.UploadMaxBytesCeiling {
 			cfg.maxBytes = n
 		}
 	}
-	if v := os.Getenv("UPLOAD_TIMEOUT_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > uploadTimeoutEnvFloorMs {
+	if v := r.Header.Get(agentd.UploadTimeoutMsHeader); v != "" {
+		if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms >= agentd.UploadTimeoutMsFloor && ms <= agentd.UploadTimeoutMsCeiling {
 			cfg.bodyTimeout = time.Duration(ms) * time.Millisecond
 		}
 	}
@@ -176,6 +189,9 @@ func uploadFilesHandler(logger *zap.Logger, cfg fileUploadConfig, workspacePassw
 			rejectUnauthorized(w)
 			return
 		}
+		// S8: the per-request limits forwarded by the API (instance
+		// settings) — shadows the closure's cfg for this request only.
+		cfg := uploadLimitsFromRequest(r, cfg)
 		if r.Method != http.MethodPut {
 			w.Header().Set("Allow", http.MethodPut)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -15,15 +15,12 @@ import (
 )
 
 type Service struct {
-	logger               pkginterfaces.LoggerInterface
-	requestCounter       *prometheus.CounterVec
-	requestDuration      *prometheus.HistogramVec
-	responseSize         *prometheus.HistogramVec
-	activeConnections    *prometheus.GaugeVec
-	workspacesCreated    *prometheus.CounterVec
-	workspacesTerminated *prometheus.CounterVec
-	errorsTotal          *prometheus.CounterVec
-	resourceUsage        *prometheus.GaugeVec
+	logger            pkginterfaces.LoggerInterface
+	requestCounter    *prometheus.CounterVec
+	requestDuration   *prometheus.HistogramVec
+	responseSize      *prometheus.HistogramVec
+	activeConnections *prometheus.GaugeVec
+	errorsTotal       *prometheus.CounterVec
 }
 
 func New(log pkginterfaces.LoggerInterface) *Service {
@@ -65,36 +62,12 @@ func New(log pkginterfaces.LoggerInterface) *Service {
 		[]string{"type", "user_id"},
 	)
 
-	svc.workspacesCreated = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "workspaces_created_total",
-			Help: "Total number of workspaces created",
-		},
-		[]string{"runtime", "user_id"},
-	)
-
-	svc.workspacesTerminated = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "workspaces_terminated_total",
-			Help: "Total number of workspaces terminated",
-		},
-		[]string{"runtime", "reason"},
-	)
-
 	svc.errorsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "api_errors_total",
 			Help: "Total number of API errors",
 		},
 		[]string{"type", "endpoint", "code"},
-	)
-
-	svc.resourceUsage = promauto.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "workspace_resource_usage",
-			Help: "Resource usage by workspaces",
-		},
-		[]string{"workspace_id", "resource_type"},
 	)
 
 	return svc
@@ -116,21 +89,8 @@ func (s *Service) RecordRequest(method, path string, status int, duration time.D
 	s.responseSize.WithLabelValues(method, path).Observe(float64(size))
 }
 
-func (s *Service) RecordWorkspaceCreation(runtime, userID string) {
-	s.workspacesCreated.WithLabelValues(runtime, userID).Inc()
-}
-
-func (s *Service) RecordWorkspaceTermination(runtime, reason string) {
-	s.workspacesTerminated.WithLabelValues(runtime, reason).Inc()
-}
-
 func (s *Service) RecordError(errorType, endpoint, code string) {
 	s.errorsTotal.WithLabelValues(errorType, endpoint, code).Inc()
-}
-
-func (s *Service) RecordResourceUsage(workspaceID string, cpu float64, memoryBytes int64) {
-	s.resourceUsage.WithLabelValues(workspaceID, "cpu").Set(cpu)
-	s.resourceUsage.WithLabelValues(workspaceID, "memory").Set(float64(memoryBytes))
 }
 
 func (s *Service) IncrementActiveConnections(connType, userID string) {
@@ -280,14 +240,6 @@ var (
 		Name: "llmsafespaces_auth_failures_total",
 		Help: "Authentication failures by reason (invalid_token, expired, wrong_password, revoked).",
 	}, []string{"reason"})
-
-	// sessionDurationSeconds tracks how long inference sessions run.
-	// Metering signal: distribution of session lengths for capacity planning.
-	sessionDurationSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "llmsafespaces_session_duration_seconds",
-		Help:    "Duration of opencode sessions from first message to idle (seconds).",
-		Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1800},
-	}, []string{})
 )
 
 // RecordAuthFailure records an authentication failure with the given reason.
@@ -297,14 +249,24 @@ func RecordAuthFailure(reason string) {
 	authFailuresTotal.WithLabelValues(reason).Inc()
 }
 
-// RecordSessionCompleted records a completed inference session.
-// durationSeconds is the elapsed time from first message to idle status.
-// RecordSessionCompleted records a completed inference session duration.
-// workspace_id is omitted from the histogram to keep cardinality bounded
-// (O(workspaces × 9 buckets) = 90k series at 10k workspaces).
-// Fleet-level P50/P99 is sufficient for capacity planning.
-func (s *Service) RecordSessionCompleted(_ string, durationSeconds float64) {
-	sessionDurationSeconds.WithLabelValues().Observe(durationSeconds)
+// passwordResetRevocationFailuresTotal counts password resets whose
+// session revocation (RevokeAllUserSessions) failed: the password changed
+// but outstanding sessions may still be valid. Security signal — any
+// non-zero rate warrants paging.
+var passwordResetRevocationFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "llmsafespaces_password_reset_session_revocation_failures_total",
+	Help: "Password resets whose revocation of the user's outstanding sessions failed.",
+})
+
+// RecordPasswordResetRevocationFailure increments the password-reset
+// session-revocation failure counter.
+func RecordPasswordResetRevocationFailure() {
+	passwordResetRevocationFailuresTotal.Inc()
+}
+
+// PasswordResetRevocationFailures exposes the counter for test assertions.
+func PasswordResetRevocationFailures() prometheus.Counter {
+	return passwordResetRevocationFailuresTotal
 }
 
 // --- Dependency Health Metrics (US-12.12) ---
@@ -324,6 +286,17 @@ var (
 			Help: "Database errors by operation and error type",
 		},
 		[]string{"operation", "error_type"},
+	)
+	// 2027-01-02 incident (RDS master-secret rotation): a connection
+	// refused for a stale password was visible only as /readyz failing.
+	// This counter makes the auth failure itself alertable
+	// (LLMSafeSpacesDBAuthFailures, prometheus-rules.yaml).
+	dbAuthFailuresTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llmsafespaces_db_auth_failures_total",
+			Help: "Database connection attempts refused for authentication, by connection pool and SQLSTATE (28P01 = wrong password)",
+		},
+		[]string{"pool", "sqlstate"},
 	)
 	dbPoolActiveConns = promauto.NewGauge(
 		prometheus.GaugeOpts{
@@ -378,20 +351,6 @@ var (
 		},
 		[]string{"dependency"},
 	)
-	serviceStartupDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "llmsafespaces_service_startup_duration_seconds",
-			Help:    "Service startup duration",
-			Buckets: prometheus.ExponentialBuckets(0.01, 2, 10),
-		},
-		[]string{"service"},
-	)
-	suspendedWorkspaces = promauto.NewGauge(
-		prometheus.GaugeOpts{
-			Name: "llmsafespaces_workspaces_suspended_total",
-			Help: "Currently suspended workspaces",
-		},
-	)
 )
 
 func RecordDBQueryDuration(operation string, d time.Duration) {
@@ -401,6 +360,14 @@ func RecordDBQueryDuration(operation string, d time.Duration) {
 func RecordDBError(operation, errorType string) {
 	dbErrorsTotal.WithLabelValues(operation, errorType).Inc()
 }
+
+func RecordDBAuthFailure(pool, sqlstate string) {
+	dbAuthFailuresTotal.WithLabelValues(pool, sqlstate).Inc()
+}
+
+// DBAuthFailuresCounter exposes the counter for tests that pin the
+// alertable signal.
+func DBAuthFailuresCounter() *prometheus.CounterVec { return dbAuthFailuresTotal }
 
 func RecordDBPoolStats(active, idle, max int) {
 	dbPoolActiveConns.Set(float64(active))
@@ -430,14 +397,6 @@ func RecordDependencyUp(dependency string, up bool) {
 		v = 1.0
 	}
 	dependencyUp.WithLabelValues(dependency).Set(v)
-}
-
-func RecordServiceStartupDuration(service string, d time.Duration) {
-	serviceStartupDuration.WithLabelValues(service).Observe(d.Seconds())
-}
-
-func RecordSuspendedWorkspaceCount(count int) {
-	suspendedWorkspaces.Set(float64(count))
 }
 
 // GatherDefault returns all metric families currently registered on the

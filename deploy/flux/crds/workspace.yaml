@@ -43,8 +43,8 @@ spec:
                 architecture:
                   type: string
                   enum: ["amd64", "arm64"]
-                  default: "amd64"
-                  description: "CPU architecture for the workspace pod. Sets a nodeSelector. Changing this triggers pod recreation."
+                  default: "arm64"
+                  description: "CPU architecture for the workspace pod. Sets a nodeSelector. Changing this triggers pod recreation. Defaults to arm64 (Graviton) as of the 2026-12-26 node-group migration; existing workspaces created before this change keep whatever value they already have -- this default only applies to a workspace created with no explicit architecture."
                 securityLevel:
                   type: string
                   enum: ["standard", "high"]

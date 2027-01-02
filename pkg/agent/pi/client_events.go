@@ -290,7 +290,7 @@ func (tr *streamTranslator) assistantUpdate(ev piEvent, sessionID string, now ti
 			msg = "provider stream error"
 		}
 		e := session.Event{Type: session.EventError, Timestamp: now, SessionID: sessionID, MessageID: tr.currentMsgID}
-		e.Error = &session.Error{Code: "provider_error", Message: msg}
+		e.Error = &session.Error{Code: session.ProviderFailureCode("", msg), Message: msg}
 		return []session.Event{e}
 	default:
 		// start, done, and drifted sub-types: no per-part signal.

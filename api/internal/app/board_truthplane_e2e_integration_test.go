@@ -299,6 +299,24 @@ func TestIntegrationBoardTruthPlane_FeedConsultsAndSweep(t *testing.T) {
 	require.GreaterOrEqual(t, health.TruthPlane.IndexedRows, 1)
 	require.Less(t, *health.TruthPlane.LastRowAgeSeconds, float64((15 * time.Minute).Seconds()))
 
+	// LEG C2 — the drain visibility (the storm's second lesson): a FRESH
+	// UNKNOWN presence row (the boot re-derivation's own output) reads
+	// Recovering + UnknownFresh + Degraded-with-claims — the flood is
+	// visible on the health surface while it drains, never silent.
+	_, derr := pool.Exec(ctx, `
+		INSERT INTO session_presence (session_id, workspace_id, state, state_since, published_at)
+		VALUES ($1, $2::uuid, 'unknown', now(), now())`, "ses_drain_pending", wsID)
+	require.NoError(t, derr)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM session_presence WHERE session_id=$1`, "ses_drain_pending")
+	})
+	health2, err := svc.BoardHealthInWorkspace(ctx, wsID)
+	require.NoError(t, err)
+	require.NotNil(t, health2.TruthPlane)
+	require.True(t, health2.TruthPlane.Recovering, "the boot drain in flight reads RECOVERING")
+	require.GreaterOrEqual(t, health2.TruthPlane.UnknownFresh, 1, "the fresh unknown rows are counted")
+	require.True(t, health2.TruthPlane.Degraded, "claims active + a draining plane reads Degraded")
+
 	// A claims-carrying workspace whose feed NEVER registered (the storm
 	// precondition, another workspace): NeverRegistered + Degraded.
 	ws2 := uuid.NewString()
@@ -308,7 +326,7 @@ func TestIntegrationBoardTruthPlane_FeedConsultsAndSweep(t *testing.T) {
 	_, err = pool.Exec(ctx, `UPDATE projects SET target_workspace_id=$2::uuid WHERE id=(SELECT project_id FROM tasks WHERE id=$1)`, task1.ID, ws2)
 	require.NoError(t, err)
 	// task1 carries a LIVE lease (set above) — the claims-carrying shape.
-	health2, err := svc.BoardHealthInWorkspace(ctx, ws2)
+	health2, err = svc.BoardHealthInWorkspace(ctx, ws2)
 	require.NoError(t, err)
 	require.NotNil(t, health2.TruthPlane)
 	require.True(t, health2.TruthPlane.NeverRegistered, "a workspace the feed never registered reports it")

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
@@ -20,6 +22,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/inbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/outbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/usagestream"
@@ -33,7 +36,13 @@ import (
 )
 
 const (
-	defaultMaxActiveSessions   = 5
+	defaultMaxActiveSessions = 5
+	// defaultMaxTopLevelSessions is the top-level quota's default (the
+	// owner's 2026-12-21 ruling: 75 top-level sessions — active AND
+	// archived counted, the children/workers excluded (their own caps)
+	// — refused at the cap, never auto-deleted; the operator deletes to
+	// make room).
+	defaultMaxTopLevelSessions = 75
 	maxConnectionsPerWorkspace = 10
 	opencodePort               = agentd.AgentPort
 	retryAfterSec              = 10
@@ -46,6 +55,8 @@ const (
 )
 
 type ProxyHandler struct {
+	// contractStream: the /contract-events manager (proxy_contract_stream.go).
+	contractStream contractStreamState
 
 	// User-timezone live push (get_datetime source: browser): set from
 	// app wiring; nil in tests that don't exercise the path.
@@ -81,6 +92,35 @@ type ProxyHandler struct {
 		GetAllKnownPhases() map[string]string
 	}
 	sessionIndex interfaces.SessionIndexService
+	// orch is the workspace orchestrator pointer (tsk-junior-henna-wounds):
+	// the guarded delete/archive, the cleanup guard and the converge pass.
+	// Nil: no guard (tests that don't wire it).
+	orch *orchestrator.Service
+	// reconcileProbeTuning overrides the reconcile pass's probe
+	// scheduler limits (session anti-entropy S3). Zero fields take the
+	// production defaults; only tests set it.
+	reconcileProbeTuning reconcileProbeSchedule
+	// fleetCount is the worker quota's count seam (the board's live
+	// worker census — WorkspaceFleetCount), wired from the board
+	// service at the app assembly. Nil = the worker count reads 0 in
+	// the quota surface (the unwired shape — the tests).
+	fleetCount func(ctx context.Context, workspaceID string) (int, error)
+	// quotaCaps are the ADMIN-CONFIGURED caps (the owner's 2026-12-21
+	// ruling: 75/25 are the DEFAULTS — the admin settings override).
+	// Zero = the code default at use (the clamps in the getters).
+	maxTopLevelSessions int
+	maxWorkerSessions   int
+	// classCounts is the per-class retention census (S8 criterion 3:
+	// the quota strip shows each cap's count): the retained worker
+	// sessions (the #1966 50-cap's projection) and the preserved
+	// routine sessions (the routine retention cap's projection) —
+	// the classes the top-level count excludes. Nil = the class
+	// legs are omitted from the surface (the unwired shape).
+	classCounts func(ctx context.Context, workspaceID string) (SessionClassCounts, error)
+	// The retention caps the class counts are measured against (the
+	// retainers' effective, clamped caps). Zero = not displayed.
+	maxRetainedWorkerSessions int
+	maxRoutineSessions        int
 	// sessionRefs is design 0066's resolution/suggestion read surface
 	// (nil = resolution disabled: every ref passes through and 404s
 	// stay suggestion-free — the pre-rollout behavior byte-for-byte).
@@ -116,6 +156,10 @@ type ProxyHandler struct {
 	// countPassIndex); a test driving consecutive passes flips this
 	// override instead of sleeping past window boundaries.
 	countPassIndexOverride *int64
+	// gateReconcileAt is the creation gate's per-workspace pass
+	// cooldown (S2, gateReconcile): the last gate pass per workspace.
+	gateReconcileMu sync.Mutex
+	gateReconcileAt map[string]time.Time
 
 	meteringSvc interfaces.MeteringService
 
@@ -260,11 +304,16 @@ type ProxyHandler struct {
 	// SetStateStore.
 	modelPolicyChecker OrgPolicyChecker
 
-	// Epic 68 US-68.2 upload overrides. Zero → env-derived defaults
-	// (UPLOAD_MAX_BYTES / UPLOAD_TIMEOUT_MS); set via SetUploadLimitsForTest.
-	// Written only before Start (test wiring), read on the upload path.
+	// Epic 68 US-68.2 upload overrides. Zero → the live instance
+	// settings (uploadSettings) or the code defaults; set via
+	// SetUploadLimitsForTest. Written only before Start (test wiring),
+	// read on the upload path.
 	uploadMaxBytesOverride      int64
 	uploadStreamTimeoutOverride time.Duration
+	// uploadSettings (S8): the uploads.maxBytes / uploads.timeoutMs
+	// reader, consulted per upload request. Nil → code defaults. Set
+	// once before Start via SetUploadSettings.
+	uploadSettings UploadSettingsReader
 
 	// agentdPortOverride redirects the ABI-surface port (terminus +
 	// actions) at a test stub; zero → agentd.AgentdPort.
@@ -517,4 +566,274 @@ func (h *ProxyHandler) quotaCheckFailed(c *gin.Context, err error, userID, event
 func (h *ProxyHandler) SetTimezonePush(p TimezonePusher, r UserTimezoneReader) {
 	h.timezonePusher = p
 	h.userTimezones = r
+}
+
+// ActiveSessionCount is the exported active-set count (the creation
+// path's MaxActiveSessions check counts the SAME set the write-op
+// checks enforce — one definition of "active", every consumer).
+func (h *ProxyHandler) ActiveSessionCount(ctx context.Context, workspaceID string) int {
+	return h.activeSessionCount(ctx, workspaceID)
+}
+
+// DefaultMaxActiveSessions is the platform default when the workspace's
+// CRD field is unset (the config's contract — Epic 13).
+func (h *ProxyHandler) DefaultMaxActiveSessions() int {
+	return defaultMaxActiveSessions
+}
+
+// SetFleetCount wires the worker quota's count seam (the board's live
+// worker census). Nil = the worker count reads 0 (the unwired shape).
+func (h *ProxyHandler) SetFleetCount(fn func(ctx context.Context, workspaceID string) (int, error)) {
+	h.fleetCount = fn
+}
+
+// SessionClassCounts is the class census the quota surface renders
+// beside the top-level count (S8): the sessions each retention cap
+// bounds — the classes CountTopLevelSessions excludes.
+type SessionClassCounts struct {
+	RetainedWorkers   int
+	PreservedRoutines int
+}
+
+func quotaIntPtr(n int) *int { return &n }
+
+// SetSessionClassCounts wires the per-class census seam (S8).
+func (h *ProxyHandler) SetSessionClassCounts(fn func(ctx context.Context, workspaceID string) (SessionClassCounts, error)) {
+	h.classCounts = fn
+}
+
+// SetWorkerRetentionCap installs the worker-session retention cap the
+// retained-worker count is displayed against (the retainer's own
+// clamped cap — the display matches the enforcement).
+func (h *ProxyHandler) SetWorkerRetentionCap(n int) { h.maxRetainedWorkerSessions = n }
+
+// SetRoutineRetentionCap installs the preserved-routine retention cap
+// (S8) the routine count is displayed against.
+func (h *ProxyHandler) SetRoutineRetentionCap(n int) { h.maxRoutineSessions = n }
+
+// SessionQuota is the quota surface's payload (the owner's 2026-12-21
+// ruling: the limits are CLEARLY DISPLAYED in mcp/api/sdk/ux — this
+// struct is the API leg; the MCP tools, the SDK, and the UX render it).
+type SessionQuota struct {
+	MaxTopLevelSessions int  `json:"maxTopLevelSessions"`
+	TopLevelSessions    int  `json:"topLevelSessions"`
+	MaxWorkerSessions   int  `json:"maxWorkerSessions"`
+	WorkerSessions      int  `json:"workerSessions"`
+	CreationDisabled    bool `json:"creationDisabled"`
+	// S8: the classes the top-level count EXCLUDES, each against its
+	// own cap — retained worker sessions (the #1966 retention cap,
+	// default 50) and preserved routine sessions (the routine
+	// retention cap, default 25). Omitted when the seam is unwired.
+	MaxRetainedWorkerSessions *int `json:"maxRetainedWorkerSessions,omitempty"`
+	RetainedWorkerSessions    *int `json:"retainedWorkerSessions,omitempty"`
+	MaxRoutineSessions        *int `json:"maxRoutineSessions,omitempty"`
+	RoutineSessions           *int `json:"routineSessions,omitempty"`
+	// Degraded: a count error on either seam — the quota surface went
+	// blind (the counts are unreadable; the operator sees the
+	// blindness, never a silent 0 as the "live count" — rule 3).
+	Degraded bool   `json:"degraded,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// SessionQuotaHandler serves GET /workspaces/:id/session-quota: BOTH
+// caps with their live counts and the creation-disabled flag (the
+// top-level quota's state — the workers' eviction never blocks, so the
+// flag is the top-level quota's alone).
+func (h *ProxyHandler) SessionQuotaHandler(c *gin.Context, workspaceID string) {
+	q := SessionQuota{
+		MaxTopLevelSessions: h.maxTopLevelSessionsOrDefault(),
+		MaxWorkerSessions:   h.maxWorkerSessionsOrDefault(),
+	}
+	if h.sessionIndex != nil {
+		if n, err := h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID); err == nil {
+			q.TopLevelSessions = n
+		} else {
+			// Rule 3: never swallow — the count error DEGRADES the
+			// surface (the operator sees the blindness, never a
+			// silent 0 as the "live count").
+			h.logger.Warn("session-quota: the top-level count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if h.fleetCount != nil {
+		if n, err := h.fleetCount(c.Request.Context(), workspaceID); err == nil {
+			q.WorkerSessions = n
+		} else {
+			h.logger.Warn("session-quota: the fleet count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if h.classCounts != nil {
+		if h.maxRetainedWorkerSessions > 0 {
+			q.MaxRetainedWorkerSessions = quotaIntPtr(h.maxRetainedWorkerSessions)
+		}
+		if h.maxRoutineSessions > 0 {
+			q.MaxRoutineSessions = quotaIntPtr(h.maxRoutineSessions)
+		}
+		if cc, err := h.classCounts(c.Request.Context(), workspaceID); err == nil {
+			if q.MaxRetainedWorkerSessions != nil {
+				q.RetainedWorkerSessions = quotaIntPtr(cc.RetainedWorkers)
+			}
+			if q.MaxRoutineSessions != nil {
+				q.RoutineSessions = quotaIntPtr(cc.PreservedRoutines)
+			}
+		} else {
+			h.logger.Warn("session-quota: the class count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if q.TopLevelSessions >= q.MaxTopLevelSessions {
+		q.CreationDisabled = true
+		q.Reason = "max top-level sessions reached — delete sessions to make room"
+	}
+	c.JSON(http.StatusOK, q)
+}
+
+// SetQuotaCaps installs the ADMIN-CONFIGURED caps (the owner's
+// 2026-12-21 ruling: 75/25 are the defaults — the admin settings
+// override). Zero/negative values clamp to the defaults at use.
+func (h *ProxyHandler) SetQuotaCaps(maxTopLevel, maxWorker int) {
+	h.maxTopLevelSessions = maxTopLevel
+	h.maxWorkerSessions = maxWorker
+}
+
+// maxTopLevelSessionsOrErrDefault renders the configured top-level cap
+// (zero/negative → the code default 75 — the misconfigured-zero
+// posture: the DeadClaimGrace clamp class).
+func (h *ProxyHandler) maxTopLevelSessionsOrDefault() int {
+	if h.maxTopLevelSessions <= 0 {
+		return defaultMaxTopLevelSessions
+	}
+	return h.maxTopLevelSessions
+}
+
+// maxWorkerSessionsOrDefault renders the configured worker cap (the
+// board's configured WorkerCap — the same number the enforcement
+// uses; zero → the code default 25).
+func (h *ProxyHandler) maxWorkerSessionsOrDefault() int {
+	if h.maxWorkerSessions <= 0 {
+		return board.DefaultBoardWorkerCap
+	}
+	return h.maxWorkerSessions
+}
+
+// DefaultMaxTopLevelSessions is the top-level quota's default (the
+// owner's 2026-12-21 ruling: 75 — active and archived counted, the
+// children/workers excluded). Exported for the pins.
+func (h *ProxyHandler) DefaultMaxTopLevelSessions() int {
+	return defaultMaxTopLevelSessions
+}
+
+// DefaultMaxWorkerSessions is the worker quota's default (the owner's
+// 2026-12-21 ruling: 25 workers kept — the oldest surplus evicted at
+// dispatch and by the reconciliation sweep, dispatch never blocked).
+// The board's DefaultBoardWorkerCap is the SAME number (one ruling,
+// two constants' homes — the board's cap is the enforcement, this is
+// the display's mirror).
+func (h *ProxyHandler) DefaultMaxWorkerSessions() int {
+	return h.maxWorkerSessionsOrDefault()
+}
+
+// ReleaseAdapterConnection is the exported release seam (the creation
+// path's resolve acquires a connection slot — the route's own exit
+// releases it; the adapter handlers' defers are the same discipline).
+func (h *ProxyHandler) ReleaseAdapterConnection(workspaceID string) {
+	h.releaseConnection(workspaceID)
+}
+
+// EnforceMaxActiveSessionsOnCreate is the sessions/new route's
+// MaxActiveSessions gate (Epic 13's platform config — the owner's
+// ruling: the config is CONTRACT, not decoration). The proxy's
+// write-op checks enforce the limit per request; the CREATION path
+// never did — the workspace accumulated 993 sessions (the storm's
+// unknown-flood's own precondition; the truth-plane drain's own
+// backlog). Returns false when the response is already written (the
+// at-cap 429, or the resolve's own failure shapes) — the route
+// returns, never a second body.
+//
+// #2446 — the gate is READINESS-AWARE: a not-ready workspace (phase
+// Creating/Pending/Resuming, no PodIP) does NOT take the adapter
+// resolve's 503 "workspace not ready". The creation route is the one
+// route whose handler establishes readiness — EnsureSession binds the
+// first-session harness BEFORE the pod wait (the parked-unbound record
+// holds the chosen harness; the bind's spec write releases Creating to
+// build the pod; the service waits for Active itself) — so a 503 here
+// was a retry-forever trap: the bind-once picker's choice was lost and
+// the workspace stayed stuck unbound. The cap STILL counts the SAME
+// tracked active set regardless of phase (one definition of "active"),
+// so the enforcement does not regress on a not-ready workspace.
+//
+// THE READY PATH'S RESOLVE ACQUIRES A CONNECTION SLOT (the adapter
+// crosscutting's own discipline): the gate releases it on EVERY exit
+// (the defer), or ten creations brick the workspace's adapter routes
+// until API restart (the round-4 review's leak finding). The
+// not-ready path acquires none (the creation never proxies to the
+// pod); the release's decrement is guarded, so the shared defer is
+// safe on both arms.
+func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspaceID string) bool {
+	workspace, ready := h.resolveWorkspaceForCreation(c, workspaceID)
+	if workspace == nil {
+		return false
+	}
+	defer h.ReleaseAdapterConnection(workspaceID)
+
+	maxSessions := int(workspace.Spec.MaxActiveSessions)
+	if maxSessions <= 0 {
+		maxSessions = h.DefaultMaxActiveSessions()
+	}
+	if h.ActiveSessionCount(c.Request.Context(), workspaceID) >= maxSessions {
+		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":             "max active sessions reached — close or let idle sessions expire before creating a new one",
+			"maxActiveSessions": maxSessions,
+			"retryAfter":        AdapterRetryAfterSec,
+		})
+		return false
+	}
+	// THE TOP-LEVEL QUOTA (the owner's 2026-12-21 ruling): 75
+	// top-level sessions — active AND archived counted (the archive is
+	// a state, not a deletion; archiving never frees capacity), the
+	// children/workers excluded (their own caps) — refused at the cap,
+	// NEVER auto-deleted: the operator deletes to make room. The
+	// active gate bounds concurrency; THIS gate bounds accumulation.
+	if h.sessionIndex != nil {
+		topLevel, countErr := h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID)
+		// S2: at the cap, ONE bounded synchronous convergence pass
+		// before the refusal — a cap that ghosts fill must not refuse
+		// while the background tick's next window is still pending. Only
+		// on a ready workspace (no harness to list otherwise), then the
+		// count is re-read: the refusal below answers the healed count.
+		if countErr == nil && ready && topLevel >= h.maxTopLevelSessionsOrDefault() &&
+			h.gateReconcile(c.Request.Context(), workspaceID) {
+			topLevel, countErr = h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID)
+		}
+		if countErr != nil {
+			// Rule 3: never swallow the count error — a DB instability
+			// DISABLES the quota gate (the count is unreadable), and
+			// proceeding silently is the exact shape the owner's
+			// ruling forbids with zero operator signal. The warn is the
+			// blind-window's marker; the active gate still bounds
+			// concurrency.
+			h.logger.Warn("sessions/new: the top-level quota count failed — the quota gate is blind this request",
+				"workspaceID", workspaceID, "error", countErr)
+		} else if topLevel >= h.maxTopLevelSessionsOrDefault() {
+			c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error":               "max top-level sessions reached — archived sessions count against the limit; delete sessions to make room",
+				"maxTopLevelSessions": h.maxTopLevelSessionsOrDefault(),
+				"topLevelSessions":    topLevel,
+				"maxActiveSessions":   maxSessions,
+				"retryAfter":          AdapterRetryAfterSec,
+			})
+			return false
+		}
+	}
+	if !ready {
+		h.logger.Info("sessions/new proceeding on a not-ready workspace — the creation carries the first-session harness bind and the service waits for Active",
+			"workspaceID", workspaceID, "phase", string(workspace.Status.Phase))
+	}
+	return true
 }

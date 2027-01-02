@@ -416,6 +416,12 @@ type ExecutionV2 struct {
 	SessionID string
 	Outcome   string // "started" | "succeeded" | "failed" | "interrupted"
 	Reason    string // observed on interrupted ("user"); empty otherwise
+	// ErrorType / ErrorMsg are a failed execution's error record
+	// ({type, message} — e.g. provider.invalid-output on a severed stream,
+	// provider.invalid-request on a provider policy refusal). Empty when
+	// the frame carries none.
+	ErrorType string
+	ErrorMsg  string
 }
 
 // ParseExecutionV2 decodes a session.execution.* lifecycle event.
@@ -440,6 +446,10 @@ func ParseExecutionV2(eventType string, raw []byte) (ExecutionV2, bool, error) {
 	var p struct {
 		SessionID string `json:"sessionID"`
 		Reason    string `json:"reason"`
+		Error     *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	if err := json.Unmarshal(env.Data, &p); err != nil {
 		return ExecutionV2{}, false, fmt.Errorf("%s data undecodable: %w", eventType, err)
@@ -447,7 +457,7 @@ func ParseExecutionV2(eventType string, raw []byte) (ExecutionV2, bool, error) {
 	if p.SessionID == "" {
 		return ExecutionV2{}, false, fmt.Errorf("%s event lacks sessionID", eventType)
 	}
-	return ExecutionV2{SessionID: p.SessionID, Outcome: outcome, Reason: p.Reason}, true, nil
+	return executionV2(p.SessionID, outcome, p.Reason, p.Error), true, nil
 }
 
 // InboxV2 is the 2.x inbox admission signal — the replacement for V1's
@@ -545,6 +555,17 @@ func ParseAssistantTurnEndV2Props(eventType string, props json.RawMessage) (Assi
 	return te, true, nil
 }
 
+func executionV2(sid, outcome, reason string, e *struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}) ExecutionV2 {
+	ex := ExecutionV2{SessionID: sid, Outcome: outcome, Reason: reason}
+	if e != nil {
+		ex.ErrorType, ex.ErrorMsg = e.Type, e.Message
+	}
+	return ex
+}
+
 // ParseExecutionV2Props decodes the payload of a
 // session.execution.{started,succeeded,failed,interrupted} event.
 // ok=false for every other event type; err non-nil on payload drift.
@@ -568,6 +589,10 @@ func ParseExecutionV2Props(eventType string, props json.RawMessage) (ExecutionV2
 	var p struct {
 		SessionID string `json:"sessionID"`
 		Reason    string `json:"reason"`
+		Error     *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	if err := json.Unmarshal(props, &p); err != nil {
 		return ExecutionV2{}, false, fmt.Errorf("%s payload undecodable: %w", eventType, err)
@@ -575,7 +600,7 @@ func ParseExecutionV2Props(eventType string, props json.RawMessage) (ExecutionV2
 	if p.SessionID == "" {
 		return ExecutionV2{}, false, fmt.Errorf("%s payload lacks sessionID", eventType)
 	}
-	return ExecutionV2{SessionID: p.SessionID, Outcome: outcome, Reason: p.Reason}, true, nil
+	return executionV2(p.SessionID, outcome, p.Reason, p.Error), true, nil
 }
 
 // ParseInboxUserPromptV2Props decodes the payload of a

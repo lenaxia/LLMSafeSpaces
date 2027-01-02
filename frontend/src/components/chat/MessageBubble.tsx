@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { turnOutcome } from "../../lib/turnOutcome";
 import type { Message, MessagePart } from "../../api/types";
 import { cn } from "../../lib/utils";
 import { MessagePart as MessagePartComponent } from "./MessagePart";
@@ -105,20 +106,29 @@ function formatTimestamp(iso: string, now: number): string {
 // own words are the diagnosis — the 2026-12-13 incident: `429 No
 // deployments` visible only in sidecar logs while four empty turns
 // rendered clean).
+//
+// Design 0081 §3B: the label and the recovery hint come from the ONE
+// outcome table (lib/turnOutcome.ts, pinned to the Go vocabulary's shared
+// fixture) — each outcome reads as what happened, with the action that
+// recovers it.
 export function turnFailureLabel(code: string): string {
-  if (code === "aborted") return "Turn aborted";
-  return "Turn failed";
+  return turnOutcome(code).label;
 }
 
 function TurnFailureMarker({ error }: { error: { code: string; message: string } }) {
+  const outcome = turnOutcome(error.code);
   return (
     <div
       data-testid="turn-failure"
+      data-outcome={error.code}
       className="my-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2"
     >
-      <p className="text-sm font-medium text-destructive">{turnFailureLabel(error.code)}</p>
+      <p className="text-sm font-medium text-destructive">{outcome.label}</p>
       {error.message && (
         <p className="mt-1 text-xs text-destructive/90 whitespace-pre-wrap break-words">{error.message}</p>
+      )}
+      {outcome.hint && (
+        <p data-testid="turn-failure-hint" className="mt-1 text-xs text-muted-foreground">{outcome.hint}</p>
       )}
     </div>
   );

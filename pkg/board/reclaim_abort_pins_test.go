@@ -699,10 +699,10 @@ func (s *BoardSuite) TestPin_S8_8_DriftDoneAbortsDeposedReviewer() {
 	s.Equal("drift_done", s.eventActionFor(reclaimEvent), "the audit pointer names the drift_done ending")
 }
 
-// PIN S8-9 (finding 2 — closed-unmerged re-entry): RC2's re-entry mint
-// supersedes the in_review claim (fresh token for a fresh worker) — the
-// OLD reviewer is aborted post-commit with the audit pointer naming the
-// drift_reentry event, and the abort precedes the fresh spawn.
+// PIN S8-9 (finding 2 — closed-unmerged re-entry): RC2's re-entry ends
+// the in_review claim (since tsk-torrid-pulley-types it re-queues the
+// story to backlog — no mint) — the OLD reviewer is aborted post-commit
+// with the audit pointer naming the drift_reentry event.
 func (s *BoardSuite) TestPin_S8_9_ReentryAbortsDeposedReviewer() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 2)
@@ -738,9 +738,9 @@ func (s *BoardSuite) TestPin_S8_9_ReentryAbortsDeposedReviewer() {
 	s.Require().NoError(err)
 
 	row := s.rawTask(task.ID)
-	s.Equal(board.StageInProgress, row.Stage, "the re-entry lands in_progress with a fresh claim")
-	s.Require().NotNil(row.ClaimToken)
-	s.NotEqual(reviewer, row.Assignee, "the fresh worker supersedes the reviewer's stamp")
+	s.Equal(board.StageBacklog, row.Stage, "the re-entry re-queues to backlog")
+	s.Nil(row.ClaimToken, "the reviewer's claim ended; nothing minted")
+	s.Nil(row.Assignee)
 
 	s.Equal(1, aborter.count(), "the superseded reviewer is aborted")
 	s.Equal(task.ID+"/"+reviewer, aborter.callsSlice()[0])
@@ -955,15 +955,14 @@ func (s *BoardSuite) TestPin_S8_12_ReentryCapturePoint() {
 	s.Equal(2, spawns, "implementer + reviewer only — a miss spawns no phantom worker for the never-landed token")
 
 	// Sweep 2: the fresh snapshot converges — the raced claim's holder
-	// is deposed, the fresh worker spawns.
+	// is deposed and the story re-queues (no spawn: nothing was minted).
 	_, err = recon.Sweep(context.Background())
 	s.Require().NoError(err)
 
 	row = s.rawTask(task.ID)
-	s.Equal(board.StageInProgress, row.Stage, "the next sweep's re-entry lands")
+	s.Equal(board.StageBacklog, row.Stage, "the next sweep's re-entry lands (re-queued)")
 	s.Equal(1, aborter.count(), "the deposal names the raced claim's holder")
 	s.Equal(task.ID+"/sess-raced", aborter.callsSlice()[0])
-	s.Equal(3, len(spawner.callsSnapshot()), "the re-entry spawns its fresh worker exactly once")
 	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID))
 	_, session, reclaimEvent, _ := s.reclaimAbortEvent(task.ID)
 	s.Equal("sess-raced", session)

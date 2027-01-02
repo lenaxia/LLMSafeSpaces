@@ -870,3 +870,242 @@ tests:
             exp_annotations:
               summary: "Fail-closed relay batches (zero LLM credentials delivered)"
               description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector."
+
+  # ── BoardPresenceChannelDown (#2688) ──────────────────────────────────
+  # Down with live claims, exported by two API replicas: pending until
+  # the 5m hold elapses, then ONE alert per workspace (max by drops the
+  # replica's job/instance).
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="a",workspace_id="ws-gap"}'
+        values: '1x20'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="b",workspace_id="ws-gap"}'
+        values: '1x20'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="a",workspace_id="ws-ok"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              workspace_id: ws-gap
+            exp_annotations:
+              summary: "Board presence channel down for workspace ws-gap with live claims"
+              description: "Workspace ws-gap carries live board claims but its agentd presence channel has not beaten for over 90s (see llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen by the presence watchdog and escalate to stale_presence owner questions 2h after the last beat (paused or already-escalated claims are held as they are). Check that agentd is publishing board presence (sidecar and single-container modes both start the presence publisher), restore the pod, or release the claims."
+
+  # A short gap (3m down, then beats again) never fires; a beating
+  # workspace never fires.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-blip"}'
+        values: '1x3 0x16'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-ok"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+
+  # Recovery: down long enough to fire, then the channel beats again —
+  # the alert resolves.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-heal"}'
+        values: '1x8 0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              workspace_id: ws-heal
+            exp_annotations:
+              summary: "Board presence channel down for workspace ws-heal with live claims"
+              description: "Workspace ws-heal carries live board claims but its agentd presence channel has not beaten for over 90s (see llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen by the presence watchdog and escalate to stale_presence owner questions 2h after the last beat (paused or already-escalated claims are held as they are). Check that agentd is publishing board presence (sidecar and single-container modes both start the presence publisher), restore the pod, or release the claims."
+      - eval_time: 12m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+
+  # ── BoardPresenceGapBlind (#2688 review) ──────────────────────────────
+  # Recurring claim-count failures (every pass): fires after the 10m hold.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_gap_observe_failures_total{job="test-release-llmsafespaces-api",stage="claim_count"}'
+        values: '0+2x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              stage: claim_count
+            exp_annotations:
+              summary: "Board presence-gap metric is blind (claim_count failing)"
+              description: 'The API presence watchdog''s claim_count read keeps failing, so llmsafespaces_board_presence_channel_down is not being refreshed and LLMSafeSpacesBoardPresenceChannelDown cannot be trusted (a workspace may be down with frozen claims while its gauge still reads 0). Check API logs for "board presence watchdog" and the board database''s health; board_health''s presence_channel line reads the database directly and is unaffected.'
+
+  # One transient failure (a single DB blip): never fires.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_gap_observe_failures_total{job="test-release-llmsafespaces-api",stage="channel_read"}'
+        values: '0x3 1x27'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts: []
+
+  # ── Session anti-entropy S3: session-index reconcile backlog ──────────
+  # A row undecided past K passes counts reap_deferred_overdue every pass
+  # → fires on the first evaluation that sees an increase (no `for`).
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_overdue"}'
+        values: '0 0 0 2 4 6 8 10 12 14 16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index ghost rows undecided for more than 10 reconcile passes"
+              description: 'The session-index reconcile pass has reap candidates (index rows the harness list omits) that stayed undecided for 10 or more consecutive passes: their by-ID probe keeps answering indeterminate, or the backlog is larger than the probe budget reaches. The rows stay counted toward the 75-session quota. session_index_reconcile_deferred_rows and session_index_reconcile_oldest_deferred_passes (max by workspace_id) name the workspaces; the API "reap candidates undecided past the alert threshold" log line carries sample ids and the probe error.'
+
+  # Deferrals alone (inside K) and the other outcomes must NOT fire the
+  # overdue alert: it keys on reap_deferred_overdue only.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x20'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_probe_budget_deferred"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMSafeSpacesSessionReconcileDeferredOverdue
+        exp_alerts: []
+
+  # The 74/75 signature: reap_deferred_probe +55 per pass, reaped never
+  # incremented (no series at all — the `or vector(0)` arm) → fires once
+  # `for: 1h` has held.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="kept_for_operator"}'
+        values: '0+11x180'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index reconcile defers reaps while reaping nothing"
+              description: 'For over an hour the session-index reconcile pass has deferred ghost-row reaps (reap_deferred_probe growing) while reaping none (reaped flat). The by-ID probe is answering indeterminate for rows that will never resolve on their own, the class behind the 74/75 incident. Check the "reap deferred — by-ID probe indeterminate" API log line''s sampleError and session_index_reconcile_deferred_rows.'
+
+  # Same, with a reaped series that exists but stays flat → fires.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reaped"}'
+        values: '7+0x180'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+            exp_annotations:
+              summary: "Session-index reconcile defers reaps while reaping nothing"
+              description: 'For over an hour the session-index reconcile pass has deferred ghost-row reaps (reap_deferred_probe growing) while reaping none (reaped flat). The by-ID probe is answering indeterminate for rows that will never resolve on their own, the class behind the 74/75 incident. Check the "reap deferred — by-ID probe indeterminate" API log line''s sampleError and session_index_reconcile_deferred_rows.'
+
+  # Deferring while still reaping (the pass is making progress) → silent.
+  - interval: 1m
+    input_series:
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reap_deferred_probe"}'
+        values: '0+55x180'
+      - series: 'session_index_reconcile_outcomes_total{job="test-release-llmsafespaces-api",outcome="reaped"}'
+        values: '0+1x180'
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
+        exp_alerts: []
+
+  # ── 2027-01-02 incident: API not ready / DB auth failures ─────────────
+  # 0 available api replicas while 1 is wanted (the 72-minute outage's
+  # shape) → fires after 2m.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'kube_deployment_spec_replicas{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '1+0x7'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: api
+              namespace: test-ns
+              deployment: test-release-llmsafespaces-api
+            exp_annotations:
+              summary: "LLMSafeSpaces API has no ready replica"
+              description: 'The api Deployment has 0 available replicas (the Service has no ready endpoints): /readyz is failing on every pod. Check the pod logs for "database authentication failed" (SQLSTATE 28P01 — see the DB credential rotation runbook) or a cache outage.'
+
+  # Deliberately scaled to zero → silent.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '0+0x7'
+      - series: 'kube_deployment_spec_replicas{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '0+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts: []
+
+  # Any 28P01 → fires at once; none for 5m → clears.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_db_auth_failures_total{job="test-release-llmsafespaces-api",pool="sql",sqlstate="28P01"}'
+        values: '0 0 0 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: api
+              pool: sql
+            exp_annotations:
+              summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
+              description: 'New database connections on the sql pool were refused for a wrong password in the last 5 minutes. The credential likely rotated and the mounted password file has not caught up (or the rotation left the role and the Secret out of sync). Follow the DB credential rotation runbook; the manual fallback is a rollout restart of the api Deployment.'
+      - eval_time: 13m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts: []

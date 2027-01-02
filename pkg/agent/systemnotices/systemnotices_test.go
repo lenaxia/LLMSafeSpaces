@@ -414,3 +414,19 @@ func TestThresholdsDefaults(t *testing.T) {
 	assert.InDelta(t, 0.90, w, 1e-9)
 	assert.InDelta(t, 0.95, c, 1e-9)
 }
+
+// PIN: the Go build cache lives on the workspace PVC
+// ($HOME/.cache/go-build), so it counts toward the disk ratio this
+// notice is driven by. The notice must name it as the safe first
+// reclaim: `go clean -cache` only costs rebuild time. The warning tier
+// names it as a suggestion only (still no deletion authority).
+func TestNotice_CoversTheGoBuildCache(t *testing.T) {
+	crit := Notice(LevelCritical, 0.96)
+	assert.Contains(t, crit, "go clean -cache")
+	assert.Contains(t, crit, "always safe")
+	assert.Contains(t, crit, "Never delete anything without the user's explicit approval",
+		"the approval rule still governs everything else")
+	warn := Notice(LevelWarning, 0.91)
+	assert.Contains(t, warn, "go clean -cache")
+	assert.Contains(t, warn, "Do not delete anything yourself")
+}

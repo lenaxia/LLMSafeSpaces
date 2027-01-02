@@ -14,7 +14,12 @@ import {
   sessionAliasRekeyCount,
   subscribeSessionAliases,
 } from "../session/sessionAliases";
-import { useContractStream } from "./useContractStream";
+import {
+  UNSEEDED_DIAGNOSTIC_TRIES,
+  UNSEEDED_MAX_RETRY_MS,
+  UNSEEDED_MIN_RETRY_MS,
+  useContractStream,
+} from "./useContractStream";
 
 function sseBody(obj: unknown): string {
   return `data: ${JSON.stringify(obj)}\n\n`;
@@ -128,6 +133,73 @@ describe("useContractStream", () => {
     await waitFor(() => expect(mock).toHaveBeenCalledTimes(2), { timeout: 3000 });
     await waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1));
     expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it("delta-first connections back off exponentially and surface contract-stream.unseeded", async () => {
+    vi.useFakeTimers();
+    try {
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      const delta = eventFrame(1, { type: "EVENT_TYPE_SESSION_STATUS", sessionId: "s0", status: "SESSION_STATUS_BUSY" });
+      // Every connection is delta-first and stays open (the held-upstream
+      // late-joiner shape from 0.44.83).
+      const mock = vi.fn().mockImplementation(async () => makeResponse([delta]));
+      globalThis.fetch = mock;
+      const onEvent = vi.fn();
+      const { unmount } = renderHook(() => useContractStream("ws1", { onEvent }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mock).toHaveBeenCalledTimes(1);
+
+      // Retry n waits 250ms·2^(n-1): just short of each delay, no new
+      // connection; at the delay, exactly one more.
+      for (let n = 1; n <= UNSEEDED_DIAGNOSTIC_TRIES + 1; n++) {
+        const delay = Math.min(UNSEEDED_MIN_RETRY_MS * 2 ** (n - 1), UNSEEDED_MAX_RETRY_MS);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(mock).toHaveBeenCalledTimes(n);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mock).toHaveBeenCalledTimes(n + 1);
+      }
+
+      const unseeded = (spy: { mock: { calls: unknown[][] } }) =>
+        spy.mock.calls.filter((c) => String(c[0]).includes("contract-stream.unseeded")).length;
+      expect(unseeded(logSpy)).toBe(1);
+      expect(unseeded(console.warn as unknown as { mock: { calls: unknown[][] } })).toBe(1);
+      expect(onEvent).not.toHaveBeenCalled();
+
+      // The backoff caps.
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(UNSEEDED_MAX_RETRY_MS);
+      const calls = mock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(UNSEEDED_MAX_RETRY_MS);
+      expect(mock.mock.calls.length).toBe(calls + 1);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a snapshot resets the unseeded backoff", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const delta = eventFrame(1, { type: "EVENT_TYPE_SESSION_STATUS", sessionId: "s0", status: "SESSION_STATUS_BUSY" });
+      const mock = vi.fn()
+        .mockImplementationOnce(async () => makeResponse([delta]))
+        .mockImplementationOnce(async () => makeResponse([delta]))
+        .mockImplementationOnce(async () => makeResponse([snapshotFrame(3, []), `event: resync\ndata: {}\n\n`]))
+        .mockImplementation(async () => makeResponse([delta]));
+      globalThis.fetch = mock;
+      const onSnapshot = vi.fn();
+      const { unmount } = renderHook(() => useContractStream("ws1", { onSnapshot }));
+      await vi.advanceTimersByTimeAsync(UNSEEDED_MIN_RETRY_MS); // retry 1
+      await vi.advanceTimersByTimeAsync(UNSEEDED_MIN_RETRY_MS * 2); // retry 2: snapshot, then resync → conn 4
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+      expect(mock).toHaveBeenCalledTimes(4);
+      // Conn 4 is delta-first again: back to the minimum delay.
+      await vi.advanceTimersByTimeAsync(UNSEEDED_MIN_RETRY_MS);
+      expect(mock).toHaveBeenCalledTimes(5);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("named resync event forces an immediate reconnect", async () => {

@@ -93,6 +93,9 @@ func (s *UserService) GetAll(ctx context.Context, userID string) (map[string]any
 		result[key] = def.Default
 	}
 	for key, raw := range rawMap {
+		if _, known := s.index[key]; !known {
+			continue
+		}
 		var val any
 		if err := json.Unmarshal(raw, &val); err != nil {
 			continue

@@ -431,6 +431,44 @@ export interface ProviderCredential {
   updatedAt: string;
 }
 
+/**
+ * The platform's Bedrock-via-IRSA configuration (follow-up to #2444 —
+ * "configurable via UX/API/MCP/SDK"). Mirrors the API's
+ * BedrockStatusResponse (api/internal/handlers/bedrock_status.go in the
+ * LLMSafeSpaces repo) field-for-field.
+ *
+ * `credentialSeeded` can legitimately disagree with `enabled` for one
+ * restart cycle: flipping the admin setting to true does not
+ * retroactively seed the admin credential row until the next
+ * reconciliation (today: next API process start). Poll
+ * `credentialSeeded`, do not infer it from `enabled`.
+ */
+export interface BedrockStatus {
+  enabled: boolean;
+  credentialSeeded: boolean;
+  region?: string;
+  roleARN: string;
+  modelAllowlist: string[];
+  slug?: string;
+}
+
+/**
+ * Response for GET /orgs/{id}/policies/bedrock-models (this task,
+ * 2026-12-23 — the write half of Bedrock configurability). Mirrors the
+ * API's BedrockCandidateModelsResponse field-for-field.
+ *
+ * `allowedSubset` is `undefined` when the org has no `allowed_models`
+ * policy set at all (unrestricted — every candidate is currently
+ * usable); a present, possibly-empty array means the org has an
+ * explicit subset (empty = every model explicitly disabled). `restricted`
+ * mirrors whether `allowedSubset` is present.
+ */
+export interface BedrockCandidateModels {
+  candidates: string[];
+  allowedSubset?: string[];
+  restricted: boolean;
+}
+
 export interface CreateProviderCredentialRequest {
   name: string;
   kind: string;
@@ -625,8 +663,17 @@ export interface BoardTask {
    * stored stage; `failed` is the stored failure terminus) — render a
    * badge where the work lives. */
   pending_input: boolean;
+  /** Derived at read time (the pending-input self-freeze usability fix,
+   * tsk-smooth-myriad-remembers): when pending_input is true, the clear
+   * paths NAMED — the worker-setter's in-place retraction (same-stage
+   * board_move_stage with the live claim token) and the manager-grade
+   * claim-token-less moves (→ in_progress / → backlog) — so a frozen
+   * state is self-describing. Absent when unflagged. */
+  pendingInputExit?: string;
   paused: boolean;
   waiting_on?: string;
+  /** The numbers or state behind waiting_on (2026-12-28). */
+  waiting_detail?: string;
   backpressure?: string;
   pending_origin?: string | null;
   /** 000052: the live lease-nudge sentinel's id — set while a nudge
@@ -802,6 +849,14 @@ export interface BoardMoveStageRequest {
 
 export interface BoardLifecycleRequest {
   requestId?: string;
+}
+
+/** The story resume body: `rerun` is the explicit re-run lever — a story
+ * whose recorded PR is already merged refuses 409 `already_merged` (or
+ * 409 `merge_state_unknown` when its merge state cannot be read) and
+ * stays paused unless `rerun` is true. */
+export interface BoardResumeRequest extends BoardLifecycleRequest {
+  rerun?: boolean;
 }
 
 /** #1747: the delete result — orphaned dependents listed; every removal

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 )
 
@@ -41,6 +43,11 @@ type imageFactoryAdminStore interface {
 // AdminGuard (platform owner only).
 type ImageFactoryAdminHandler struct {
 	store imageFactoryAdminStore
+
+	// Health and build views (imagefactory_admin_health.go); nil until
+	// SetHealth.
+	health *ImageFactoryHealth
+	builds imageFactoryBuildViewStore
 }
 
 // NewImageFactoryAdminHandler constructs the handler.
@@ -67,6 +74,17 @@ func (h *ImageFactoryAdminHandler) SetPlatformConfig(c *gin.Context) {
 	var req setPlatformConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	// The multi-arch contract (design §3.11, owner ruling 2026-12-27):
+	// every factory image holds provider.RequiredPlatforms, so a platform
+	// config that drops one is refused. Builds always target exactly the
+	// required list; the stored config is informational.
+	if missing := provider.MissingRequiredPlatforms(req.Architectures); len(missing) > 0 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error":    fmt.Sprintf("architectures must include every required platform (%s); missing %s", strings.Join(provider.Platforms(), ", "), strings.Join(missing, ", ")),
+			"required": provider.Platforms(),
+		})
 		return
 	}
 	if err := h.store.SetPlatformConfig(c.Request.Context(), imagefactory.PlatformConfig{Architectures: req.Architectures}); err != nil {
@@ -169,18 +187,20 @@ func (h *ImageFactoryAdminHandler) PublishExtension(c *gin.Context) {
 	}
 	// Validate type is one of the allowed kinds (design/0046: no run/env).
 	switch req.Type {
-	case imagefactory.ExtensionTypeApt, imagefactory.ExtensionTypeMise, imagefactory.ExtensionTypeFile:
+	case imagefactory.ExtensionTypeApt, imagefactory.ExtensionTypeMise, imagefactory.ExtensionTypeFile, imagefactory.ExtensionTypeNpm:
 	default:
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "type must be apt, mise, or file"})
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "type must be apt, mise, file, or npm"})
 		return
 	}
 	// File extensions must have a valid FileSpec (absolute path, valid mode).
-	if req.Type == imagefactory.ExtensionTypeFile {
-		if req.FileSpec == nil || req.FileSpec.Path == "" {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "file extensions require fileSpec with a path"})
-			return
-		}
-		// Reuse the pure-logic validator from the imagefactory package.
+	if req.Type == imagefactory.ExtensionTypeFile && (req.FileSpec == nil || req.FileSpec.Path == "") {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "file extensions require fileSpec with a path"})
+		return
+	}
+	// Reuse the pure-logic validator from the imagefactory package for
+	// file (path/mode) and npm (lockfile pinning — npm.go) entries, so a
+	// malformed entry is rejected at publish time, not at build time.
+	if req.Type == imagefactory.ExtensionTypeFile || req.Type == imagefactory.ExtensionTypeNpm {
 		dummy := imagefactory.ResolvedValues{req.ID: {
 			Type: req.Type, Value: req.Value, FileSpec: req.FileSpec,
 		}}

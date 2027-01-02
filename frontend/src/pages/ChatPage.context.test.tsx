@@ -28,6 +28,7 @@ vi.mock("../api/workspaces", () => ({
   workspacesApi: {
     getStatus: vi.fn(),
     getSessions: vi.fn().mockResolvedValue([]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 }),
     activate: vi.fn(),
     list: vi.fn().mockResolvedValue({ items: [], pagination: { limit: 20, offset: 0, total: 0 } }),
     listModels: vi.fn().mockResolvedValue({ models: [], currentModel: "" }),
@@ -135,9 +136,13 @@ function renderChat(qc: QueryClient, path: string) {
 
 /** Seed the sessions query cache with a session that has the given contextUsed. */
 function seedSessionsCache(qc: QueryClient, workspaceId: string, sessionId: string, contextUsed?: number) {
-  qc.setQueryData(["sessions", workspaceId], [
+qc.setQueryData(["sessions", workspaceId], {
+    sessions: [
     { id: sessionId, title: "Test session", messageCount: 1, status: "idle", hasUnread: false, contextUsed },
-  ]);
+    ],
+    recovering: false,
+    unknownFresh: 0,
+  });
 }
 
 /** A MESSAGE_END contract event carrying the step's token cost. */
@@ -185,15 +190,19 @@ describe("S36.4 — per-session contextUsed in DiskUsageBar", () => {
       items: [{ id: "ws-1", name: "WS", phase: "Active" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 });
   });
 
   it("shows context bar with per-session contextUsed from sessions list (cold start)", async () => {
     // ChatPage invalidates the sessions query on mount (mark-seen flow);
     // the refetch must carry the same entry so the durable value sticks.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "ses-1", title: "Test session", messageCount: 1, status: "idle", hasUnread: false, contextUsed: 45000 },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     const qc = makeQC();
     seedSessionsCache(qc, "ws-1", "ses-1", 45000);
     await renderReady(qc);
@@ -203,9 +212,13 @@ describe("S36.4 — per-session contextUsed in DiskUsageBar", () => {
   });
 
   it("shows context bar with 0 when session has no contextUsed", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "ses-1", title: "Test session", messageCount: 1, status: "idle", hasUnread: false, contextUsed: undefined },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     const qc = makeQC();
     seedSessionsCache(qc, "ws-1", "ses-1", undefined);
     await renderReady(qc);
@@ -247,7 +260,7 @@ describe("S36.4 — compaction indicator (MESSAGE_END-derived)", () => {
       items: [{ id: "ws-1", name: "WS", phase: "Active" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 });
   });
 
   it("shows compaction banner when contextUsed drops >50% via MESSAGE_END events", async () => {
@@ -327,18 +340,32 @@ describe("SESSION_UPDATED contract events", () => {
       items: [{ id: "ws-1", name: "WS", phase: "Active" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 });
   });
 
   it("updates the sessions query cache with the new title", async () => {
     // The mount-time invalidation refetches the sessions query; the mock
     // supplies the old entry so the cache settles before the event lands.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    // The seed carries LIVE recovery state: the regression pin for the
+    // cache-shape class — the updater must map the BODY and preserve the
+    // meta (born-red against old.map on the entry and against a
+    // meta-dropping updater).
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "ses-1", title: "old" },
-    ]);
+      ],
+      recovering: true,
+      unknownFresh: 7,
+    });
     const qc = makeQC();
     await renderReady(qc);
-    await waitFor(() => expect(qc.getQueryData(["sessions", "ws-1"])).toEqual([{ id: "ses-1", title: "old" }]));
+    // The cache entry is the truth-state META shape (the query rides
+    // getSessionsWithTruthState): the body is truth.sessions.
+    await waitFor(() => expect(qc.getQueryData(["sessions", "ws-1"])).toEqual({
+      sessions: [{ id: "ses-1", title: "old" }],
+      recovering: true,
+      unknownFresh: 7,
+    }));
     act(() => {
       capturedContractOptions?.onEvent(create(EventSchema, {
         type: EventType.SESSION_UPDATED,
@@ -347,9 +374,11 @@ describe("SESSION_UPDATED contract events", () => {
       } as Parameters<typeof create>[1]), 1n);
     });
     await waitFor(() => {
-      expect(qc.getQueryData(["sessions", "ws-1"])).toEqual([
-        { id: "ses-1", title: "fresh title" },
-      ]);
+      expect(qc.getQueryData(["sessions", "ws-1"])).toEqual({
+        sessions: [{ id: "ses-1", title: "fresh title" }],
+        recovering: true,
+        unknownFresh: 7,
+      });
     });
   });
 });

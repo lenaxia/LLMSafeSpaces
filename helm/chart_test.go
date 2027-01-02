@@ -70,6 +70,21 @@ const (
 	testPiPin       = "ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999"
 )
 
+// testOriginArgs satisfies the S8 allowedOrigins render gate (the
+// frontend is enabled by default and refuses an empty origin list) for
+// tests that exercise something OTHER than the gate itself — the
+// delivery-pin pattern above. Synthetic origin, render sanity only.
+var testOriginArgs = []string{"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid"}
+
+// originArgsUnless returns testOriginArgs unless the test's own values
+// set allowedOrigins (a --set would override them).
+func originArgsUnless(valuesYAML string) []string {
+	if strings.Contains(valuesYAML, "allowedOrigins") {
+		return nil
+	}
+	return testOriginArgs
+}
+
 func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
@@ -79,7 +94,7 @@ func helmTemplate(t *testing.T, valuesYAML string) []map[string]any {
 	// image fails the render. Tests that don't exercise a given pin get
 	// a synthetic one (per-pin: delivery-focused tests override only
 	// their pin in values and still need the other to render).
-	extraSets := []string{}
+	extraSets := append([]string{}, originArgsUnless(valuesYAML)...)
 	if !strings.Contains(valuesYAML, "agentdDelivery") {
 		extraSets = append(extraSets, "--set", "controller.agentdDelivery.image="+testAgentdPin)
 	}
@@ -1021,6 +1036,28 @@ func TestF135_APIDoesNotGrantPodsLog(t *testing.T) {
 // for clusters that don't need the optimization), and when the
 // refresher is ON, the verbs are scoped to what the refresher actually
 // performs (no `delete`).
+// requireOnlyWorkspaceDNSServiceGet: F1.3.1 removed the controller's
+// services grant. The one exception (tsk-mild-uniform-reviews) is a get on
+// the workspace DNS resolver Service by name — the controller reads its
+// ClusterIP for the workspace pods' nameserver. Anything broader fails.
+func requireOnlyWorkspaceDNSServiceGet(t *testing.T, kind string, doc map[string]any) {
+	t.Helper()
+	rules, _ := doc["rules"].([]any)
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		resources, _ := rule["resources"].([]any)
+		for _, res := range resources {
+			if res != "services" {
+				continue
+			}
+			assert.Equal(t, []any{"get"}, rule["verbs"],
+				"%s %q: the only services grant is get on the workspace DNS Service (F1.3.1)", kind, metaName(doc))
+			assert.Equal(t, []any{"test-release-llmsafespaces-workspace-dns"}, rule["resourceNames"],
+				"%s %q: the services grant must be resourceNames-scoped to the workspace DNS Service (F1.3.1)", kind, metaName(doc))
+		}
+	}
+}
+
 func TestF131_ControllerDoesNotGrantUnusedResources(t *testing.T) {
 	t.Run("freeModelsRefresher_disabled_no_configmaps", func(t *testing.T) {
 		// Opt out of the refresher so the F1.3.1 invariant is exact:
@@ -1041,16 +1078,19 @@ relayOnlyKeyDelivery:
 					continue
 				}
 				rv := resourceVerbs(doc)
-				require.NotContains(t, rv, "/services",
-					"%s %q must NOT grant services (F1.3.1)", kind, name)
+				requireOnlyWorkspaceDNSServiceGet(t, kind, doc)
 				// Design 0053 §4.5: the overlay-pin cache grants
 				// (agentd-pins / opencode-pins ConfigMaps) are
 				// unconditional platform RBAC — the only configmaps
 				// the controller may touch with the refresher off.
 				raw, err := yaml.Marshal(doc)
 				require.NoError(t, err)
+				// The harness-capabilities ConfigMap (2026-12-27
+				// 57d76dfa) is unconditional too: the controller
+				// publishes which harnesses it can build.
 				if strings.Contains(string(raw), "llmsafespaces-agentd-pins") ||
-					strings.Contains(string(raw), "llmsafespaces-opencode-pins") {
+					strings.Contains(string(raw), "llmsafespaces-opencode-pins") ||
+					strings.Contains(string(raw), "llmsafespaces-controller-harnesses") {
 					continue
 				}
 				require.NotContains(t, rv, "/configmaps",
@@ -1072,8 +1112,7 @@ relayOnlyKeyDelivery:
 					continue
 				}
 				rv := resourceVerbs(doc)
-				require.NotContains(t, rv, "/services",
-					"%s %q must NOT grant services (F1.3.1)", kind, name)
+				requireOnlyWorkspaceDNSServiceGet(t, kind, doc)
 
 				if cmVerbs, ok := rv["/configmaps"]; ok {
 					found = true
@@ -2572,6 +2611,9 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		"LLMSafeSpacesLowAvailability",
 		"LLMSafeSpacesHighLatency",
 		"LLMSafeSpacesHighAuthFailures",
+		// 2027-01-02 incident: API not ready / DB credential rotation.
+		"LLMSafeSpacesAPINotReady",
+		"LLMSafeSpacesDBAuthFailures",
 		"LLMSafeSpacesSSEBrokerDroppingEvents",
 		"LLMSafeSpacesReconciliationErrors",
 		"LLMSafeSpacesWorkspaceFailures",
@@ -2619,6 +2661,20 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// refused).
 		"LLMSafeSpacesCRDSkew",
 		"LLMSafeSpacesHarnessBindNotPersisted",
+		// tsk-torrid-sapling-kicks: the harness enabled-set read
+		// fallback (a configured pi silently hidden from pickers).
+		"LLMSafeSpacesHarnessEnabledReadFallback",
+		// #2688: a claims-carrying workspace whose presence channel
+		// stopped beating (claims frozen, escalation only at +2h).
+		"LLMSafeSpacesBoardPresenceChannelDown",
+		// #2688 review: the presence-gap metric's own blindness.
+		"LLMSafeSpacesBoardPresenceGapBlind",
+		// Session anti-entropy S3: session-index reap candidates
+		// undecided past K passes, and deferring-while-reaping-nothing
+		// (the 74/75 signature). Expressions pinned by promtool
+		// scenarios in tests/alerts_promtool_test.yaml.
+		"LLMSafeSpacesSessionReconcileDeferredOverdue",
+		"LLMSafeSpacesSessionReconcileDeferredReapedFlat",
 		// #2141: the aged-arg poison-posture alert — the drift
 		// detector's standing guard (expr/shape pinned by
 		// TestAgedArgRecentToolCalls_DriftAlertRenders in
@@ -2730,6 +2786,16 @@ func TestMonitoring_PrometheusRule_CRDSkewAlerts(t *testing.T) {
 	require.Equal(t, "warning", echoLabels["severity"],
 		"the counter is the user-impact echo; the critical gauge alert is the pager")
 	require.Equal(t, "5m", echoAlert["for"])
+
+	fallbackAlert := findAlert("LLMSafeSpacesHarnessEnabledReadFallback")
+	require.NotNil(t, fallbackAlert, "LLMSafeSpacesHarnessEnabledReadFallback must render")
+	require.Contains(t, fallbackAlert["expr"], "llmsafespaces_harness_enabled_read_fallback_total",
+		"the fallback alert must query the API's read-fallback counter")
+	fallbackLabels, _ := fallbackAlert["labels"].(map[string]any)
+	require.Equal(t, "warning", fallbackLabels["severity"])
+	require.Contains(t, fallbackAlert["expr"], "[5m]",
+		"the increase window must be shorter than `for` so a single blip cannot fire")
+	require.Equal(t, "10m", fallbackAlert["for"])
 }
 
 // TestMonitoring_DatasourceConfigMap_RendersWithLabel verifies the
@@ -3277,7 +3343,7 @@ func walkStrings(v any, fn func(string)) {
 // the API ConfigMap (config.yaml) from helm values, rather than being
 // env-var-only. Pre-fix the only way to configure email was via
 // LLMSAFESPACES_EMAIL_* env vars, which was inconsistent with every other
-// config section (auth/rateLimiting/security are all helm-rendered).
+// config section (auth/security are helm-rendered).
 //
 // Contracts:
 //   1. By default (email.enabled=false), NO email block renders — the API
@@ -3365,23 +3431,44 @@ func TestEmail_OperatorOverride_FlowsThrough(t *testing.T) {
 	require.Contains(t, cfg, `baseUrl: "https://chat.acme.io"`)
 }
 
-// TestWorkspace_DefaultRender_OmitsWorkspaceBlock asserts that when
-// workspace.defaultStorageClass is empty (the chart default), the rendered
-// config.yaml does NOT contain a top-level `workspace:` block. The API
-// then leaves the `workspace.defaultStorageClass` instance setting fully
-// admin-mutable. Guards against the block appearing with an empty value
-// (which would still trip SetHelmOverrides gate in app.go — the gate
-// checks non-empty).
-func TestWorkspace_DefaultRender_OmitsWorkspaceBlock(t *testing.T) {
+// TestWorkspace_DefaultRender_CarriesCapsWithoutStorageClass asserts the
+// default render's top-level `workspace:` block carries the resource caps
+// (explicit workspace limits: webhooks.maxWorkspace{CPUMillicores,MemoryMi}
+// threaded into the API so create/resize/settings saves above them are a
+// clear 422, not an opaque webhook denial) and does NOT carry
+// defaultStorageClass when it is empty (the chart default) — the API then
+// leaves the `workspace.defaultStorageClass` instance setting fully
+// admin-mutable (an empty value rendered would still be ignored by the
+// non-empty SetHelmOverrides gate in app.go, but omitting it keeps the
+// contract explicit).
+func TestWorkspace_DefaultRender_CarriesCapsWithoutStorageClass(t *testing.T) {
 	docs := helmTemplate(t, "")
 	cm := findAPIConfigMap(t, docs)
 	require.NotNil(t, cm, "API config ConfigMap must render by default")
 	cfg := configYAML(t, cm)
-	// Match `workspace:` only at the start of a line (top-level block).
-	// The string `create_workspace:` appears in the rateLimiting.limits
-	// map, so a plain Contains check gives false positives.
-	require.NotRegexp(t, `(?m)^workspace:`, cfg,
-		"top-level workspace block must NOT render when defaultStorageClass empty (default); config.yaml was:\n%s", cfg)
+	// Match `workspace:` only at the start of a line (top-level block) —
+	// a plain Contains check would match nested keys.
+	require.Regexp(t, `(?m)^workspace:\n  maxCPUMillicores: 16000\n  maxMemoryMi: 65536$`, cfg,
+		"the webhook caps must reach the API config by default; config.yaml was:\n%s", cfg)
+	require.NotContains(t, cfg, "defaultStorageClass:",
+		"defaultStorageClass must NOT render when empty (default); config.yaml was:\n%s", cfg)
+}
+
+// TestWorkspace_Caps_MirrorWebhookValues asserts the API's caps are the
+// SAME Helm values the controller's validating webhook reads (one source
+// of truth): an operator override reaches both, and 0 (cap disabled)
+// renders as 0 on both sides.
+func TestWorkspace_Caps_MirrorWebhookValues(t *testing.T) {
+	docs := helmTemplate(t, `webhooks:
+  maxWorkspaceCPUMillicores: 8000
+  maxWorkspaceMemoryMi: 0
+`)
+	cfg := configYAML(t, findAPIConfigMap(t, docs))
+	require.Contains(t, cfg, "maxCPUMillicores: 8000", "config.yaml was:\n%s", cfg)
+	require.Contains(t, cfg, "maxMemoryMi: 0", "config.yaml was:\n%s", cfg)
+	args := findControllerArgs(t, docs)
+	require.Contains(t, args, "--max-workspace-cpu-millicores=8000")
+	require.Contains(t, args, "--max-workspace-memory-mi=0")
 }
 
 // TestWorkspace_DefaultStorageClass_RendersBlock asserts that when the
@@ -3395,7 +3482,7 @@ func TestWorkspace_DefaultStorageClass_RendersBlock(t *testing.T) {
 	cm := findAPIConfigMap(t, docs)
 	require.NotNil(t, cm)
 	cfg := configYAML(t, cm)
-	require.Contains(t, cfg, "workspace:\n  defaultStorageClass: \"longhorn-2r\"",
+	require.Contains(t, cfg, "workspace:\n  defaultStorageClass: \"longhorn-2r\"\n  maxCPUMillicores: 16000",
 		"workspace.defaultStorageClass must render into config.yaml; config.yaml was:\n%s", cfg)
 }
 
@@ -3883,7 +3970,10 @@ func TestWorkspaceEgress_NoRelayRouterRuleWhenFleetDisabled(t *testing.T) {
 // whatever this chart's NP permits (default: 0.0.0.0/0 minus RFC1918).
 // See 2026-07-02 Cilium migration runbook gotcha #10 in ops-prod.
 func TestWorkspaceEgress_ToggleOff(t *testing.T) {
-	values := "networkPolicy:\n  workspaceEgress:\n    enabled: false\n"
+	// tsk-mild-uniform-reviews: disabling needs a replacement — here the
+	// Cilium internal deny (TestSandbox_DisablingEgressNeedsReplacement
+	// pins the refusal without one).
+	values := "networkPolicy:\n  workspaceEgress:\n    enabled: false\n  cilium:\n    enabled: true\n"
 	docs := helmTemplate(t, values)
 	policies := findByKind(docs, "NetworkPolicy")
 
@@ -4234,7 +4324,8 @@ orgSubdomainRouting:
 	require.NoError(t, writeFile(valuesPath, values))
 
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
-		"--kube-version", testKubeVersion, "-f", valuesPath)
+		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid", "-f", valuesPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -4665,4 +4756,18 @@ func TestAuth_TokenDuration_DefaultRender(t *testing.T) {
 	cfg := configYAML(t, cm)
 	require.Contains(t, cfg, "tokenDuration: 24h",
 		"default auth.tokenDuration must render as 24h; config.yaml was:\n%s", cfg)
+}
+
+// TestAPIConfig_NoShadowedRateLimitingBlock (settings audit S6, F15): the
+// rateLimiting.* instance settings are the single source of the global
+// limiter, so the chart no longer renders an api.config.rateLimiting
+// block (it was always shadowed — `enabled: false` could not disable the
+// limiter — and `limits` had no reader).
+func TestAPIConfig_NoShadowedRateLimitingBlock(t *testing.T) {
+	docs := helmTemplate(t, "")
+	cm := findAPIConfigMap(t, docs)
+	require.NotNil(t, cm, "API config ConfigMap must render by default")
+	cfg := configYAML(t, cm)
+	require.NotRegexp(t, `(?m)^rateLimiting:`, cfg, "config.yaml must not carry the shadowed rateLimiting block:\n%s", cfg)
+	require.NotContains(t, cfg, "lockout", "config.yaml must not carry lockout config:\n%s", cfg)
 }

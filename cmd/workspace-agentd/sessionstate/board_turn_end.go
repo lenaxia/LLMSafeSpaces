@@ -61,6 +61,37 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	}
 	a.liftFoldDeadLocked(evt)
 	a.applyLocked(evt)
+	// tsk-spatial-coach-picnics: a turn going live under a latched user
+	// stop is aborted (stop_intent.go).
+	if sid != "" && !wasBusy {
+		// A compaction is not a turn: the latch waits for the next one.
+		if rec := a.sessions[sid]; rec != nil && rec.busy && rec.status != abiv1.SessionStatus_SESSION_STATUS_COMPACTING {
+			a.applyStopLatchLocked(sid)
+		}
+	}
+	// Design 0081 §3C: a HARNESS-attested resolution (answered, replied,
+	// canceled) forgets the durable ask; a synthetic absence-resolve
+	// (the lease diff, resolveByAbsence) never does — absence is what a
+	// restart looks like.
+	if evt.GetType() == abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED && evt.GetInput() != nil {
+		a.forgetAskLocked(evt.GetInput().GetId())
+	}
+
+	// The live-first drain's signal (the 2026-12-20 storm): set ONLY at
+	// THIS boundary — the structural harness-provenance edge. The store
+	// folds (the lease's store-truth settle, the reconcile's evidence
+	// clear, the presence loop's forced settle) call applyLocked directly
+	// and never reach here; the reseed flush's buffered frames set the
+	// flag EXPLICITLY in the flush loop (their payloads come from Ingest —
+	// the harness-provenance boundary — but route around this function
+	// while a.mu is held). A store-truth settle must not promote a
+	// never-harness-spoken backlog row into the live-first lane (the
+	// fold-dead wedge's own starvation shape).
+	if evt.Type == abiv1.EventType_EVENT_TYPE_SESSION_STATUS {
+		if rec := a.sessions[sid]; rec != nil && rec.presenceRederive {
+			rec.harnessSpoken = true
+		}
+	}
 	// Design 0073 lane 1: the presence fold's HARNESS-attested accounting
 	// (reaction_seq TOOL-part events + the frame clock) — strictly at
 	// this boundary (the #2133 pin: fabricated tool results are

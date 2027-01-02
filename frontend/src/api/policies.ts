@@ -18,3 +18,24 @@ export const policiesApi = {
   setOrg: (orgId: string, key: string, value: unknown) =>
     api.put<{ status: string }>(`/orgs/${orgId}/policies/${key}`, value),
 };
+
+// BedrockCandidateModels is the response for
+// GET /orgs/:id/policies/bedrock-models (this task, 2026-12-23 — the
+// write half of Bedrock configurability). `candidates` is the
+// platform's real, CDK/IAM-derived invokable Bedrock model set — the
+// same set a write to allowed_models is validated against for any
+// Bedrock-shaped entry it contains. `allowedSubset` is undefined when
+// the org has no allowed_models policy set at all (unrestricted —
+// every candidate is currently usable); a present, possibly-empty
+// array means the org has an explicit subset.
+export interface BedrockCandidateModels {
+  candidates: string[];
+  allowedSubset?: string[];
+  restricted: boolean;
+}
+
+export const bedrockPoliciesApi = {
+  // GET /api/v1/orgs/:id/policies/bedrock-models
+  candidateModels: (orgId: string) =>
+    api.get<BedrockCandidateModels>(`/orgs/${orgId}/policies/bedrock-models`),
+};

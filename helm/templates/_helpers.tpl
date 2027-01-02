@@ -81,6 +81,24 @@ Service account names.
 {{- end }}
 {{- end }}
 
+{{- define "llmsafespaces.frontend.labels" -}}
+{{ include "llmsafespaces.labels" . }}
+app.kubernetes.io/component: frontend
+{{- end }}
+
+{{- define "llmsafespaces.frontend.selectorLabels" -}}
+{{ include "llmsafespaces.selectorLabels" . }}
+app.kubernetes.io/component: frontend
+{{- end }}
+
+{{- define "llmsafespaces.frontend.serviceAccountName" -}}
+{{- if .Values.serviceAccount.frontend.create }}
+{{- default (printf "%s-frontend" (include "llmsafespaces.fullname" .)) .Values.serviceAccount.frontend.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.frontend.name }}
+{{- end }}
+{{- end }}
+
 {{/*
 Resolve the name of the credentials secret.
 */}}
@@ -98,6 +116,92 @@ the release namespace if not explicitly set.
 */}}
 {{- define "llmsafespaces.workspaceNamespace" -}}
 {{- default .Release.Namespace .Values.api.config.kubernetes.namespace }}
+{{- end }}
+
+{{/*
+The controller's Secret-informer namespaces under rbac.scope=cluster +
+relayOnlyKeyDelivery.enabled (design 0058 §4.3: the controller never reads
+the llm-relay keypair Secret, and a cluster-wide Secret informer would LIST
+it). Comma-joined, deduplicated, in order: the workspace namespace (the
+workspace-lifecycle Role grants Secrets there), the release namespace when
+the InferenceRelay fleet is on (the release-ns Role grants Secrets there for
+its tokens/VM keys), then any explicit controller.watchNamespaces entries
+(operator-bound namespaces; "*" contributes nothing). Empty on every other
+path (namespace scope keeps Secrets on --watch-namespaces). The llm-relay
+namespace is never added; the guard in llm-relay-rbac.yaml refuses a render
+where it would appear.
+*/}}
+{{- define "llmsafespaces.controller.secretNamespaces" -}}
+{{- if and (eq (.Values.rbac.scope | default "namespace") "cluster") .Values.relayOnlyKeyDelivery.enabled -}}
+{{- $ns := list (include "llmsafespaces.workspaceNamespace" .) -}}
+{{- if .Values.controller.inferenceRelay.enabled -}}
+{{- $ns = append $ns .Release.Namespace -}}
+{{- end -}}
+{{- range (splitList "," (default "" .Values.controller.watchNamespaces | toString)) -}}
+{{- $w := trim . -}}
+{{- if and $w (ne $w "*") -}}
+{{- $ns = append $ns $w -}}
+{{- end -}}
+{{- end -}}
+{{- join "," (uniq $ns) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The rules of the controller's opt-in cluster-wide grant
+(<fullname>-controller-cluster, bound only under rbac.scope=cluster). A
+named template so the relay-only guard in llm-relay-rbac.yaml inspects
+the exact rules rbac.yaml renders. Under relayOnlyKeyDelivery.enabled the
+core read rule omits secrets: the controller's Secret reads come from the
+namespaced Roles, and its Secret informer is confined by
+--secret-namespaces (design 0058 §4.3).
+*/}}
+{{- define "llmsafespaces.controller.clusterRules" -}}
+- apiGroups: ["llmsafespaces.dev"]
+  resources:
+    - workspaces
+    - workspaces/status
+    - workspaces/finalizers
+    - runtimeenvironments
+{{- if .Values.controller.inferenceRelay.enabled }}
+    - inferencerelays
+    - inferencerelays/status
+    - inferencerelays/finalizers
+{{- end }}
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# Read-only cluster-wide watches for the controller-runtime
+# informer cache. CRUD on these resources is restricted to the
+# workspace namespace via the Role above. Without these the cache
+# reflector fails to start and the controller crash-loops.
+- apiGroups: [""]
+{{- if .Values.relayOnlyKeyDelivery.enabled }}
+  resources: ["pods", "persistentvolumeclaims", "events", "serviceaccounts"]
+{{- else }}
+  resources: ["pods", "secrets", "persistentvolumeclaims", "events", "serviceaccounts"]
+{{- end }}
+  verbs: ["get", "list", "watch"]
+{{- if .Values.controller.inferenceRelay.enabled }}
+# ConfigMaps for relay-router-peers sync (InferenceRelay reconciler).
+# Full CRUD including delete (the reconciler destroys + reprovisions
+# relay VMs, which involves deleting the peer-config ConfigMap).
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- else if .Values.controller.freeModelsRefresher.enabled }}
+# ConfigMaps for the free-models refresher informer cache (#469).
+# Read-only at cluster scope — the manager's cache creates a cluster-
+# wide ConfigMap informer on first Get; without this grant the
+# reflector fails with "configmaps is forbidden ... at the cluster
+# scope". Writes (create/update/patch) go through the namespace-scoped
+# Role, which restricts them to the release namespace. Mirrors the
+# read-only ClusterRole pattern used for pods/PVCs.
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get", "list", "watch"]
 {{- end }}
 
 {{/*
@@ -382,4 +486,149 @@ false
 {{- else -}}
 false
 {{- end -}}
+{{- end -}}
+
+{{/*
+Workspace network sandbox (tsk-mild-uniform-reviews).
+
+llmsafespaces.sandbox.denyV4 / denyV6: the address ranges a workspace pod
+must never reach, as a JSON array (callers: `include ... | fromJsonArray`).
+IPv4 = networkPolicy.blockedEgressCIDRs + the IPv4 entries of every
+networkPolicy.clusterCIDRs list; IPv6 = networkPolicy.blockedEgressCIDRsV6 +
+the IPv6 entries. Used as the except: lists of the 0.0.0.0/0 and ::/0
+internet rules and as the Cilium deny's toCIDRSet.
+*/}}
+{{- define "llmsafespaces.sandbox.clusterCIDRs" -}}
+{{- $c := default (dict) .Values.networkPolicy.clusterCIDRs -}}
+{{- $all := list -}}
+{{- range $k := list "vpc" "node" "pod" "service" "kubeAPIServer" -}}
+{{- range (index $c $k | default list) -}}
+{{- $all = append $all (toString .) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $all -}}
+{{- end -}}
+
+{{- define "llmsafespaces.sandbox.denyV4" -}}
+{{- $out := list -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRs | default list) -}}
+{{- if not (contains ":" .) -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- range (include "llmsafespaces.sandbox.clusterCIDRs" . | fromJsonArray) -}}
+{{- if not (contains ":" .) -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- toJson (uniq $out) -}}
+{{- end -}}
+
+{{- define "llmsafespaces.sandbox.denyV6" -}}
+{{- $out := list -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRsV6 | default list) -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- range (.Values.networkPolicy.blockedEgressCIDRs | default list) -}}
+{{- if contains ":" . -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- range (include "llmsafespaces.sandbox.clusterCIDRs" . | fromJsonArray) -}}
+{{- if contains ":" . -}}{{- $out = append $out . -}}{{- end -}}
+{{- end -}}
+{{- toJson (uniq $out) -}}
+{{- end -}}
+
+{{/*
+llmsafespaces.sandbox.validate: render-time guards. Fails the render when
+  - networkPolicy.profile=production and networkPolicy.enabled is false, or
+    any networkPolicy.clusterCIDRs list is empty;
+  - networkPolicy.workspaceEgress.enabled=false without either the Cilium
+    deny (networkPolicy.cilium.enabled) or a declared replacement
+    (networkPolicy.workspaceEgress.externalPolicies) — the configuration
+    that left prod workspaces with no egress policy (2026-12).
+Emits nothing.
+*/}}
+{{- define "llmsafespaces.sandbox.validate" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $profile := default "" $np.profile -}}
+{{- if not (has $profile (list "" "production")) -}}
+{{- fail (printf "networkPolicy.profile must be \"\" or \"production\", got %q" $profile) -}}
+{{- end -}}
+{{- if eq $profile "production" -}}
+{{- if not $np.enabled -}}
+{{- fail "networkPolicy.profile=production requires networkPolicy.enabled=true (workspace pods would run with no network sandbox)" -}}
+{{- end -}}
+{{- $c := default (dict) $np.clusterCIDRs -}}
+{{- range $k := list "vpc" "node" "pod" "service" -}}
+{{- if not (index $c $k) -}}
+{{- fail (printf "networkPolicy.profile=production requires networkPolicy.clusterCIDRs.%s (the workspace egress deny must name the cluster's own ranges)" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $we := default (dict) $np.workspaceEgress -}}
+{{- $weEnabled := true -}}
+{{- if hasKey $we "enabled" -}}{{- $weEnabled = $we.enabled -}}{{- end -}}
+{{- $cilium := default (dict) $np.cilium -}}
+{{- if and $np.enabled (not $weEnabled) (not $cilium.enabled) (not $we.externalPolicies) -}}
+{{- fail "networkPolicy.workspaceEgress.enabled=false needs a replacement: set networkPolicy.cilium.enabled=true (the chart then always renders the non-widening internal deny) or declare the replacement policy in networkPolicy.workspaceEgress.externalPolicies — otherwise workspace pods have NO egress policy" -}}
+{{- end -}}
+{{- range ($we.externalPolicies | default list) -}}
+{{- if not (and .kind .name (has .kind (list "NetworkPolicy" "CiliumNetworkPolicy"))) -}}
+{{- fail (printf "networkPolicy.workspaceEgress.externalPolicies entries need kind (NetworkPolicy or CiliumNetworkPolicy) and name, got %v" .) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $cilium.enabled $np.extraEgressCIDRs -}}
+{{- fail "networkPolicy.extraEgressCIDRs cannot be combined with networkPolicy.cilium.enabled: the Cilium internal deny wins over every allow, so the extra internal CIDRs would be silently unreachable. Reach in-cluster destinations by pod (networkPolicy.cilium.internalDeny.allowedNamespaces)" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+llmsafespaces.sandbox.requiredPolicies: the "Kind/name" list the
+controller must find in the workspace namespace before it creates a
+workspace pod (--required-sandbox-policies). Comma-joined; empty when
+networkPolicy.enabled is false.
+*/}}
+{{- define "llmsafespaces.sandbox.requiredPolicies" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $out := list -}}
+{{- if $np.enabled -}}
+{{- $fn := include "llmsafespaces.fullname" . -}}
+{{- $out = append $out (printf "NetworkPolicy/%s-workspace-default-deny-ingress" $fn) -}}
+{{- $we := default (dict) $np.workspaceEgress -}}
+{{- $weEnabled := true -}}
+{{- if hasKey $we "enabled" -}}{{- $weEnabled = $we.enabled -}}{{- end -}}
+{{- if $weEnabled -}}
+{{- $out = append $out (printf "NetworkPolicy/%s-workspace-egress" $fn) -}}
+{{- end -}}
+{{- if (default (dict) $np.cilium).enabled -}}
+{{- $out = append $out (printf "CiliumNetworkPolicy/%s-workspace-internal-deny" $fn) -}}
+{{- end -}}
+{{- range ($we.externalPolicies | default list) -}}
+{{- $out = append $out (printf "%s/%s" .kind .name) -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.fullname" -}}
+{{- printf "%s-workspace-dns" (include "llmsafespaces.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.selectorLabels" -}}
+{{ include "llmsafespaces.selectorLabels" . }}
+app.kubernetes.io/component: workspace-dns
+{{- end -}}
+
+{{/*
+llmsafespaces.workspaceDNS.clusterDNSOpen: "true" when workspace pods may
+still send DNS to the cluster DNS (kube-dns): the dedicated resolver is
+off, or the legacyClusterDNSEgress rollout lever is set.
+*/}}
+{{- define "llmsafespaces.workspaceDNS.clusterDNSOpen" -}}
+{{- if or (not .Values.workspaceDNS.enabled) .Values.workspaceDNS.legacyClusterDNSEgress -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{- define "llmsafespaces.workspaceDNS.selectorFlag" -}}
+{{- $m := include "llmsafespaces.workspaceDNS.selectorLabels" . | fromYaml -}}
+{{- $out := list -}}
+{{- range $k, $v := $m -}}
+{{- $out = append $out (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- join "," $out -}}
 {{- end -}}

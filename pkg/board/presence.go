@@ -6,7 +6,7 @@ package board
 // presence.go — design 0073 §3.2 (lease ladder v3, lane 1): the
 // ground-truth presence store. agentd is the ONLY writer class (the
 // pod-identity publication endpoint upserts through
-// PresenceStore.UpsertPresence); the engine reads read-only in its
+// PresenceStore.UpsertPresenceRows, row-by-row validation); the engine reads read-only in its
 // observation consult (lane 2, board.ladderV3). Store-native by ruling
 // (§8.2): the presence publication never rides the event bus — the
 // tables ARE the channel, the failure modes of a channel (staleness,
@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
@@ -101,9 +102,9 @@ const (
 	MidTurnStaleEscalationDefault = 2 * time.Hour
 	AskEpisodeCapDefault          = 3
 	presenceReadBatchSize         = 512
-	presencePublicationMaxBatch   = 1024
 	presenceSessionIDMaxLen       = 128
 	presenceAgentdInstanceMaxLen  = 256
+	presenceGenerationMaxLen      = 256
 )
 
 // ErrPresenceBatchTooLarge refuses an oversized publication (the
@@ -112,8 +113,9 @@ const (
 var ErrPresenceBatchTooLarge = errors.New("board: presence publication batch exceeds cap")
 
 // ErrPresenceWireDrift marks a wire-vocabulary refusal — the CALLER's
-// payload is out of contract (the 400 class; UpsertPresence wraps every
-// validatePresenceRow refusal in it). Everything else the store returns
+// payload is out of contract (the 400 class: a publication whose rows
+// are ALL refused, or UpsertPresence's single-error view of any
+// refusal). Everything else the store returns
 // is a platform failure (the 500 class the publisher loop retries next
 // tick): the endpoint must never misreport a DB outage as agent drift.
 var ErrPresenceWireDrift = errors.New("board: presence wire drift")
@@ -139,6 +141,20 @@ type PresenceRowIn struct {
 type PresenceChannelIn struct {
 	AgentdInstance    string `json:"agentdInstance"`
 	SessionsPublished int    `json:"sessionsPublished"`
+	// HarnessGeneration identifies the supervised harness child run
+	// (opencode/pi) this publisher is attached to — opaque, new on every
+	// child respawn or container restart, UNCHANGED across a sidecar-only
+	// restart (migration 000076). Stamped on every session row this
+	// publication lands and on the channel row; the chain reconcile's
+	// same-generation leg (resume_reconcile.go) matches a row's
+	// generation to the channel's CURRENT one. Empty = an older publisher
+	// or no generation observed yet: the columns land NULL (no evidence,
+	// never life).
+	HarnessGeneration string `json:"harnessGeneration,omitempty"`
+	// HarnessGenerationUptimeSeconds is the generation's age at
+	// publication; the store renders its start instant in ITS clock
+	// (write time minus age — the one-clock rule published_at follows).
+	HarnessGenerationUptimeSeconds *int64 `json:"harnessGenerationUptimeSeconds,omitempty"`
 }
 
 // PresenceRow is one stored row with the read model's derivations.
@@ -212,9 +228,10 @@ type PresenceStore struct {
 // NewPresenceStore constructs the store over the shared board pool.
 func NewPresenceStore(pool *pgxpool.Pool) *PresenceStore { return &PresenceStore{pool: pool} }
 
-// validatePresenceRow enforces the wire vocabulary at the writer
-// (future drift fails the whole publication loudly — never a silent
-// half-landing).
+// validatePresenceRow enforces the wire vocabulary at the writer, ONE
+// row at a time: a drifted row is refused loudly (named in the
+// publication's per-row errors), never silently half-landed — and never
+// allowed to take its valid siblings down with it (UpsertPresenceRows).
 func validatePresenceRow(r PresenceRowIn) error {
 	if r.SessionID == "" || len(r.SessionID) > presenceSessionIDMaxLen {
 		return errors.New("board: presence row sessionId missing or oversized")
@@ -243,42 +260,100 @@ func validatePresenceRow(r PresenceRowIn) error {
 	return nil
 }
 
-// UpsertPresence lands one publication: the session rows (idempotent
+// PresenceRowError is one refused row of a publication: its position in
+// the posted batch, its session id (as posted — possibly empty), and the
+// wire-drift refusal text.
+type PresenceRowError struct {
+	Index     int    `json:"index"`
+	SessionID string `json:"sessionId"`
+	Error     string `json:"error"`
+}
+
+// PresenceUpsertResult reports a publication's per-row outcome: how many
+// rows landed and which were refused (wire drift, row by row).
+type PresenceUpsertResult struct {
+	Applied  int
+	Rejected []PresenceRowError
+}
+
+// UpsertPresence is UpsertPresenceRows for callers that want one error:
+// the valid rows land exactly as UpsertPresenceRows lands them, and any
+// refused row surfaces as an ErrPresenceWireDrift-classed error naming
+// the first refusal.
+func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) error {
+	res, err := s.UpsertPresenceRows(ctx, workspaceID, rows, channel)
+	if err != nil {
+		return err
+	}
+	if len(res.Rejected) > 0 {
+		return fmt.Errorf("%w: row %d: %s", ErrPresenceWireDrift, res.Rejected[0].Index, res.Rejected[0].Error)
+	}
+	return nil
+}
+
+// UpsertPresenceRows lands one publication: the session rows (idempotent
 // upsert keyed on session_id — loss never regresses, §3.6) plus the
 // channel heartbeat. published_at is stamped HERE (write time, one
 // clock domain); a row the publisher no longer sends simply goes
 // stale by this clock. The workspace binding is structural (the
 // endpoint's resolved workspace — a pod can never write another
 // tenant's presence).
-func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) error {
+//
+// Rows validate INDIVIDUALLY (the 2026-12-30 aacdc929 restart: one
+// boot-derived mid_turn row without turnStartedAt refused its whole
+// 50-row chunk for ~2 minutes, blacking out the workspace's presence
+// and feeding a post-restart reap of a live worker). The valid rows and
+// the beat land; each refused row is reported in Rejected. A
+// publication whose rows are ALL refused writes nothing and returns
+// ErrPresenceWireDrift (with Rejected filled). The batch cap stays a
+// whole-publication refusal (the wire contract's bound, not a row fact).
+func (s *PresenceStore) UpsertPresenceRows(ctx context.Context, workspaceID string, rows []PresenceRowIn, channel PresenceChannelIn) (PresenceUpsertResult, error) {
+	var res PresenceUpsertResult
 	if s == nil || s.pool == nil {
-		return errors.New("board: presence store unwired")
+		return res, errors.New("board: presence store unwired")
 	}
 	if workspaceID == "" {
-		return errors.New("board: presence publication requires workspaceID")
+		return res, errors.New("board: presence publication requires workspaceID")
 	}
-	if len(rows) > presencePublicationMaxBatch {
-		return ErrPresenceBatchTooLarge
+	if len(rows) > agentd.PresencePublicationMaxBatch {
+		return res, ErrPresenceBatchTooLarge
 	}
 	now := time.Now().UTC()
-	for _, r := range rows {
+	if channel.HarnessGenerationUptimeSeconds != nil && *channel.HarnessGenerationUptimeSeconds < 0 {
+		return res, fmt.Errorf("%w: channel harnessGenerationUptimeSeconds negative", ErrPresenceWireDrift)
+	}
+	generation := nullableStr(truncStr(channel.HarnessGeneration, presenceGenerationMaxLen))
+	var generationStartedAt any
+	if channel.HarnessGenerationUptimeSeconds != nil && generation != nil {
+		generationStartedAt = now.Add(-time.Duration(*channel.HarnessGenerationUptimeSeconds) * time.Second)
+	}
+	valid := make([]PresenceRowIn, 0, len(rows))
+	for i, r := range rows {
 		if err := validatePresenceRow(r); err != nil {
-			// The refusal keeps its text and gains the wire-drift
-			// class — the endpoint's 400/500 map keys on it.
-			return fmt.Errorf("%w: %s", ErrPresenceWireDrift, err)
+			res.Rejected = append(res.Rejected, PresenceRowError{
+				Index: i, SessionID: truncStr(r.SessionID, presenceSessionIDMaxLen), Error: err.Error(),
+			})
+			continue
 		}
+		valid = append(valid, r)
+	}
+	if len(rows) > 0 && len(valid) == 0 {
+		// Every row drifted: the caller's payload is out of contract as
+		// a whole — the 400 class, nothing written.
+		return res, fmt.Errorf("%w: all %d rows refused (first: row %d: %s)",
+			ErrPresenceWireDrift, len(rows), res.Rejected[0].Index, res.Rejected[0].Error)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return res, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, r := range rows {
+	for _, r := range valid {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO session_presence
 				(session_id, workspace_id, state, state_since, turn_started_at, last_frame_at,
-				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				 reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at, harness_generation)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (session_id) DO UPDATE SET
 				workspace_id = EXCLUDED.workspace_id,
 				state = EXCLUDED.state,
@@ -290,25 +365,42 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 				ask_episodes = EXCLUDED.ask_episodes,
 				harness = EXCLUDED.harness,
 				agentd_instance = EXCLUDED.agentd_instance,
-				published_at = EXCLUDED.published_at`,
+				published_at = EXCLUDED.published_at,
+				harness_generation = EXCLUDED.harness_generation`,
 			r.SessionID, workspaceID, r.State, r.StateSince.UTC(), nullableTime(r.TurnStartedAt),
 			nullableTime(r.LastFrameAt), r.ReactionSeq, r.TurnSeq, r.AskEpisodes, r.Harness,
-			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now); err != nil {
-			return err
+			truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen), now, generation); err != nil {
+			return PresenceUpsertResult{}, err
 		}
 	}
 	instance := truncStr(channel.AgentdInstance, presenceAgentdInstanceMaxLen)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO presence_channels (workspace_id, last_beat_at, agentd_instance, sessions_published,
+			harness_generation, harness_generation_started_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (workspace_id) DO UPDATE SET
 			last_beat_at = EXCLUDED.last_beat_at,
 			agentd_instance = EXCLUDED.agentd_instance,
-			sessions_published = EXCLUDED.sessions_published`,
-		workspaceID, now, instance, len(rows)); err != nil {
-		return err
+			sessions_published = EXCLUDED.sessions_published,
+			harness_generation = EXCLUDED.harness_generation,
+			-- The start instant is fixed per generation: keep the FIRST
+			-- rendering for the same generation (each beat re-derives it
+			-- from a whole-second age plus transport latency, so a later
+			-- rendering only drifts later).
+			harness_generation_started_at = CASE
+				WHEN presence_channels.harness_generation IS NOT DISTINCT FROM EXCLUDED.harness_generation
+				     AND presence_channels.harness_generation_started_at IS NOT NULL
+				     AND EXCLUDED.harness_generation_started_at IS NOT NULL
+				THEN LEAST(presence_channels.harness_generation_started_at, EXCLUDED.harness_generation_started_at)
+				ELSE EXCLUDED.harness_generation_started_at END`,
+		workspaceID, now, instance, len(valid), generation, generationStartedAt); err != nil {
+		return PresenceUpsertResult{}, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return PresenceUpsertResult{}, err
+	}
+	res.Applied = len(valid)
+	return res, nil
 }
 
 func nullableTime(t *time.Time) any {
@@ -316,6 +408,13 @@ func nullableTime(t *time.Time) any {
 		return nil
 	}
 	return t.UTC()
+}
+
+func nullableStr(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 func truncStr(v string, max int) string {
@@ -416,10 +515,29 @@ func (s *PresenceStore) Snapshot(ctx context.Context, workspaceID string, freshn
 
 // ChannelState reads the channel row with the staleness derivation.
 // ok=false (no row) is the feature-off shape: NOT stale, NOT down.
+// Reads over the store's own pool — NEVER call this from code that is
+// already holding a board-pool transaction (stampLadderNudgeTx et al.
+// learned this the hard way, issue #2535: a held Begin() plus this
+// acquiring a second connection from the SAME pool deadlocks the pool
+// once concurrent callers >= MaxConns, with no deadline on the
+// acquire). A caller inside a transaction must use ChannelStateQ with
+// the caller's own tx instead.
 func (s *PresenceStore) ChannelState(ctx context.Context, workspaceID string, staleAfter, escalation time.Duration, now time.Time) (PresenceChannelState, error) {
+	if s == nil || s.pool == nil {
+		return PresenceChannelState{}, errors.New("board: presence store unwired")
+	}
+	return s.ChannelStateQ(ctx, poolQ{s.pool}, workspaceID, staleAfter, escalation, now)
+}
+
+// ChannelStateQ is ChannelState over an explicit Queryer: pass
+// poolQ{pool} for a standalone read, or txQ{tx} to ride a transaction
+// the caller already holds on the SAME underlying pool — the #2535
+// fix's whole point. The staleness derivation is identical either
+// way; only the connection source changes.
+func (s *PresenceStore) ChannelStateQ(ctx context.Context, q Queryer, workspaceID string, staleAfter, escalation time.Duration, now time.Time) (PresenceChannelState, error) {
 	var ch PresenceChannelState
 	var instance *string
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT workspace_id::text, last_beat_at, agentd_instance, sessions_published
 		FROM presence_channels WHERE workspace_id=$1`, workspaceID).
 		Scan(&ch.WorkspaceID, &ch.LastBeatAt, &instance, &ch.SessionsPublished)
@@ -442,13 +560,32 @@ func (s *PresenceStore) ChannelState(ctx context.Context, workspaceID string, st
 // consult shape (the same phrase→raw resolution every board comms seam
 // rides). ok=false: no row (the session never published — the
 // feature-off shape; the caller keeps today's behavior verbatim).
+//
+// Reads over the store's own pool. NEVER call this from code already
+// holding a board-pool transaction (issue #2535: busyBeltRowVeto's use
+// of this from inside rc1Reclaims' open sweep transaction was exactly
+// this bug's fourth live instance — a held Begin() plus this acquiring
+// one or two more connections from the SAME pool). A caller inside a
+// transaction must use RowForAssigneeQ with the caller's own tx
+// instead.
 func (s *PresenceStore) RowForAssignee(ctx context.Context, workspaceID, assigneeSession string, freshness time.Duration, now time.Time) (PresenceRow, bool, error) {
 	if s == nil || s.pool == nil {
 		return PresenceRow{}, false, errors.New("board: presence store unwired")
 	}
+	return s.RowForAssigneeQ(ctx, poolQ{s.pool}, workspaceID, assigneeSession, freshness, now)
+}
+
+// RowForAssigneeQ is RowForAssignee over an explicit Queryer: pass
+// poolQ{pool} for a standalone read, or txQ{tx} to ride a transaction
+// the caller already holds on the SAME underlying pool — the #2535
+// fix's whole point. Both internal reads (the phrase resolution via
+// LookupSessionIDByPhrase, which accepts any PhraseQueryer — Queryer
+// satisfies it structurally — and the session_presence row read) ride
+// the SAME passed-in connection.
+func (s *PresenceStore) RowForAssigneeQ(ctx context.Context, q Queryer, workspaceID, assigneeSession string, freshness time.Duration, now time.Time) (PresenceRow, bool, error) {
 	raw := assigneeSession
 	if shortid.IsShortIDForm(assigneeSession) {
-		resolved, err := LookupSessionIDByPhrase(ctx, s.pool, workspaceID, assigneeSession)
+		resolved, err := LookupSessionIDByPhrase(ctx, q, workspaceID, assigneeSession)
 		if err != nil {
 			return PresenceRow{}, false, err
 		}
@@ -459,7 +596,7 @@ func (s *PresenceStore) RowForAssignee(ctx context.Context, workspaceID, assigne
 	}
 	var r PresenceRow
 	var turnStart, lastFrame *time.Time
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT session_id, workspace_id::text, state, state_since, turn_started_at, last_frame_at,
 		       reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at
 		FROM session_presence WHERE session_id=$1`, raw).
@@ -509,7 +646,7 @@ type PresenceDeltaRow struct {
 // restart past 4096 rows) — one value everywhere so the store's LIMIT
 // and the watcher's drain detector can never drift. The drain's
 // termination is bounded by the writer: one publication POST carries
-// at most presencePublicationMaxBatch (1024) rows under one store
+// at most PresencePublicationMaxBatch (1024) rows under one store
 // stamp, so >PresenceWatchBatch rows can never share a published_at
 // — every full batch strictly advances the watermark, the drain is
 // finite, and a short batch proves the fleet read complete.
