@@ -23,6 +23,10 @@ NEG_OrphanWithoutProbe        SessionIndexReconcile  NoLiveOrphaned
 NEG_ReapWithoutTombstone      SessionIndexReconcile  ReapedTombstoned
 NEG_EventWaitNoHold       SprintBoard          NoEscalationWhileWaitingOnEvent
 NEG_EventWaitUnbounded    SprintBoard          EventWaitExpiryEscalates
+NEG_LapseOverridesBusy    SprintBoard          NoWedgeWhileWorking
+NEG_NoClaimToken          SprintBoard          ClaimExclusivity
+NEG_NoSlotCheck           SprintBoard          NoClaimWhenFull
+NEG_NoResumeReconcile     SprintBoard          ResumeUnstarves
 NEG_NestedAcquire         BoardSweepConcurrency  EverySweepCompletes
 NEG_NoAcquireTimeout      BoardSweepConcurrency  ApiRouteServed
 NEG_BusyBeltInSweepTx     BoardSweepConcurrency  SweepTerminates
