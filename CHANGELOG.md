@@ -132,6 +132,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not count toward the trigger's auto-disable. A reconciler also claims
   only as many queued runs as it can start immediately, so a claimed run
   never waits without a heartbeat.
+- **Resuming a paused story no longer hands work that already merged to a new worker** (tsk-fallow-dune-slogs, owner report in thread 149). Story 28 got a fresh worker after its PR had merged. Its lease had lapsed while it was paused, so it was parked in backlog, and `ResumeTask` put it back in the claim pool.
+  - Before a resumed story can be claimed again (it is in backlog, or its lease lapsed), the board checks the PR it has on record for the story: the `pr:N` tag, the salvage pointer's PR, or the `pr_merged(N)`/`ci_green(N)` condition of its latest event-wait. If that PR is merged, the resume refuses with `409 already_merged`. If a PR is recorded but the board cannot read its merge state, the resume **fails closed** with `409 merge_state_unknown`. That happens when no PR host is installed, which is production today (`WithPRDriftSource` is unset), or when the host returns an error. In both cases the story stays paused, the refusal names the PR and which record matched, and a `resume_held_pr` event records it with `merge_state`. Close the story as done, or re-run it on purpose. In production, story 28's path (a PR-waited story whose lease lapsed under a pause) is now held, not dispatched.
+  - The re-run is an explicit flag and never the default: `rerun: true` on `board_resume_story` (external MCP and agentd) and in the REST body of `POST /me/tasks/{id}/resume` and the pod seam. The Go SDK adds `ResumeTaskRerun` and the TypeScript SDK adds `BoardResumeRequest.rerun`. The `resume_task` event records `rerun: true`.
+  - Today's behaviour is kept, and the board never guesses, when the story has **no PR record**, and when every recorded PR is open. A live held claim, epic resume and project resume are unchanged. The cost of failing closed: until a PR host is wired, **every** resume of a pooled story with a PR record holds, open PRs included. `rerun: true` is the way through.
+  - New TLA model `spec/tla/ResumeDispatch.tla`: `MC_ResumeDispatch` (with a host, 2,704 states) and `MC_ResumeDispatchNoHost` (no host, 3,136 states). Two counterexample regressions: `NEG_ResumeNoMergedCheck` (the check removed) and `NEG_ResumeNoHostFailOpen` (an unreadable merge state lets the resume through). Both reproduce story 28's path.
+  - New PG tests in `pkg/board/resume_merged_integration_test.go`:
+    - a merged PR holds the story, and `rerun` dispatches it;
+    - no record resumes as today, and an open PR resumes;
+    - a host error holds fail-closed, and `rerun` overrides it;
+    - a merged PR outranks an unanswerable one;
+    - salvage and wait records are both found;
+    - a failed read of the story's wait record refuses the resume before anything changes (failpoint `resume.wait_record`): the story stays paused and no `resume_task` event is written;
+    - story 28's path with **no PR host installed** is held fail-closed, while a story with no record still resumes. Docs: `docs/runbooks/board-worker-directives.md`, `docs/api/mcp.md`, the OpenAPI spec and the orchestrator prompt.
+
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the

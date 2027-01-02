@@ -35,24 +35,26 @@ import (
 // used in a construction but missing here fails the lookup — the test
 // reddens until this map (and the fixture) grow.
 var guardConstValues = map[string]string{
-	"GuardStage":            board.GuardStage,
-	"GuardDone":             board.GuardDone,
-	"GuardClaimToken":       board.GuardClaimToken,
-	"GuardClaimReaped":      board.GuardClaimReaped, // a platform reap took the caller's token (claim_reaped.go)
-	"GuardManagerSurface":   board.GuardManagerSurface,
-	"GuardWorkspaceBinding": board.GuardWorkspaceBinding,
-	"GuardEpicState":        board.GuardEpicState,
-	"GuardDependency":       board.GuardDependency,
-	"GuardProjectState":     board.GuardProjectState,
-	"GuardAuthz":            board.GuardAuthz,
-	"GuardPaused":           board.GuardPaused,
-	"GuardConcurrency":      board.GuardConcurrency,
-	"GuardGraphLimit":       board.GuardGraphLimit,
-	"GuardBackpressure":     board.GuardBackpressure,
-	"GuardInput":            board.GuardInput,
-	"GuardClaimLive":        board.GuardClaimLive,    // S5: a live healthy claim refuses deposition
-	"GuardTextRejected":     board.GuardTextRejected, // #1837 P1b corruption class
-	"GuardWaitDeclared":     board.GuardWaitDeclared, // claim-wait lifecycle: ONE active event-wait per story
+	"GuardStage":             board.GuardStage,
+	"GuardDone":              board.GuardDone,
+	"GuardClaimToken":        board.GuardClaimToken,
+	"GuardClaimReaped":       board.GuardClaimReaped, // a platform reap took the caller's token (claim_reaped.go)
+	"GuardManagerSurface":    board.GuardManagerSurface,
+	"GuardWorkspaceBinding":  board.GuardWorkspaceBinding,
+	"GuardEpicState":         board.GuardEpicState,
+	"GuardDependency":        board.GuardDependency,
+	"GuardProjectState":      board.GuardProjectState,
+	"GuardAuthz":             board.GuardAuthz,
+	"GuardPaused":            board.GuardPaused,
+	"GuardConcurrency":       board.GuardConcurrency,
+	"GuardGraphLimit":        board.GuardGraphLimit,
+	"GuardBackpressure":      board.GuardBackpressure,
+	"GuardInput":             board.GuardInput,
+	"GuardClaimLive":         board.GuardClaimLive,         // S5: a live healthy claim refuses deposition
+	"GuardTextRejected":      board.GuardTextRejected,      // #1837 P1b corruption class
+	"GuardWaitDeclared":      board.GuardWaitDeclared,      // claim-wait lifecycle: ONE active event-wait per story
+	"GuardAlreadyMerged":     board.GuardAlreadyMerged,     // resume-time merged-PR hold (resume_merged.go)
+	"GuardMergeStateUnknown": board.GuardMergeStateUnknown, // the hold's fail-closed arm: a recorded PR's merge state is unreadable
 	// Design 0076 §4: the subscription registry's admission guards —
 	// the surfaced arms render them through the same
 	// renderBoardError path (REST + the seam twins), so the frontend

@@ -300,3 +300,32 @@ func TestBoard_SeamsReadsAndReplayKeys(t *testing.T) {
 		t.Fatalf("calls: %v", *calls)
 	}
 }
+
+// TestBoard_ResumeTaskRerunWire: ResumeTaskRerun sends rerun=true (the
+// merged-PR hold's explicit override); ResumeTask never sends rerun.
+func TestBoard_ResumeTaskRerunWire(t *testing.T) {
+	var bodies []map[string]any
+	c, calls := boardTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		_, _ = w.Write([]byte(`{"id":"t1","short_id":"tsk-cccc3333","paused":false}`))
+	})
+	ctx := context.Background()
+	if _, err := c.Board.ResumeTaskRerun(ctx, "tsk-cccc3333"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Board.ResumeTask(ctx, "tsk-cccc3333"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST /api/v1/me/tasks/tsk-cccc3333/resume", "POST /api/v1/me/tasks/tsk-cccc3333/resume"}
+	if fmt.Sprint(*calls) != fmt.Sprint(want) {
+		t.Fatalf("calls = %v, want %v", *calls, want)
+	}
+	if bodies[0]["rerun"] != true {
+		t.Errorf("ResumeTaskRerun body = %v, want rerun=true", bodies[0])
+	}
+	if _, ok := bodies[1]["rerun"]; ok {
+		t.Errorf("ResumeTask body = %v, want no rerun", bodies[1])
+	}
+}

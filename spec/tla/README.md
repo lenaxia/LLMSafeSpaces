@@ -18,6 +18,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 | `AntiEntropy.tla` (generic) via `AE_ConfigDelivery.tla` / `AE_WorkspaceLifecycle.tla` / `AE_SessionRuntime.tla` | 55,094 (bound 72,000) / 15,730 (bound 21,000) / 10,938 (bound 14,500) distinct | per plane: safety + liveness properties of the generic reconcile protocol; 12 counterexample regressions |
 | `PresenceOrdinal.tla` | 1,934 distinct | 2 safety invariants + 2 action properties + 1 liveness property (the presence ordinals' Lamport rule and the bounded boot re-derivation window); 3 counterexample regressions (`NEG_Ordinal*.cfg`, `NEG_IdleOnReadError.cfg`) that must keep failing |
 | `WorkspaceOrchestrator.tla` | 4,874 distinct | 3 safety invariants + 4 action properties + 1 liveness property (the workspace orchestrator pointer: designation, guarded delete/archive, cleanup exemption, heal); 6 counterexample regressions (`NEG_*.cfg`) that must keep failing |
+| `ResumeDispatch.tla` | 2,704 distinct (`MC_ResumeDispatch`, with a PR host) + 3,136 (`MC_ResumeDispatchNoHost`, no host — production today) | 2 safety invariants + 2 action properties (the resume-time merged-PR hold: a resumed story whose recorded PR is merged is never handed to the claim pool unless rerun, failing closed when the merge state is unreadable); 2 counterexample regressions (`NEG_ResumeNoMergedCheck.cfg`, `NEG_ResumeNoHostFailOpen.cfg`) that must keep failing |
 | `StaleLeaseReap.tla` | 311 distinct | 2 safety invariants (the stale-lease reap against a concurrent heartbeat — a fresh heartbeat is never reaped); 1 counterexample regression (`NEG_ReapAfterHeartbeat.cfg`) that must keep failing |
 
 Run them:
@@ -41,6 +42,7 @@ java -cp tla2tools.jar tlc2.TLC -config MC_KeyRotation.cfg KeyRotation
 java -cp tla2tools.jar tlc2.TLC -config NEG_DestroyBeforeRewrap.cfg KeyRotation                # EXPECTED to fail (negatives.tsv); also NEG_BlindWriteRewrap, NEG_BlindRotateWrite
 java -cp tla2tools.jar tlc2.TLC -config NEG_RestartUnobserved.cfg TurnLifecycle               # EXPECTED to fail (negatives.tsv)
 java -cp tla2tools.jar tlc2.TLC -config MC_PresenceOrdinal.cfg PresenceOrdinal                 # also NEG_OrdinalPlainMax, NEG_OrdinalDecreasesOnRestart, NEG_IdleOnReadError (EXPECTED to fail)
+java -cp tla2tools.jar tlc2.TLC -config MC_ResumeDispatch.cfg ResumeDispatch                   # also MC_ResumeDispatchNoHost; NEG_ResumeNoMergedCheck, NEG_ResumeNoHostFailOpen (EXPECTED to fail)
 java -cp tla2tools.jar tlc2.TLC -config MC_StaleLeaseReap.cfg StaleLeaseReap                   # also NEG_ReapAfterHeartbeat (EXPECTED to fail)
 ```
 
@@ -97,6 +99,8 @@ machine-checked in CI:
   | `MC_PresenceOrdinal` | 1,934 | 2,600 | 100 |
   | `MC_RequeueFairness` | 448 | 600 | 100 |
   | `MC_WorkspaceOrchestrator` | 4,874 | 6,400 | 100 |
+  | `MC_ResumeDispatch` | 2,704 | 3,500 | 100 |
+  | `MC_ResumeDispatchNoHost` | 3,136 | 4,100 | 100 |
 
   A row's optional fifth column names the module when several configs check
   one module (the four `MC_ImageBuildLifecycle*` rows: `ImageBuildLifecycle`);
@@ -1599,6 +1603,8 @@ property it pins).
 | `NEG_RefusedVerdictStrike` | `RefusedVerdictNeverCostsAStrike` | SprintBoard: `RefusedVerdictNoStrike = FALSE` (the requeue armed) | EngineClaim → ToReview → ReviewerClaim → **ApproveRefused** (criteria unchecked: the Done guard's recorded refusal) → **ReviewerReap**: failures 0 → 1 | the approve twin (tsk-wooden-nutmeg-stencils): the reaper must not strike an answered reviewer, whatever the refusal code |
 | `NEG_ReviewerEventWaitReaped` | `NoEscalationWhileWaitingOnEvent` | SprintBoard: `ReviewerEventWaitHold = FALSE` — the reviewer reap arms ignore a reviewer's event-wait | EngineClaim → ToReview → ReviewerClaim → **DeclareEventWait** (the reviewer, on its in_review claim: ci_green) → **ReviewerReap**: the idle waiting reviewer's claim is reaped while its wait is active and its session lives | a reviewer waiting on CI is the designed event-wait case (tsk-tonal-sitar-generates: reviewer western-sailboat-scores reaped 300s after its claim clock, +1 strike per replacement up to the cap) |
 | `NEG_RequeueUncapped` | `NeverStartedEventuallyPicked` | RequeueFairness: `Capped = FALSE` — no per-story review-round cap | Claim (story 1) → ToReview(1) → **FailVerdict(1)** (re-queued, `rq = <<1>>`) → back to Claim: story 1 sorts ahead of never-started story 2 and loops claim → review → fail forever | the review-round cap (`ReviewRoundCap`, default 5) is what makes the requeue-first ordering starvation-free (`requeue.go`) |
+| `NEG_ResumeNoMergedCheck` | `HoldSound` | ResumeDispatch: `HoldEnabled = FALSE` — the pre-fix `ResumeTask` (no merged-PR check) | Claim → Record → Merge → Pause → Lapse → **Resume(FALSE)**: the landed, recorded story re-enters the claim pool | thread 149: story 28 got a fresh worker after its PR had merged (`resume_merged.go`) |
+| `NEG_ResumeNoHostFailOpen` | `HoldSound` | ResumeDispatch: `HostInstalled = FALSE`, `FailClosed = FALSE` — no PR host (production today) and an unreadable merge state treated as "resume" | Claim → Record → Merge → Pause → Lapse → **Resume(FALSE)**: the check cannot see the merge and the story re-enters the pool | the first cut of this fix: inert in production, where no PR host is installed (review of tsk-fallow-dune-slogs) |
 | `NEG_AnsweredStrike` | `AnsweredNeverStrikes` | FailureAccounting: `AnsweredExempt = FALSE` — the pre-2026-12-29 reclaim arms | Claim → ToReview → **RefuseVerdict** (recorded, applied=false) → **ResumeReap**: failures 0 → 1 on a reviewer that had already answered | the answered claim's job is done; the refusal is never billed to the story (`verdict_refusal.go`; the failure-accounting owner of the SprintBoard IC-RV leg) |
 | `NEG_PushNoDeadline` | `EveryBuildTerminates` | `Deadline = FALSE` (Push only: today's github-runner) | … → Commit → BackendFail → SendCallback → **LoseCallback** → then only RegDown/RegRecover forever: `dispatched` for good | hop 14 reproduced; S3b sets `MaxBuildDuration` for github-runner (§3.5, §4) |
 | `NEG_RestartUnobserved` | `NoStuckBusy` | TurnLifecycle: `RestartSignal = "pid_epoch"`: the pre-#2596 generation signal (child PID + in-process restart epoch, `cmd/workspace-agentd/generation_signal.go`) | Prompt (turn 1 BUSY) → **Restart** with `genChanged` left FALSE (the OOM-killed workspace container restarted the supervisor: epoch back to 0, PID reused) → stutter: BUSY with `hs = "idle"` and turn 1 never given an outcome | #2596 / J3: every restart must be observed (the supervisor's per-boot id rides the status read, `RestartSignal = "boot_id"` in `MC_TurnLifecycle.cfg`), so the Reconcile ends the cut turn `aborted_system` and clears BUSY |
@@ -2130,6 +2136,49 @@ takes the orchestrator with it and needs no guard, so it is not modelled.
 | `NEG_DesignateBoardSession` | `PtrEligible` | `EligibleGuard = FALSE`: a board-owned session may be designated |
 | `NEG_FreshDeletesFirst` | `OrchestratorPresent` | `FreshOrdered = FALSE`: `replace=fresh` deletes the old session before the new one is provisioned and CASed in |
 | `NEG_NoProvisionRetry` | `EventuallyLive` | `ProvisionFair = FALSE`: a failed provision is never retried, so the pointer can stay `pending` forever |
+## ResumeDispatch.tla — a resumed story whose PR merged is not re-dispatched
+
+The formal leg of tsk-fallow-dune-slogs (owner report, thread 149: story 28
+got a fresh worker after its work had merged). A paused story whose lease
+lapsed sits in backlog, parked by the paused flag; `ResumeTask`
+(`pkg/board/pause.go`) lifts the flag and the row re-enters the FIFO claim
+pool (`candidateSQL`, `engine.go`). `SprintBoard.tla` models claims but not
+the task-level pause, so this model abstracts everything but pause / lapse /
+resume / claim and the two external facts: the board holds a PR record for
+the story (`pr:N` tag, salvage PR, `pr_merged`/`ci_green` wait reference) and
+that PR merged. `HoldEnabled` selects the code under check
+(`pkg/board/resume_merged.go`). `HostInstalled` says whether a PR host
+answers the merge state; `FALSE` is production today (`WithPRDriftSource`
+unset), and a host error reads the same. `FailClosed` makes an unreadable
+merge state hold (`409 merge_state_unknown`).
+
+| Property | The production discipline it pins |
+|---|---|
+| `HoldSound` (action) | A resume that lifts a pooled story's pause while its recorded PR is merged is always the explicit rerun (`ResumeOptions.Rerun`), with or without a PR host. Without it the resume refuses (409 `already_merged`, or `merge_state_unknown` when no host can answer) and the story stays paused. |
+| `HoldNeedsRecord` (action) | A hold is raised only on a recorded PR that is merged or whose merge state is unreadable. A story with no PR record resumes exactly as before (the board never guesses). |
+| `HeldStaysParked` | A held story back in the pool unpaused got there by an explicit rerun. |
+| `TypeOK` | the types hold. |
+
+**State space:** `NStories = 2`. `MC_ResumeDispatch`: **2,704 distinct / 3,500
+max_distinct / 100 max_prunes**. `MC_ResumeDispatchNoHost`: **3,136 distinct /
+4,100 max_distinct / 100 max_prunes**. The constraint prunes nothing (every
+variable is boolean or a three-value stage; `Terminated` is the explicit
+all-done stutter). The cost of failing closed is visible: with no host, an
+*open* recorded PR holds too (rerun is the way through), and
+`HoldNeedsRecord` bounds that to recorded stories.
+
+**Scope:** the check judges the host's answer at the resume step. A PR that
+merges after the resume and before the claim is not caught (`Merge` is enabled
+in every stage; the properties judge the resume step only), and a merge the
+board never recorded is dispatched as today — both are documented gaps, not
+defenses.
+
+**The counterexample regression** (lane-enforced, `negatives.tsv`):
+
+| Config | Violated property | Removed defense | Trace |
+|---|---|---|---|
+| `NEG_ResumeNoMergedCheck` | `HoldSound` | `HoldEnabled = FALSE`: the pre-fix `ResumeTask` | Claim → Record (the PR recorded) → Merge → Pause → Lapse (back to backlog, parked) → **Resume(FALSE)**: the pause lifts and the landed story re-enters the pool — story 28 |
+| `NEG_ResumeNoHostFailOpen` | `HoldSound` | `HostInstalled = FALSE`, `FailClosed = FALSE`: no host, and an unreadable merge state lets the resume through (the first cut, inert in production) | the same trace: with no host the check cannot see the merge, and **Resume(FALSE)** hands the landed story to the pool |
 
 ## StaleLeaseReap.tla — a fresh heartbeat is live-process evidence
 
