@@ -2082,6 +2082,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#shared-egress-ip-github-api-rate-limits-are-shared" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared egress IP: GitHub API rate limits are shared
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#no-hosted-prerequisites" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2383,6 +2394,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#shared-egress-ip-github-api-rate-limits-are-shared" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared egress IP: GitHub API rate limits are shared
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#no-hosted-prerequisites" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2618,6 +2640,21 @@ The hard boundary is enforced outside the repo:</p>
 <p>Because of this, the repository's default workflow token can be set to
 read-only (Settings → Actions → General → Workflow permissions) without
 breaking any workflow.</p>
+<h3 id="shared-egress-ip-github-api-rate-limits-are-shared">Shared egress IP: GitHub API rate limits are shared<a class="headerlink" href="#shared-egress-ip-github-api-rate-limits-are-shared" title="Permanent link">&para;</a></h3>
+<p>The self-hosted runners leave the cluster through two shared NAT IPs.
+GitHub's unauthenticated API limit (60 requests/hour) is per IP, so every
+unauthenticated call from every runner draws on the same small quota.
+<code>mise install</code> in <code>runtimes/base/Dockerfile</code> calls the GitHub API (release
+lookup, attestation verification); kind lanes failed in "Build and load
+images" with <code>403 Forbidden: API rate limit exceeded</code>. Every CI build of a
+mise Dockerfile now passes the job's read-only <code>GITHUB_TOKEN</code> as the
+BuildKit secret <code>github_token</code> (<code>docker build --secret id=github_token,env=GITHUB_TOKEN</code>, or build-push-action <code>secrets:</code>). The
+mise step mounts it as <code>GITHUB_TOKEN</code> for that step only: never an
+ARG/ENV, never in a layer. Without the secret (forks, local builds) the
+build is unauthenticated, as before. Any new tool that calls the GitHub API
+from a self-hosted job should authenticate the same way.
+<code>tests/ghaworkflows/mise_github_token_test.go</code> and
+<code>local/runtime_dockerfiles_test.go</code> pin both sides.</p>
 <h3 id="no-hosted-prerequisites">No hosted prerequisites<a class="headerlink" href="#no-hosted-prerequisites" title="Permanent link">&para;</a></h3>
 <p>A heavy job that <code>needs</code> a GitHub-hosted job is not even created until
 that job gets a hosted slot. After #2787 removed the selector job, ci.yml's
@@ -2647,7 +2684,7 @@ when any heavy job needs a job on a hosted label.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 1, 2027 18:19:47 UTC"><span class="timeago" datetime="2027-01-01T18:19:47+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 1, 2027 18:19:47 UTC">2027-01-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="January 2, 2027 07:15:47 UTC"><span class="timeago" datetime="2027-01-02T07:15:47+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="January 2, 2027 07:15:47 UTC">2027-01-02</span>
   </span>
 
     
