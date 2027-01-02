@@ -810,52 +810,6 @@ func TestAdapterContextUsageFromEvent(t *testing.T) {
 		_, _, ok := a.ContextUsageFromEvent("message.part.updated.1", raw)
 		assert.False(t, ok, "claims-usage-but-undecodable must surface as ok=false (logged as drift)")
 	})
-
-	t.Run("golden fixture step-finish events all decode", func(t *testing.T) {
-		for _, fixture := range []string{
-			"testdata/sse_events_1_18_10_live.jsonl",
-			"testdata/event_store_1_18_10.jsonl",
-			"testdata/sse_events_1_18_15_live.jsonl",
-			"testdata/event_store_1_18_15.jsonl",
-			"testdata/sse_events_1_19_5_live.jsonl",
-			"testdata/event_store_1_19_5.jsonl",
-			"testdata/sse_events_1_18_35_live.jsonl",
-			"testdata/event_store_1_18_35.jsonl",
-		} {
-			data, err := os.ReadFile(fixture)
-			require.NoError(t, err)
-			decoded, total := 0, 0
-			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-				var env struct {
-					Type string `json:"type"`
-				}
-				require.NoError(t, json.Unmarshal([]byte(line), &env))
-				if !strings.HasPrefix(env.Type, "message.part.updated") {
-					continue
-				}
-				var probe struct {
-					Part struct {
-						Type string `json:"type"`
-					} `json:"part"`
-				}
-				var wrapper struct {
-					Properties json.RawMessage `json:"properties"`
-				}
-				_ = json.Unmarshal([]byte(line), &wrapper)
-				if json.Unmarshal(wrapper.Properties, &probe) == nil && probe.Part.Type == "step-finish" {
-					total++
-					sid, usage, ok := a.ContextUsageFromEvent(env.Type, line)
-					assert.True(t, ok, "%s: golden step-finish must decode: %s", fixture, line[:min(80, len(line))])
-					assert.NotEmpty(t, sid)
-					assert.NotNil(t, usage)
-					assert.Positive(t, usage.Used)
-					decoded++
-				}
-			}
-			assert.Positive(t, decoded, "%s must contain decodable step-finish events", fixture)
-			assert.Equal(t, total, decoded, "%s: every golden step-finish must decode", fixture)
-		}
-	})
 }
 
 // --- MeteringFromEvent (the seam's billing decode contract) ---

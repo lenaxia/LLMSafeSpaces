@@ -11,23 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDialect_SessionPaths(t *testing.T) {
-	d := &Dialect{}
-
-	tests := []struct {
-		name     string
-		got      string
-		expected string
-	}{
-		{"EventStreamPath", d.EventStreamPath(), "/event"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, tt.got)
-		})
-	}
-}
-
 func TestDialect_IsQuestionAsked(t *testing.T) {
 	d := &Dialect{}
 

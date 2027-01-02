@@ -9,10 +9,9 @@ import (
 	"fmt"
 )
 
-// The V2 (opencode 2.x) wire generation. Everything in this file decodes
-// the 2.x /api/event SSE surface; the V1 decoders above stay untouched so
-// a 1.18.35 fleet keeps working through the port (dual-stack by design —
-// see the package doc). Wire evidence: the v2.4.5 release binary, captured
+// The V2 (opencode 2.x) wire generation — the only supported one (1.x
+// support was removed, tsk-daring-council-greets). Everything in this
+// file decodes the 2.x /api/event SSE surface. Wire evidence: the v2.4.5 release binary, captured
 // live in ../testdata/sse_events_2_4_5_live.jsonl (a happy two-round turn)
 // and sse_events_2_4_5_asks_live.jsonl (permission + form asks, mid-turn
 // interrupt); the taxonomy is pinned against the spec fixture

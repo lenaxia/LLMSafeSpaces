@@ -174,7 +174,7 @@ func TestStatuszHandler_LastProgressSecondsThroughTheRealHandler(t *testing.T) {
 	}
 
 	// s1: a COMPLETED assistant message stamps (final-upsert fixture
-	// shape, sse_events_1_18_10_live.jsonl:59).
+	// shape of the deleted 1.18.10 live capture).
 	tracker.processEvent(`{"type":"message.updated","properties":{"sessionID":"s1","info":{"id":"msg_1","role":"assistant","cost":0,"time":{"created":1787074779006,"completed":1787074798309}}}}`)
 	// s2: a user send stamps (fixture :65 shape).
 	tracker.processEvent(`{"type":"message.updated","properties":{"sessionID":"s2","info":{"id":"msg_2","role":"user","cost":null,"time":{"created":1787071934103}}}}`)

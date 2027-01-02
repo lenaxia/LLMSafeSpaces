@@ -10,10 +10,10 @@ package main
 // (message.part.*), tool events, heartbeats, and IN-FLIGHT assistant
 // upserts (time.created only) do NOT stamp the clock — a long tool
 // execution with a message 20 minutes ago is a HEALTHY long turn, not
-// a hang. The message shapes below are the golden-fixture shapes
-// (sse_events_1_18_10_live.jsonl:59/:62/:65); the completion anchor is
-// pinned over every fixture event in the wire package
-// (TestGoldenFixture_MessageLevelProgress_CompletionAnchor).
+// a hang. The message shapes below are the 1.18.10 live-capture shapes
+// (the capture was deleted with 1.x support, tsk-daring-council-greets;
+// the classifier's unit pins live in the wire package,
+// TestParseMessageLevelProgress).
 
 import (
 	"encoding/json"
@@ -28,7 +28,7 @@ func TestTrackerMessageProgress_UserSentMessageStamps(t *testing.T) {
 	tracker := newSessionStatusTracker()
 	tracker.set("ses_a", "busy")
 
-	// Real user-send shape (sse_events_1_18_10_live.jsonl:65): user
+	// Real user-send shape (1.18.10 capture, line 65): user
 	// messages carry "cost":null and time.created only.
 	tracker.processEvent(`{"type":"message.updated","properties":{"sessionID":"ses_a","info":{"id":"msg_1","role":"user","cost":null,"time":{"created":1787071934103}}}}`)
 
@@ -41,7 +41,7 @@ func TestTrackerMessageProgress_CompletedAssistantUpdateStamps(t *testing.T) {
 	tracker := newSessionStatusTracker()
 	tracker.set("ses_a", "busy")
 
-	// Real final-upsert shape (sse_events_1_18_10_live.jsonl:59): the
+	// Real final-upsert shape (1.18.10 capture, line 59): the
 	// completion anchor is info.time.completed (ruling R1) — cost rides
 	// every upsert as 0 and discriminates nothing.
 	tracker.processEvent(`{"type":"message.updated","properties":{"sessionID":"ses_a","info":{"id":"msg_2","role":"assistant","cost":0,"time":{"created":1787074779006,"completed":1787074798309}}}}`)
@@ -60,7 +60,7 @@ func TestTrackerMessageProgress_StreamChunksDoNotStamp(t *testing.T) {
 	tracker.processEvent(`{"type":"message.part.updated","properties":{"sessionID":"ses_a","part":{"type":"text","text":"chunk"}}}`)
 	tracker.processEvent(`{"type":"message.part.delta","properties":{"sessionID":"ses_a","delta":"mor"}}`)
 	// A real in-flight assistant creation upsert
-	// (sse_events_1_18_10_live.jsonl:62): cost 0 as a number,
+	// (1.18.10 capture, line 62): cost 0 as a number,
 	// time.created only — no time.completed, not completion, not
 	// progress. (Ruling R1: the pre-rework cost-shape reasoning
 	// stamped every such upsert on real wires.)

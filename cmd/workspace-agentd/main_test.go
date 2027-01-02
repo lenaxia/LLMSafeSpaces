@@ -1105,8 +1105,8 @@ func TestStatuszEndpoint_LedgerInFlight(t *testing.T) {
 func TestSessionStatusTracker_ProcessEvent_StepFinishPart_CapturesPromptTokens(t *testing.T) {
 	// The 1.18.x live-wire shape: usage inside step-finish parts of
 	// message.part.updated events (the legacy session.next.step.ended no
-	// longer exists on the wire). Verified by verbatim /event capture —
-	// see pkg/agent/opencode/testdata/sse_events_1_18_10_live.jsonl.
+	// longer exists on the wire). Verified by verbatim /event capture
+	// (the 1.18.10 capture, deleted with 1.x support).
 	tracker := newSessionStatusTracker()
 
 	tracker.processEvent(`{"id":"evt1","type":"message.part.updated","properties":{"sessionID":"ses_new","part":{"type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"total":3950,"input":2310,"output":285,"reasoning":75,"cache":{"read":1280,"write":0}}}}}`)

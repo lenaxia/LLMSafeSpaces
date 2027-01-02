@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -702,7 +703,7 @@ func TestAnnotateModels_RelayActive_OnlyRemapsOpencode(t *testing.T) {
 		]
 	}`
 
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, true, true)
 	require.Len(t, result, 2)
@@ -733,7 +734,7 @@ func TestAnnotateModels_FullResponse(t *testing.T) {
 		]
 	}`
 
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, false, false)
 	require.Len(t, result, 3)
@@ -796,11 +797,73 @@ func TestAnnotateModels_NilCatalog(t *testing.T) {
 	require.Nil(t, result)
 }
 
-// parseAndAnnotate is a test helper that parses raw JSON via the opencode
-// parser then annotates. Replaces the old annotateModels([]byte, …) signature.
+// parseCatalogFixture decodes the tests' compact catalog fixture
+// ({"connected":[...],"all":[{"id","models":{...}}]}) into the typed
+// agent.ModelCatalog annotateModels consumes. Vision is tri-state: any
+// present signal (top-level attachment, capabilities.attachment,
+// capabilities.input.image) true ⇒ true, all present false ⇒ false,
+// none present ⇒ nil (unknown). An empty body is an empty catalog.
+func parseCatalogFixture(raw []byte) (*agent.ModelCatalog, error) {
+	if len(raw) == 0 {
+		return &agent.ModelCatalog{}, nil
+	}
+	var doc struct {
+		Connected []string `json:"connected"`
+		All       []struct {
+			ID     string `json:"id"`
+			Models map[string]struct {
+				ID           string          `json:"id"`
+				Name         string          `json:"name"`
+				Cost         agent.ModelCost `json:"cost"`
+				Attachment   *bool           `json:"attachment"`
+				Capabilities *struct {
+					Attachment *bool `json:"attachment"`
+					Input      *struct {
+						Image *bool `json:"image"`
+					} `json:"input"`
+				} `json:"capabilities"`
+			} `json:"models"`
+		} `json:"all"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %v", agent.ErrModelCatalogUnparseable, err)
+	}
+	cat := &agent.ModelCatalog{Connected: doc.Connected}
+	for _, p := range doc.All {
+		entry := agent.ModelProviderEntry{ID: p.ID, Models: make(map[string]agent.ModelEntry, len(p.Models))}
+		for k, m := range p.Models {
+			var present []bool
+			if m.Attachment != nil {
+				present = append(present, *m.Attachment)
+			}
+			if c := m.Capabilities; c != nil {
+				if c.Attachment != nil {
+					present = append(present, *c.Attachment)
+				}
+				if c.Input != nil && c.Input.Image != nil {
+					present = append(present, *c.Input.Image)
+				}
+			}
+			var vision *bool
+			if len(present) > 0 {
+				v := false
+				for _, b := range present {
+					v = v || b
+				}
+				vision = &v
+			}
+			entry.Models[k] = agent.ModelEntry{ID: m.ID, Name: m.Name, Cost: m.Cost, SupportsVision: vision}
+		}
+		cat.Providers = append(cat.Providers, entry)
+	}
+	return cat, nil
+}
+
+// parseAndAnnotate is a test helper that parses a catalog fixture then
+// annotates. Replaces the old annotateModels([]byte, …) signature.
 func parseAndAnnotate(t *testing.T, raw string, relayActive, relayInjected bool) []annotatedModel {
 	t.Helper()
-	cat, err := opencode.ParseProviderCatalog([]byte(raw))
+	cat, err := parseCatalogFixture([]byte(raw))
 	require.NoError(t, err)
 	return annotateModels(cat, relayActive, relayInjected)
 }
@@ -866,15 +929,13 @@ func TestListModels_ResponseAnnotated(t *testing.T) {
 	require.Equal(t, "", resp.CurrentModel) // no updater set = empty
 }
 
-// fakeCatalogClient is a ModelClient answering the canned /provider
-// body THROUGH the arm's parser (#2222 gap 2 — the seam carries the
-// typed catalog; the fake runs exactly the conversion production's
-// opencode arm runs) — lets the ListModels e2e run without binding
-// the opencode port.
+// fakeCatalogClient is a ModelClient answering the canned catalog
+// fixture as the typed agent.ModelCatalog the seam carries (#2222 gap 2)
+// — lets the ListModels e2e run without binding the opencode port.
 type fakeCatalogClient struct{ body string }
 
 func (f fakeCatalogClient) ListModels(_ context.Context, _, _ string) (*agent.ModelCatalog, error) {
-	return opencode.ParseProviderCatalog([]byte(f.body))
+	return parseCatalogFixture([]byte(f.body))
 }
 func (f fakeCatalogClient) PatchConfig(_ context.Context, _, _ string, _ map[string]any) error {
 	return nil
@@ -1166,7 +1227,7 @@ func TestListModels_FiltersPaidOpencodeModels(t *testing.T) {
 // resolution method returns providerID/modelID format.
 // Regression test for the opencode 1.15.x ProviderModelNotFoundError bug.
 func TestCatalog_ResolveModel_PrefixesProvider(t *testing.T) {
-	cat, err := opencode.ParseProviderCatalog([]byte(`{
+	cat, err := parseCatalogFixture([]byte(`{
 		"connected": ["openai","anthropic"],
 		"all": [
 			{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}},

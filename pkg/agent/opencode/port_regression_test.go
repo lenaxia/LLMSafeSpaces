@@ -55,7 +55,9 @@ type portRoute struct {
 }
 
 // portRoutes is EVERY V1 route the platform calls (the analysis §2.1
-// inventory, verified against source literals by this test). V2 paths
+// inventory, verified against source literals by this test). Rows
+// whose V1 root no source references any more leave with the 1.x
+// removal (tsk-daring-council-greets: /event, /question, /config). V2 paths
 // use the spec's parameter form ({sessionID} etc.) so the spec-side
 // assertion is exact.
 var portRoutes = []portRoute{
@@ -81,22 +83,12 @@ var portRoutes = []portRoute{
 		wireChanged: "non-destructive (queue survives); 200 {interrupted: bool} not 200-empty"},
 	{v1Method: "GET", v1Path: "/session/status", v2Method: "GET", v2Path: "/api/session/active",
 		wireChanged: "presence-only {data: {sesID: {type: running}}} — absence = idle; the 5-value vocabulary re-derives from session.execution.* events"},
-	{v1Method: "GET", v1Path: "/event", v2Method: "GET", v2Path: "/api/event",
-		wireChanged: "data:-only frames stay, but envelope {id, created, metadata, type, location, data:{payload}, durable{aggregateID,seq,version}} — payload properties→data; 101-type taxonomy; ?types= server-side filter (repeated params)"},
-	{v1Method: "GET", v1Path: "/question", v2Method: "GET", v2Path: "/api/session/{sessionID}/form",
-		wireChanged: "forms: {id: frm_…, fields:[{key, type, options:[{value,label,description}], custom}]}; global list at /api/form"},
-	{v1Method: "POST", v1Path: "/question/{id}/reply", v2Method: "POST", v2Path: "/api/session/{sessionID}/form/{formID}/reply",
-		wireChanged: "{answer: {fieldKey: value}} replaces {answers: string[][]}"},
-	{v1Method: "POST", v1Path: "/question/{id}/reject", v2Method: "DELETE", v2Path: "/api/session/{sessionID}/form/{formID}",
-		wireChanged: "DELETE cancels (form.cancelled event)"},
 	{v1Method: "GET", v1Path: "/permission", v2Method: "GET", v2Path: "/api/session/{sessionID}/permission",
 		wireChanged: "request {id: per_…, action, resources[], save[], source} — permission→action, patterns→resources, always→save; global list at /api/permission/request"},
 	{v1Method: "POST", v1Path: "/permission/{id}/reply", v2Method: "POST", v2Path: "/api/session/{sessionID}/permission/{requestID}/reply",
 		wireChanged: "reply key renamed decision (once|always|reject — values identical)"},
 	{v1Method: "GET", v1Path: "/provider", v2Method: "GET", v2Path: "/api/provider",
 		wireChanged: "{location, data:[Provider.Info]} (the 1.19.5 route merge, completed)"},
-	{v1Method: "GET", v1Path: "/config/providers", v2Method: "GET", v2Path: "/api/model",
-		wireChanged: "{location, data:[Model.Info]} — per-model limit/capabilities/cost"},
 	{v1Method: "PATCH", v1Path: "/global/config", v2Method: "PATCH", v2Path: "/api/experimental/config",
 		wireChanged: "read side GET /api/config (normalized documents); the write route is experimental"},
 	{v1Method: "GET", v1Path: "/global/health", v2Method: "GET", v2Path: "/api/info",

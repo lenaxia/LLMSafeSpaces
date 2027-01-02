@@ -21,7 +21,7 @@
         { "path": "tests/harness/sendsettle/suite_test.go", "lane": "battery-tier1", "selector": "", "note": "the 11-cell × 2-leg × 2-retry totality suite (PR #2403) — the battery runs the package untagged" },
         { "path": "cmd/workspace-agentd/admission_redelivery_2257_test.go", "lane": "battery-tier1", "selector": "TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission", "note": "the keyed-admission redelivery matrix (#2257)" },
         { "path": "pkg/agent/provider429_test.go", "lane": "battery-tier1", "selector": "TestProvider429", "note": "the ONE classifier + the retry loop's typed exhaustion" },
-        { "path": "pkg/agent/provider429_golden_test.go", "lane": "battery-tier1", "selector": "TestProvider429", "note": "the notice golden + the ABI shape" },
+        { "path": "pkg/agent/provider429_golden_test.go", "lane": "battery-tier1", "selector": "TestProvider429", "note": "the notice golden" },
         { "path": "api/internal/app/board_2118_pins_test.go", "lane": "battery-tier1", "selector": "TestPin_2118", "note": "the usagestream claim-scoped lane pins (#2118)" },
         { "path": "api/internal/app/board_subscription_matcher_test.go", "lane": "battery-tier1", "selector": "TestBoardWakeWorker_AttemptLeaseSerializesReplicas", "note": "the wake attempt-lease pin — the gate's FIRST finding (#2480): the contract cites it for B1 but the battery's api/internal/app leg never ran it; the leg's selector now carries it" }
       ]
@@ -30,7 +30,7 @@
       "id": "B2",
       "pins": [
         { "path": "pkg/agent/pi/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateAssistant|TestTranslateEntries", "note": "the pi leg's zero-part/partial matrix over all failure kinds (born-red) — battery leg added by #2480" },
-        { "path": "pkg/agent/opencode/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome", "note": "the opencode leg's matrix over the same ONE classifier — battery leg added by #2480" },
+        { "path": "pkg/agent/opencode/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome", "note": "the opencode leg's matrix over the same ONE classifier — battery leg added by #2480" },
         { "path": "pkg/session/turnfailure_test.go", "lane": "battery-tier1", "selector": "TestTurnFailure", "note": "the canonical reasons + abort preservation contract" },
         { "path": "frontend/src/api/messages.test.ts", "lane": "vitest", "note": "the transformHistory history-preservation pins (#2417: the zero-part error bearers kept, the envelope threaded verbatim) — the class's OWNING L4 arm post-#2385" },
         { "path": "frontend/src/components/chat/MessageBubble.turnFailure.test.tsx", "lane": "vitest", "note": "the history/live error-bubble parity render arms" }

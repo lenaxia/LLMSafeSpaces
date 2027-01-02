@@ -6,12 +6,8 @@ package opencode
 // ask_v2.go — the 2.x ask-surface seam for the sessionstate fold wiring
 // (#2238, the 2.4.5 port's consumer leg): the pending-ask list envelope,
 // the form-detail route + reply-body builder, and the permission reply
-// body. The V1 twins of these shapes are the bare-array /question +
-// /permission lists and the {answers: string[][]} / {reply: string}
-// bodies the wiring has always built inline (dialect.go carries their
-// paths and parsers) — the 2.x wire shapes live HERE so the wiring's
-// generation dispatch is route and body selection, never shape
-// re-implementation (Rule 12). The reply/cancel/list paths themselves
+// body. The 2.x wire shapes live HERE so the wiring never
+// re-implements a shape (Rule 12). The reply/cancel/list paths themselves
 // are DialectV2 path methods (dialect_v2.go); the one-form detail path
 // joins them here.
 //

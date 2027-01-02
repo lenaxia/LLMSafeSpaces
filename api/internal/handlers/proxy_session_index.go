@@ -491,8 +491,8 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 		default:
 			// Indeterminate probe (transport/5xx error, the probe
 			// deadline, or a sessionless 2xx answer — reachable:
-			// ParseSessionWire answers (session, nil) with an empty ID
-			// for empty 2xx bodies): defer to the next pass, counter
+			// the adapter's GetSession can answer (nil, nil) or an empty
+			// ID for empty 2xx bodies): defer to the next pass, counter
 			// pinned at threshold so the probe retries (the
 			// harness-error-never-reaps rule, applied to the
 			// confirmation itself).
@@ -611,8 +611,8 @@ func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspac
 // alive; an adapter not-found verdict reports !alive with the typed
 // error the caller matches as the ONE definitive gone-verdict; every
 // other outcome — transport/5xx errors, or a sessionless 2xx answer
-// (nil session / empty ID with nil error, which ParseSessionWire
-// produces for empty 2xx bodies) — is indeterminate and the caller
+// (nil session / empty ID with nil error, which the adapter's
+// GetSession can answer for empty 2xx bodies) — is indeterminate and the caller
 // DEFERS (uncertainty never deletes).
 func (h *ProxyHandler) probeSessionAliveByID(ctx context.Context, workspaceID, sessionID string) (bool, error) {
 	s, err := h.adapter.GetSession(ctx, "", workspaceID, sessionID)

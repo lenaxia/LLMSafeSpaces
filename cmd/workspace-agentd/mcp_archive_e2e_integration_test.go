@@ -192,12 +192,8 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 	agentAddrAtomic.Store(baseURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 
-	// The generation latch — the same test twin of the pod wiring's
-	// pinServerGenerationWhenKnown (#2238) as bootOriginE2E: the REAL
-	// dispatch's seam constructions read the PROCESS latch
-	// (agentdServerGeneration); the boot's /api/info probe latches the
-	// booted binary's generation for this test process (restored at
-	// cleanup so the V1-only #1722 repro never inherits it).
+	// The booted binary must be 2.x, as in bootOriginE2E (1.x is
+	// unsupported — agentd refuses it at boot).
 	require.True(t, srv.ResolvedGeneration(), "opencode 1.x is unsupported — the booted binary must answer as 2.x")
 
 	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider

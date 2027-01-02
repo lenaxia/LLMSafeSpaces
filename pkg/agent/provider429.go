@@ -44,7 +44,6 @@ import (
 	"strings"
 	"time"
 
-	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -378,20 +377,6 @@ func NoticePart(attempt, maxAttempts int, delay time.Duration, verbatim string) 
 		Type: session.PartText,
 		ID:   "provider429-retry-" + strconv.Itoa(attempt),
 		Text: NoticeText(attempt, maxAttempts, delay, verbatim),
-	}
-}
-
-// NoticePartABI renders the normalized notice part in the ABI wire
-// shape — the one conversion both in-pod emitters share (the pi seam's
-// sink and the opencode admitter's publisher), so the live frame the
-// session surface receives is identical regardless of which harness
-// leg is retrying.
-func NoticePartABI(attempt, maxAttempts int, delay time.Duration, verbatim string) *abiv1.Part {
-	p := NoticePart(attempt, maxAttempts, delay, verbatim)
-	return &abiv1.Part{
-		Id:      p.ID,
-		Type:    abiv1.PartType_PART_TYPE_TEXT,
-		Payload: &abiv1.Part_Text{Text: p.Text},
 	}
 }
 

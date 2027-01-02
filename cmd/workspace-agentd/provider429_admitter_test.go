@@ -61,7 +61,12 @@ func TestAuthorityPublishNotice_FansOutPartEndFrame(t *testing.T) {
 	}
 	defer stop()
 
-	a.PublishNotice("ses_notice", agent.NoticePartABI(1, 5, 300*time.Second, ocAdmitCapacity429))
+	notice := agent.NoticePart(1, 5, 300*time.Second, ocAdmitCapacity429)
+	a.PublishNotice("ses_notice", &abiv1.Part{
+		Id:      notice.ID,
+		Type:    abiv1.PartType_PART_TYPE_TEXT,
+		Payload: &abiv1.Part_Text{Text: notice.Text},
+	})
 
 	deadline := time.Now().Add(2 * time.Second)
 

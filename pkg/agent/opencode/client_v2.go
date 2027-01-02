@@ -145,14 +145,11 @@ func (c *Client) promptV2Flat(ctx context.Context, sessionID, text string, deliv
 // InterruptV2 sends a non-destructive interrupt to an opencode V2 session.
 // It POSTs to /api/session/:sid/interrupt with Basic auth.
 //
-// Dual-stack wire shapes (both spike-verified on the release binaries):
-//   - opencode 2.x answers 200 with a JSON body {"interrupted": bool} —
-//     false when the session was idle, true when a turn was cut (the
-//     mid-turn outcome is session.execution.interrupted on the event
-//     stream). The bool is returned.
-//   - opencode 1.18.x answers 204 with no body; the bool is unknowable
-//     there and reads as false — callers that need certainty on 1.18.x
-//     must consult the event stream, same as before.
+// opencode 2.x answers 200 with a JSON body {"interrupted": bool} —
+// false when the session was idle, true when a turn was cut (the
+// mid-turn outcome is session.execution.interrupted on the event
+// stream). The bool is returned; an empty or undecodable body reads as
+// false (callers that need certainty consult the event stream).
 //
 // Interrupt is non-destructive (F8): admitted-but-unpromoted queue
 // entries survive and run on the next execution.wake. This replaces the
@@ -183,7 +180,7 @@ func (c *Client) InterruptV2(ctx context.Context, sessionID string) (bool, error
 		Interrupted bool `json:"interrupted"`
 	}
 	if err := decodeStrict(io.LimitReader(resp.Body, 4096), &body); err != nil {
-		// 1.18.x's 204 carries no body — not an error, just no signal.
+		// An empty body is not an error, just no signal.
 		return false, nil
 	}
 	return body.Interrupted, nil

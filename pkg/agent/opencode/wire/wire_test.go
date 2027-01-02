@@ -121,10 +121,8 @@ func TestParseStepUsageMalformed(t *testing.T) {
 
 // TestParseMessageLevelProgress is the direct table-driven pin for the
 // #1685 progress classifier, defensive branches included. Real-wire
-// shapes are the golden-fixture shapes (see
-// TestGoldenFixture_MessageLevelProgress_CompletionAnchor for the
-// replay pin over every captured event); the synthetic rows below
-// exist only to hit defensive branches the fixtures do not contain.
+// shapes are the 1.x golden-capture shapes (the captures were deleted
+// with 1.x support); the synthetic rows exist to hit defensive branches.
 // RULING R1 (rework r3): the completion discriminator is
 // info.time.completed — present on final upserts, absent mid-flight.
 // The old len(info.Cost)==0 discriminator was inert on every captured
@@ -258,248 +256,6 @@ func TestParseMessageLevelProgress(t *testing.T) {
 	}
 }
 
-// TestGoldenFixture_MessageLevelProgress_CompletionAnchor replays
-// EVERY message.updated event in all four golden fixtures through the
-// classifier and pins the completion anchor (ruling R1): a user send
-// stamps; an assistant upsert stamps IFF info.time.completed is
-// present. The per-fixture counts are pinned like the taxonomy tests —
-// a fixture refresh that changes them must re-pin here consciously.
-// RED against the pre-re-anchor classifier: with the inert
-// len(info.Cost)==0 discriminator, every in-flight creation upsert
-// (cost 0 as a number) stamped.
-func TestGoldenFixture_MessageLevelProgress_CompletionAnchor(t *testing.T) {
-	for _, tt := range []struct {
-		fixture            string
-		userSends          int
-		completedAssistant int
-		inflightAssistant  int
-	}{
-		{"../testdata/sse_events_1_18_10_live.jsonl", 19, 38, 18},
-		{"../testdata/sse_events_1_18_15_live.jsonl", 3, 2, 1},
-		{"../testdata/sse_events_1_19_5_live.jsonl", 4, 4, 2},
-		{"../testdata/sse_events_1_18_35_live.jsonl", 4, 4, 2},
-		{"../testdata/event_store_1_18_10.jsonl", 78, 59, 118},
-		{"../testdata/event_store_1_18_15.jsonl", 3, 1, 2},
-		{"../testdata/event_store_1_19_5.jsonl", 4, 2, 4},
-		{"../testdata/event_store_1_18_35.jsonl", 4, 2, 4},
-	} {
-		t.Run(tt.fixture, func(t *testing.T) {
-			data, err := os.ReadFile(tt.fixture)
-			if err != nil {
-				t.Fatalf("read fixture: %v", err)
-			}
-			var user, completed, inflight int
-			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-				line = strings.TrimPrefix(line, "data: ")
-				var env Envelope
-				if err := json.Unmarshal([]byte(line), &env); err != nil || env.Type == "" {
-					continue
-				}
-				if env.Type != "message.updated" && !isSuffixed(env.Type, "message.updated") {
-					continue
-				}
-				// The anchor truth, decoded from the fixture line itself.
-				var p struct {
-					SessionID string `json:"sessionID"`
-					Info      *struct {
-						Role string `json:"role"`
-						Time struct {
-							Completed *int64 `json:"completed"`
-						} `json:"time"`
-					} `json:"info"`
-				}
-				if err := json.Unmarshal(env.Properties, &p); err != nil {
-					t.Fatalf("message.updated properties undecodable: %v", err)
-				}
-				sid, ok := ParseMessageLevelProgress(env.Type, env.Properties)
-				var wantOK bool
-				switch {
-				case p.Info != nil && p.Info.Role == "user":
-					wantOK, user = true, user+1
-				case p.Info != nil && p.Info.Time.Completed != nil:
-					wantOK, completed = true, completed+1
-				default:
-					wantOK, inflight = false, inflight+1
-				}
-				if ok != wantOK {
-					t.Fatalf("%s: role=%q completed=%v classified ok=%v, want %v — the completion anchor drifted from the fixture",
-						env.Type, func() string {
-							if p.Info != nil {
-								return p.Info.Role
-							}
-							return ""
-						}(), p.Info != nil && p.Info.Time.Completed != nil, ok, wantOK)
-				}
-				if ok && sid != p.SessionID {
-					t.Fatalf("stamp attributed sessionID %q, fixture says %q", sid, p.SessionID)
-				}
-			}
-			if user != tt.userSends || completed != tt.completedAssistant || inflight != tt.inflightAssistant {
-				t.Fatalf("fixture message.updated classes changed: user=%d (pinned %d), completed assistant=%d (pinned %d), in-flight assistant=%d (pinned %d) — fixture refreshed? re-pin consciously",
-					user, tt.userSends, completed, tt.completedAssistant, inflight, tt.inflightAssistant)
-			}
-			// Floor: every fixture must exercise all three classes, or
-			// the pin goes vacuous on refresh.
-			if user == 0 || completed == 0 || inflight == 0 {
-				t.Fatalf("fixture must contain user sends (%d), completed assistant upserts (%d) AND in-flight assistant upserts (%d)",
-					user, completed, inflight)
-			}
-			t.Logf("%s: %d user sends, %d completed assistant upserts stamp; %d in-flight upserts do not",
-				tt.fixture, user, completed, inflight)
-		})
-	}
-}
-
-// Two golden fixtures pin the CURRENT (1.18.10) event surfaces — see
-// testdata/REFRESH.md for provenance and refresh procedure. The same
-// logical event type carries different names on the two surfaces; that
-// dual reality is why the decoder is suffix-tolerant:
-//
-//   - LIVE /event SSE stream: unsuffixed types (message.part.updated),
-//     session.status present (never persisted), no session.next.step.ended
-//   - persisted event store: version-suffixed types (message.part.updated.1)
-//
-// If either test fails on main without a seam change, opencode drifted —
-// re-capture the fixture before touching the parser.
-func TestGoldenFixtureTaxonomy_LiveWire(t *testing.T) {
-	for _, fixture := range []string{"../testdata/sse_events_1_18_10_live.jsonl", "../testdata/sse_events_1_18_15_live.jsonl", "../testdata/sse_events_1_19_5_live.jsonl", "../testdata/sse_events_1_18_35_live.jsonl"} {
-		t.Run(fixture, func(t *testing.T) {
-			taxonomyLiveWireFixture(t, fixture)
-		})
-	}
-}
-
-func taxonomyLiveWireFixture(t *testing.T, fixture string) {
-	data, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	var stepEnded, partUpdates, stepFinishParts, sessionUpdates, suffixed, sessionStatus int
-	decoded := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var env Envelope
-		if err := json.Unmarshal([]byte(line), &env); err != nil {
-			t.Fatalf("fixture line is not a valid envelope: %v — %s", err, line[:80])
-		}
-		if env.Type == "" {
-			t.Fatalf("fixture line missing type: %s", line[:80])
-		}
-		if IsStepEnded(env.Type) {
-			stepEnded++
-		}
-		if strings.HasSuffix(env.Type, ".1") {
-			suffixed++
-		}
-		switch {
-		case IsPartUpdated(env.Type):
-			partUpdates++
-			var p struct {
-				Part struct {
-					Type   string  `json:"type"`
-					Tokens *Tokens `json:"tokens"`
-				} `json:"part"`
-				SessionID string `json:"sessionID"`
-			}
-			if err := json.Unmarshal(env.Properties, &p); err != nil {
-				t.Fatalf("part-update properties undecodable: %v", err)
-			}
-			if p.Part.Type == "step-finish" {
-				stepFinishParts++
-				if p.Part.Tokens == nil {
-					t.Fatalf("step-finish part without tokens — wire shape drifted")
-				}
-				if p.SessionID == "" {
-					t.Fatalf("step-finish part-update without sessionID")
-				}
-				if _, ok, err := ParseStepUsage(env.Type, line); err != nil || !ok {
-					t.Fatalf("ParseStepUsage must decode every golden step-finish event: err=%v ok=%v", err, ok)
-				}
-				decoded++
-			}
-		case env.Type == "session.updated":
-			sessionUpdates++
-		case env.Type == "session.status":
-			sessionStatus++
-		}
-	}
-	if stepEnded != 0 {
-		t.Fatalf("legacy session.next.step.ended must be absent; got %d", stepEnded)
-	}
-	if suffixed != 0 {
-		t.Fatalf("live /event wire types are UNSUFFIXED (verified by verbatim capture); got %d suffixed — wrong fixture?", suffixed)
-	}
-	if partUpdates == 0 || stepFinishParts == 0 || sessionUpdates == 0 || sessionStatus == 0 {
-		t.Fatalf("live fixture must contain part-updates (%d), step-finish parts (%d), session.updates (%d), session.status (%d)",
-			partUpdates, stepFinishParts, sessionUpdates, sessionStatus)
-	}
-	t.Logf("live fixture: %d part-updates, %d step-finish (all decoded), %d session.updates, %d session.status",
-		partUpdates, stepFinishParts, sessionUpdates, sessionStatus)
-}
-
-func TestGoldenFixtureTaxonomy_EventStore(t *testing.T) {
-	for _, fixture := range []string{"../testdata/event_store_1_18_10.jsonl", "../testdata/event_store_1_18_15.jsonl", "../testdata/event_store_1_19_5.jsonl", "../testdata/event_store_1_18_35.jsonl"} {
-		t.Run(fixture, func(t *testing.T) {
-			taxonomyEventStoreFixture(t, fixture)
-		})
-	}
-}
-
-func taxonomyEventStoreFixture(t *testing.T, fixture string) {
-	data, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	var stepEnded, partUpdates, stepFinishParts, sessionUpdates, suffixed int
-	decoded := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var env Envelope
-		if err := json.Unmarshal([]byte(line), &env); err != nil {
-			t.Fatalf("fixture line is not a valid envelope: %v — %s", err, line[:80])
-		}
-		if IsStepEnded(env.Type) {
-			stepEnded++
-		}
-		if strings.HasSuffix(env.Type, ".1") {
-			suffixed++
-		}
-		switch {
-		case IsPartUpdated(env.Type):
-			partUpdates++
-			var p struct {
-				Part struct {
-					Type   string  `json:"type"`
-					Tokens *Tokens `json:"tokens"`
-				} `json:"part"`
-				SessionID string `json:"sessionID"`
-			}
-			if err := json.Unmarshal(env.Properties, &p); err != nil {
-				t.Fatalf("part-update properties undecodable: %v", err)
-			}
-			if p.Part.Type == "step-finish" {
-				stepFinishParts++
-				if p.Part.Tokens == nil || p.SessionID == "" {
-					t.Fatalf("step-finish store row without tokens/sessionID — shape drifted")
-				}
-				if _, ok, err := ParseStepUsage(env.Type, line); err != nil || !ok {
-					t.Fatalf("ParseStepUsage must decode suffixed store events too: err=%v ok=%v", err, ok)
-				}
-				decoded++
-			}
-		case env.Type == "session.updated.1":
-			sessionUpdates++
-		}
-	}
-	if stepEnded != 0 {
-		t.Fatalf("legacy session.next.step.ended must be absent from the 1.18.10 store; got %d", stepEnded)
-	}
-	if partUpdates == 0 || stepFinishParts == 0 || sessionUpdates == 0 || suffixed == 0 {
-		t.Fatalf("store fixture must contain part-updates (%d), step-finish parts (%d), session.updates (%d), suffixed types (%d)",
-			partUpdates, stepFinishParts, sessionUpdates, suffixed)
-	}
-	t.Logf("store fixture: %d part-updates, %d step-finish (all decoded), %d session.updates, %d suffixed",
-		partUpdates, stepFinishParts, sessionUpdates, suffixed)
-}
-
 // --- session.updated (cumulative usage / metering attribution) ---
 
 func TestIsSessionUpdatedToleratesVersionSuffix(t *testing.T) {
@@ -523,7 +279,7 @@ func TestIsSessionUpdatedToleratesVersionSuffix(t *testing.T) {
 
 func TestIsKnownEventType(t *testing.T) {
 	known := []string{
-		// Live /event taxonomy (captured, sse_events_1_18_10_live.jsonl)
+		// Live /event taxonomy (the 1.x capture set, deleted with 1.x support)
 		"session.status", "session.updated", "session.created",
 		"message.part.updated", "message.part.delta", "message.updated",
 		"session.idle", "session.diff", "server.connected", "server.heartbeat",
@@ -553,23 +309,19 @@ func TestIsKnownEventType(t *testing.T) {
 	}
 }
 
-// Every event type in BOTH golden fixtures must classify as known — the
-// fixtures are the pinned truth; a fixture refresh that introduces a new
-// type must extend the taxonomy in the same change (this test forces it).
-func TestIsKnownEventType_CoversBothFixtures(t *testing.T) {
+// Every event type in the pinned capture fixtures must classify as
+// known — the fixtures are the pinned truth; a fixture refresh that
+// introduces a new type must extend the taxonomy in the same change
+// (this test forces it).
+func TestIsKnownEventType_CoversFixtures(t *testing.T) {
 	for _, fixture := range []string{
-		"../testdata/sse_events_1_18_10_live.jsonl",
-		"../testdata/event_store_1_18_10.jsonl",
-		"../testdata/sse_events_1_18_15_live.jsonl",
-		"../testdata/event_store_1_18_15.jsonl",
-		"../testdata/sse_events_1_19_5_live.jsonl",
-		"../testdata/event_store_1_19_5.jsonl",
-		"../testdata/sse_events_1_18_35_live.jsonl",
-		"../testdata/event_store_1_18_35.jsonl",
 		// The #1291 captures: the now-first-class session.next.reasoning.*
 		// and session.next.tool.* families (fixtures are SSE `data: ` lines).
 		"../testdata/events-text-turn.txt",
 		"../testdata/events-tool-turn.txt",
+		// The 2.x /api/event captures (the pinned generation).
+		"../testdata/sse_events_2_4_5_live.jsonl",
+		"../testdata/sse_events_2_4_5_asks_live.jsonl",
 	} {
 		data, err := os.ReadFile(fixture)
 		if err != nil {

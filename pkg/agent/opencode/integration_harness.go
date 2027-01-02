@@ -475,7 +475,7 @@ func (s *opencodeServer) ResolvedGeneration() bool {
 			}
 		}
 		if time.Now().After(deadline) {
-			s.t.Fatal("the generation probe never answered definitively — /api/info stayed non-2xx past the health wait; an unreadable boot is a harness bug, not a mixed-fleet verdict")
+			s.t.Fatal("the generation probe never answered definitively — /api/info stayed non-2xx past the health wait; an unreadable boot is a harness bug, not a generation verdict")
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

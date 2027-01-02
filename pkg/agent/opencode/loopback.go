@@ -453,10 +453,8 @@ const seamDefaultTimeout = 10 * time.Minute
 // does not need reuse; correctness does.
 // NewLoopbackClient builds the seam client for the pod's loopback
 // opencode serve (keep-alives off — the loopback one-shot pattern).
-// The optional opts land AFTER the transport defaults, so the pod
-// wiring can pin the server generation (#2238:
-// WithServerGeneration from the boot /api/info latch) while every
-// existing two-arg caller is unchanged.
+// The optional opts land AFTER the transport defaults, so a caller can
+// override them while every two-arg caller is unchanged.
 func NewLoopbackClient(baseURL, password string, opts ...Option) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true

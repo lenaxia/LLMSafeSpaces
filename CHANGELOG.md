@@ -533,6 +533,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     drops the `/global/health` fallback. Docs: the Dockerfile pin comment,
     the release-bump checklist and the harness contract's opencode row
     describe 2.x only.
+  - The last 1.x parsers are deleted: the 1.x `Dialect` list/route helpers
+    (`EventStreamPath`, `ParseQuestionListItem`,
+    `ParsePermissionListItem`), `opencode.ParseSessionWire`,
+    `opencode.ParseMessageWire` and the 1.x message translator,
+    `opencode.ParseProviderCatalog` (the 1.x `GET /provider` parser) and
+    `agent.NoticePartABI`. So are the 1.x fixtures: the 1.18.10, 1.18.15,
+    1.18.35 and 1.19.5 `/event` and event-store captures with their ABI
+    goldens, the 1.18.10 session and history captures, the 1.18.15
+    ask-terminal-state capture and the 1.x `/provider` recordings. The
+    tests that only read them are gone or now use 2.x-shaped bodies.
+    `v2_messages_1_18_15.json` stays, because the 2.x history arm still
+    parses that V2-store shape.
+  - New repolint check `OpencodeV1GenerationCheck`
+    (`pkg/repolint/opencode_v1_generation.go`). It fails when non-test Go
+    code names a deleted dispatch identifier (`isV2Server`,
+    `WithServerGeneration`, `PinServerGeneration`, agentd's generation
+    latch helpers, `OPENCODE_V1_BINARY`, …), when a `1_18_` fixture
+    appears under `pkg/agent/opencode/` (the kept V2-store capture is
+    allow-listed by exact path), or when a `.github/workflows/` line pins
+    a `1.18.` version. CHANGELOG.md and the worklogs/, design/ and
+    reports/ trees are exempt.
 
 ### Added
 - **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).

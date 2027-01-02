@@ -19,18 +19,13 @@ func Register() {
 // once wrapped the base in a V1 wrapper (since deleted) whose history
 // and delivery-verify overrides hardwired the V1 store (the #1314 split's
 // "read the same store you write to" invariant, frozen at the 1.x
-// generation). The 2.4.5 port landed its generation dispatch on the
-// shared Adapter — dead code in production: every 2.x pod's history
-// read rode the deleted V1 route into the SPA HTML catch-all and
-// 502'd. The invariant the split protects is generation-RELATIVE (on
-// a 2.x pod the write path IS the 2.x prompt route and the 2.x store
-// is the store it writes to), and the adapter the registry hands out
-// is constructed ONCE per harness type and cached across a MIXED
-// fleet (1.18.35 and 2.4.5 pods side by side) — a construction-time
-// V1 choice cannot be per-pod. The dispatch is: per call, resolve →
-// probe → the pod's own generation. The V1 arm of that dispatch is
-// byte-identical to the wrapper's wire (LEG 3), so 1.x pins are
-// unchanged.
+// generation). The 2.4.5 port landed its 2.x arms on the shared
+// Adapter — dead code in production: every 2.x pod's history read rode
+// the deleted V1 route into the SPA HTML catch-all and 502'd. On a 2.x
+// pod the write path IS the 2.x prompt route and the 2.x store is the
+// store it writes to; with 1.x support removed
+// (tsk-daring-council-greets) every call resolves → probes (refusing a
+// 1.x server) → takes the 2.x arm.
 //
 // The pin gate's registry row pins this (pin_gate_test.go).
 func RegisterAdapter() {

@@ -761,7 +761,7 @@ harness-behavior-tier1:
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family + the phantom-busy heal matrix"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestReconcileSessionState'

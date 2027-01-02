@@ -256,8 +256,8 @@ func TestSessionIndexReconcile_ProbeIndeterminateDefersReap(t *testing.T) {
 }
 
 // TestSessionIndexReconcile_Sessionless2xxProbeDefersReap pins the
-// round-1 review finding-2 leg: ParseSessionWire answers a NON-NIL
-// parse with an empty session (nil error) for empty 2xx bodies — a
+// round-1 review finding-2 leg: the adapter's GetSession can answer
+// an empty session (nil error) for empty 2xx bodies — a
 // sessionless probe verdict that is neither alive nor a gone-verdict.
 // Uncertainty never deletes: the row survives, the counter pins.
 func TestSessionIndexReconcile_Sessionless2xxProbeDefersReap(t *testing.T) {

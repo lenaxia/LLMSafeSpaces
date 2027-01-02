@@ -603,8 +603,7 @@ func (t *sessionStatusTracker) processEvent(data string) {
 		// pair. The event-type arms are generation-neutral (the V1 and
 		// V2 taxonomies are disjoint, LEG 3: a V1 stream never carries
 		// execution.*), mirroring the ABI translator's single-switch
-		// shape. The ROUTE dispatch (generation pin) is above; this is
-		// payload dispatch by type name.
+		// shape — payload dispatch by type name.
 		t.handleExecutionEvent(evt.Type, []byte(data))
 	case "":
 		// Nested format (legacy global SSE endpoint only): its events

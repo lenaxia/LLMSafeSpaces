@@ -21,20 +21,63 @@ func loadFixture(t *testing.T, name string) []byte {
 	return data
 }
 
-func TestParseSessionWire_RealShape1_18_10(t *testing.T) {
-	body := loadFixture(t, "session_get_1_18_10.json")
-	s, err := ParseSessionWire(body, "ws-1")
-	require.NoError(t, err, "ParseSessionWire must not fail on the 1.18.10 wire shape")
-	require.NotNil(t, s)
-	assert.NotEmpty(t, s.ID)
-	assert.Equal(t, "Test Session", s.Title)
+// sessionsResponse2x is a GET /api/session body in the 2.x
+// SessionsResponse shape (openapi-2.4.5.json: {data: [Session.Info],
+// cursor}) — Session.Info carries model {id, providerID}, agent, a bare
+// number cost, the structured tokens object and time {created, updated};
+// it has no status field.
+const sessionsResponse2x = `{
+	"data": [
+		{
+			"id": "ses_0001",
+			"projectID": "prj_0001",
+			"cost": 0,
+			"tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+			"time": {"created": 1796691642755, "updated": 1796691642755},
+			"title": "first",
+			"location": {"directory": "/workspace"}
+		},
+		{
+			"id": "ses_0002",
+			"parentID": "ses_0001",
+			"projectID": "prj_0001",
+			"agent": "build",
+			"model": {"id": "glm-5.2", "providerID": "thekaocloud", "variant": "default"},
+			"cost": 0.42,
+			"tokens": {"input": 4868893, "output": 330410, "reasoning": 35310, "cache": {"read": 761649152, "write": 0}},
+			"time": {"created": 1796691642755, "updated": 1796691700000},
+			"title": "Test Session",
+			"location": {"directory": "/workspace"}
+		}
+	],
+	"cursor": {"previous": null, "next": null}
+}`
+
+func parse2xSessions(t *testing.T) map[string]session.Session {
+	t.Helper()
+	sessions, err := ParseSessionListWire([]byte(sessionsResponse2x), "ws-1")
+	require.NoError(t, err)
+	require.Len(t, sessions, 2)
+	byID := make(map[string]session.Session, len(sessions))
+	for _, s := range sessions {
+		assert.Equal(t, "ws-1", s.WorkspaceID)
+		byID[s.ID] = s
+	}
+	return byID
 }
 
-func TestParseSessionWire_RealShape1_18_10_TokensExtracted(t *testing.T) {
-	body := loadFixture(t, "session_get_1_18_10.json")
-	s, err := ParseSessionWire(body, "ws-1")
-	require.NoError(t, err)
-	require.NotNil(t, s)
+func TestParseSessionListWire_2x_AllFields(t *testing.T) {
+	s := parse2xSessions(t)["ses_0002"]
+	assert.Equal(t, "Test Session", s.Title)
+	assert.Equal(t, "ses_0001", s.ParentID)
+	assert.Equal(t, "build", s.AgentID, "agent field must be extracted from wire")
+	require.NotNil(t, s.Model, "model must be extracted")
+	assert.Equal(t, "glm-5.2", s.Model.ID)
+	assert.Equal(t, "thekaocloud", s.Model.Provider, "provider must be extracted from the providerID key")
+}
+
+func TestParseSessionListWire_2x_TokensExtracted(t *testing.T) {
+	s := parse2xSessions(t)["ses_0002"]
 	require.NotNil(t, s.Cost, "session.Cost must be populated from the tokens object")
 	assert.Equal(t, int64(4868893), s.Cost.InputTokens)
 	assert.Equal(t, int64(330410), s.Cost.OutputTokens)
@@ -42,65 +85,14 @@ func TestParseSessionWire_RealShape1_18_10_TokensExtracted(t *testing.T) {
 	assert.Equal(t, int64(761649152), s.Cost.CacheReadTokens)
 }
 
-func TestParseSessionWire_SummaryString_Legacy1_15_12(t *testing.T) {
-	body := []byte(`{"id":"ses_old","title":"Old","status":{"type":"idle"},"summary":"legacy string"}`)
-	s, err := ParseSessionWire(body, "ws-1")
-	require.NoError(t, err)
-	require.NotNil(t, s)
-	assert.Equal(t, "ses_old", s.ID)
-}
-
-func TestParseSessionListWire_RealShape1_18_10(t *testing.T) {
-	body := loadFixture(t, "session_list_1_18_10.json")
-	sessions, err := ParseSessionListWire(body, "ws-1")
-	require.NoError(t, err)
-	require.True(t, len(sessions) >= 2)
-}
-
-func TestParseSessionWire_SummaryAbsent(t *testing.T) {
-	body := []byte(`{"id":"ses_nosummary","status":{"type":"idle"}}`)
-	s, err := ParseSessionWire(body, "ws-1")
-	require.NoError(t, err)
-	require.NotNil(t, s)
-	assert.Equal(t, "ses_nosummary", s.ID)
-}
-
-// --- Contract tests against golden fixtures ---
-//
-// These tests lock down the wire-shape contract between opencode 1.18.10
-// and our translate layer. If opencode changes any field name, type, or
-// shape, these tests break with a clear fixture-vs-code diff rather than
-// a mysterious 502 in production.
-
-func TestContract_SessionGet_1_18_10_AllFields(t *testing.T) {
-	body := loadFixture(t, "session_get_1_18_10.json")
-	s, err := ParseSessionWire(body, "ws-contract")
-	require.NoError(t, err)
-	require.NotNil(t, s)
-
-	assert.NotEmpty(t, s.ID)
-	assert.NotEmpty(t, s.Title)
-	require.NotNil(t, s.Model, "model must be extracted")
-	assert.NotEmpty(t, s.Model.Provider, "provider must be extracted (1.18.10 wire shape)")
-	assert.NotEmpty(t, s.Model.ID, "model ID must be extracted")
-	require.NotNil(t, s.Cost, "cost/tokens must be extracted from tokens object")
-	assert.Greater(t, s.Cost.InputTokens, int64(0), "input tokens must be > 0")
-	assert.Greater(t, s.Cost.OutputTokens, int64(0), "output tokens must be > 0")
-	assert.NotEmpty(t, s.Status, "status must be extracted")
-	assert.Equal(t, session.StatusIdle, s.Status,
-		"status must be 'idle' extracted from the fixture's status.type field")
-}
-
-func TestContract_SessionList_1_18_10_AllFields(t *testing.T) {
-	body := loadFixture(t, "session_list_1_18_10.json")
-	sessions, err := ParseSessionListWire(body, "ws-contract")
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(sessions), 2, "fixture must have at least 2 sessions")
-
-	for _, s := range sessions {
-		assert.NotEmpty(t, s.ID, "every session must have an ID")
-		assert.NotEmpty(t, s.Status, "every session must have a status extracted")
-		assert.Contains(t, []session.Status{session.StatusIdle, session.StatusBusy}, s.Status,
-			"status must be a valid known variant, not the 'unknown' default")
-	}
+// TestParseSessionListWire_2x_NoStatusNoModel: Session.Info carries no
+// status field and model/agent are optional — the record still parses,
+// status is unknown (never a fabricated idle), model stays nil.
+func TestParseSessionListWire_2x_NoStatusNoModel(t *testing.T) {
+	s := parse2xSessions(t)["ses_0001"]
+	assert.Equal(t, "first", s.Title)
+	assert.Equal(t, session.StatusUnknown, s.Status)
+	assert.Nil(t, s.Model)
+	assert.Empty(t, s.AgentID)
+	assert.Empty(t, s.Summary)
 }

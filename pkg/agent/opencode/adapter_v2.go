@@ -4,25 +4,19 @@
 package opencode
 
 // adapter_v2.go — the V2-path adapter (#1314 refactor) and the shared
-// Adapter's generation-dispatched V2 arms (the 0.44.34 port lane,
-// story 2).
+// Adapter's 2.x arms (the 0.44.34 port lane, story 2).
 //
-// V2 is the store at GET /api/session/:id/message, with the
-// session.next.* SSE events.
+// V2 is the store at GET /api/session/:id/message, with the 2.x
+// /api/event SSE events.
 //
-// The shared Adapter's five interactive verbs (create, by-ID resolve,
-// list, history, sync send) now DISPATCH by the resolved client's
-// generation pin (story 1's resolveWorkspaceClient probe): a 2.x pod
-// deleted the V1 route group — POST /session 405s and every V1 GET
-// answers the web-app HTML catch-all (the 0.44.34 incident's exact
-// wire shapes) — so those verbs ride the arms below. The V1 bodies in
-// adapter.go are the rollback state's wire, byte-identical (LEG 3).
-//
-// The #2269 story extended the dispatch to the FULL adapter surface:
-// the remaining verbs (rename, delete, count, the ask surface, the
-// SSE stream, the delivery oracle) ride the arms below too — every
-// wire verb in agent.Adapter now dispatches, which is what the
-// full-surface pin gate (pin_gate_test.go) enforces.
+// Every wire verb in agent.Adapter (create, by-ID resolve, list,
+// history, sync send, rename, delete, count, the ask surface, the SSE
+// stream, the delivery oracle) rides the arms below: opencode 2.x is
+// the only supported generation (1.x support was removed,
+// tsk-daring-council-greets — a 2.x pod answers the deleted 1.x route
+// group with 405s and the web-app HTML catch-all, the 0.44.34
+// incident's wire shapes). The full-surface pin gate (pin_gate_test.go)
+// enforces it.
 
 import (
 	"bufio"
@@ -41,7 +35,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// --- The shared Adapter's V2 arms (generation-dispatched) ----------
+// --- The shared Adapter's V2 arms -----------------------------------
 
 // sessionListPageCeiling bounds the V2 session-list cursor walk: 40
 // pages × the default 50 rows = 2000 sessions — far beyond any real
@@ -333,14 +327,13 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 	return agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
 }
 
-// --- The #2269 verbs' generation-dispatched V2 arms ------------------
+// --- The #2269 verbs' V2 arms -----------------------------------------
 //
 // The remaining adapter verbs (rename, delete, count, the ask surface,
 // the SSE stream, the delivery oracle) ported onto the same seam
 // discipline as story 2's five: each verb resolves the client (the ONE
-// /api/info generation probe), then takes its arm — the V1 bodies in
-// adapter.go stay byte-identical below the dispatch lines (LEG 3, the
-// rollback state). Route knowledge is the seam dialect's
+// /api/info probe, which refuses a 1.x server), then takes its 2.x
+// arm. Route knowledge is the seam dialect's
 // (DialectV2 — never a hand-rolled literal); the ask-surface wire
 // shapes are ask_v2.go's (the same builders agentd's fold wiring
 // rides), so the API-side adapter and the pod-side consumer share ONE

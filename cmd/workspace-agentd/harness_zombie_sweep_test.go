@@ -806,9 +806,7 @@ func TestZombieSweepV2LivenessConsultsActiveMap(t *testing.T) {
 	s := &harnessZombieSweeper{
 		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
 		newSeam: func(string) agent.SeamClient {
-			// The 2.x pin: CONSTRUCTION truth on the seam client
-			// (WithServerGeneration), the generation dispatch the
-			// supervisor's binary pin will carry in production.
+			// The seam client speaks the 2.x wire unconditionally.
 			return opencode.NewClient(f.srv.URL, "pw", nil)
 		},
 		now: time.Now,

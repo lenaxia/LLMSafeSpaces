@@ -226,20 +226,11 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 	agentAddrAtomic.Store(baseURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 
-	// The generation latch — the test twin of the pod wiring's
-	// pinServerGenerationWhenKnown (#2238): the mcpHandler's seam
-	// constructions read the PROCESS latch (agentdServerGeneration),
-	// which the supervisor resolves once the harness answers. Here the
-	// resolution is the harness's own /api/info probe: the booted
-	// binary's generation latches the whole test process's seam wire
-	// (1.x floor: the mixed-fleet posture; 2.x: the /api/* routes).
-	// Restored at cleanup so same-process legs (the V1-only #1722 repro)
-	// never inherit this test's verdict.
+	// The booted binary must be 2.x (1.x is unsupported — agentd
+	// refuses it at boot): the harness's own /api/info probe answers.
 	require.True(t, srv.ResolvedGeneration(), "opencode 1.x is unsupported — the booted binary must answer as 2.x")
 
-	// StartIntegrationServer already waits for /global/health. The
-	// client carries the resolved generation pin (the pod wiring's
-	// WithServerGeneration-from-the-latch shape).
+	// StartIntegrationServer already waits for /global/health.
 	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider
 }
 

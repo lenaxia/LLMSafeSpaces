@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -181,34 +179,31 @@ func (e *sessionsActEnv) noAct(t *testing.T) {
 	}
 }
 
-// sendFixture loads the captured 1.18.10 flat-tool assistant message and
-// translates it through the SAME exported seam both write paths use.
+// sendFixture is a representative assistant send result: a text part
+// plus a completed tool part (input + output bytes ride the ABI wire).
 func sendFixture(t *testing.T) session.Message {
 	t.Helper()
-	raw := fixtureBytes(t)
-	msg, _, err := opencode.ParseMessageWire(raw)
-	require.NoError(t, err)
-	return msg
-}
-
-func fixtureBytes(t *testing.T) []byte {
-	t.Helper()
-	arr := fixtureArray(t)
-	return []byte(arr[1])
-}
-
-func fixtureArray(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile("../../../pkg/agent/opencode/testdata/history_1_18_10_flat_tool.json")
-	require.NoError(t, err)
-	var arr []json.RawMessage
-	require.NoError(t, json.Unmarshal(raw, &arr))
-	require.GreaterOrEqual(t, len(arr), 2)
-	out := make([]string, len(arr))
-	for i, r := range arr {
-		out[i] = string(r)
+	started := time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
+	completed := started.Add(2 * time.Second)
+	return session.Message{
+		ID:        "msg_fixture_1",
+		SessionID: "ses_1",
+		Type:      session.MessageAssistant,
+		Parts: []session.Part{
+			{Type: session.PartText, ID: "prt_1", Text: "fixture reply"},
+			{Type: session.PartTool, ID: "prt_2", Tool: &session.ToolPart{
+				CallID: "call_1",
+				Name:   "bash",
+				Input:  json.RawMessage(`{"command":"ls"}`),
+				Output: json.RawMessage(`"file.go"`),
+				State: session.ToolState{
+					Status:      session.ToolStatusCompleted,
+					StartedAt:   &started,
+					CompletedAt: &completed,
+				},
+			}},
+		},
 	}
-	return out
 }
 
 // --- CreateSession ------------------------------------------------------

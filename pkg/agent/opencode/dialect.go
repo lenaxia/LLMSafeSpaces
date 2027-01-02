@@ -10,17 +10,13 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
-// Dialect is the opencode-specific vocabulary: route paths, SSE event
-// classification, and event parsing. Internal to the agent side since
-// #828 batch 4 (the handler-level agent.Dialect interface is retired):
-// the adapter here and agentd's store readers
-// (cmd/workspace-agentd/sessionstate_wiring.go) are the consumers — no
-// platform/handler code.
+// Dialect is the opencode-specific SSE event classification and event
+// parsing for the question/permission/status event shapes. Internal to
+// the agent side since #828 batch 4 (the handler-level agent.Dialect
+// interface is retired): the ABI event translator (translate_abi.go) is
+// the consumer — no platform/handler code. The 2.x route paths and list
+// parsers live on DialectV2 (dialect_v2.go).
 type Dialect struct{}
-
-// --- Session route paths ---
-
-func (d *Dialect) EventStreamPath() string { return "/event" }
 
 // --- SSE event classification ---
 
@@ -88,20 +84,6 @@ type ocSessionStatusEvent struct {
 
 type ocStatusDetail struct {
 	Type string `json:"type"`
-}
-
-// ParseQuestionListItem parses one entry of opencode's GET /question list
-// into the normalized QuestionRequest (the list entries share the
-// question.asked properties shape). Used by the API adapter's ListPending
-// and by agentd's sessionstate store reader (US-69.3).
-func (d *Dialect) ParseQuestionListItem(raw json.RawMessage) (*agent.QuestionRequest, error) {
-	return d.ParseQuestionRequest("question.asked", raw)
-}
-
-// ParsePermissionListItem parses one entry of GET /permission (shares the
-// permission.asked properties shape).
-func (d *Dialect) ParsePermissionListItem(raw json.RawMessage) (*agent.PermissionRequest, error) {
-	return d.ParsePermissionRequest("permission.asked", raw)
 }
 
 func (d *Dialect) ParseQuestionRequest(eventType string, properties json.RawMessage) (*agent.QuestionRequest, error) {
