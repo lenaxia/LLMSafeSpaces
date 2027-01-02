@@ -658,7 +658,11 @@ func TestNotifyMetricsWired(t *testing.T) {
 	assert.Greater(t, notifyOutcome(t, notifyOutcomeDebounced), debouncedBefore)
 	f.n.handleFrame(seqStatusFrame("ses_w", 23, abiv1.SessionStatus_SESSION_STATUS_IDLE))
 	waitForNotice(t, f.deliver.ch)
-	assert.Greater(t, notifyOutcome(t, notifyOutcomeSent), sentBefore,
+	// The notice reaches the channel INSIDE DeliverSettle; the notifier
+	// counts "sent" only after it returns — wait for the count, never
+	// read it at the hand-off.
+	assert.Eventually(t, func() bool { return notifyOutcome(t, notifyOutcomeSent) > sentBefore },
+		5*time.Second, time.Millisecond,
 		"the capturing fixture's deliverer counts as a sent notification")
 
 	// skipped_subtask: a subtask broadcaster's settle never notifies —
@@ -671,7 +675,8 @@ func TestNotifyMetricsWired(t *testing.T) {
 	sf.n.handleFrame(statusFrame("ses_sub", abiv1.SessionStatus_SESSION_STATUS_BUSY))
 	sf.n.handleFrame(statusFrame("ses_sub", abiv1.SessionStatus_SESSION_STATUS_IDLE))
 	assertNoNotice(t, sf.deliver.ch, sf.debounce*4, "")
-	assert.Greater(t, notifyOutcome(t, notifyOutcomeSkippedSubtask), subBefore)
+	assert.Eventually(t, func() bool { return notifyOutcome(t, notifyOutcomeSkippedSubtask) > subBefore },
+		5*time.Second, time.Millisecond)
 
 	assert.Greater(t, notifyOutcome(t, notifyOutcomeRefusedSelf), selfBefore)
 	assert.Greater(t, notifyOutcome(t, notifyOutcomeRefusedCycle), cycleBefore)
