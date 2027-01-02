@@ -171,4 +171,4 @@ open); add the sandbox line there once it lands.
 - `helm/templates/workspace-sandbox-cilium.yaml`
 - `helm/values.yaml`
 - `scripts/workspace-egress-sandbox-e2e.sh`
-- `worklogs/NNNN_2027-01-01_workspace-network-sandbox.md`
+- `worklogs/1628_2027-01-01_workspace-network-sandbox.md`
