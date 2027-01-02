@@ -101,7 +101,7 @@ type boardManager interface {
 	DeposeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, ptr board.SalvagePointer, requestID string) (*board.Task, error)
 	DeleteTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID string, reconnect bool, requestID string) (*board.DeleteResult, error)
 	PauseTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string) (*board.Task, error)
-	ResumeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string) (*board.Task, error)
+	ResumeTask(ctx context.Context, actor board.Actor, taskID, shortIDOrID, requestID string, opts board.ResumeOptions) (*board.Task, error)
 	AddDependency(ctx context.Context, actor board.Actor, taskID, shortIDOrID, dependsOnID, requestID string) error
 	RemoveDependency(ctx context.Context, actor board.Actor, taskID, shortIDOrID, dependsOnID, requestID string) error
 
@@ -860,10 +860,48 @@ func (h *BoardHandler) PauseTask(c *gin.Context) {
 	c.JSON(http.StatusOK, t)
 }
 
+// boardResumeRequest is the resume body: the lifecycle requestId plus
+// the explicit re-run lever (a merged recorded PR holds the story
+// paused unless rerun is true — resume_merged.go).
+type boardResumeRequest struct {
+	RequestID string `json:"requestId"`
+	Rerun     bool   `json:"rerun"`
+}
+
+// bindBoardResumeBody binds the optional resume body. An absent or empty
+// body is every field's default; a malformed one is a 400 (the pod
+// seam's bindBoardBody answer) — rerun changes the outcome, so a
+// payload that fails to bind is never silently read as rerun=false.
+func bindBoardResumeBody(c *gin.Context) (boardResumeRequest, bool) {
+	var req boardResumeRequest
+	if c.Request.Body == nil {
+		return req, true
+	}
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return req, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, true
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return boardResumeRequest{}, false
+	}
+	return req, true
+}
+
 // ResumeTask clears the pause and delivers the resume directive; a
-// lapsed lease re-enters the FIFO pool.
+// lapsed lease re-enters the FIFO pool. A merged recorded PR refuses
+// 409 already_merged (the story stays paused) unless rerun is set.
 func (h *BoardHandler) ResumeTask(c *gin.Context) {
-	t, err := h.board.ResumeTask(c.Request.Context(), h.boardActor(c), "", c.Param("id"), bindBoardLifecycleBody(c))
+	req, ok := bindBoardResumeBody(c)
+	if !ok {
+		return
+	}
+	t, err := h.board.ResumeTask(c.Request.Context(), h.boardActor(c), "", c.Param("id"), req.RequestID, board.ResumeOptions{Rerun: req.Rerun})
 	if err != nil {
 		renderBoardError(c, err)
 		return

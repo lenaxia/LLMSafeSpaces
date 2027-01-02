@@ -241,3 +241,64 @@ func TestEnsureWorkspaceServiceAccount_BedrockAnnotation_AddedVerbatim(t *testin
 	assert.Equal(t, roleArn, sa.Annotations["eks.amazonaws.com/role-arn"],
 		"the ARN must be passed verbatim — this is the annotation the EKS Pod Identity webhook reads")
 }
+
+// LC1 (B-G10): the SA is create-or-update. A changed BedrockInvokeRoleArn
+// rewrites the annotation on an existing SA, clearing it removes the
+// annotation, foreign annotations survive, and a converged SA is not
+// rewritten.
+func TestEnsureWorkspaceServiceAccount_ConvergesBedrockAnnotation(t *testing.T) {
+	ws := &v1.Workspace{}
+	ws.Name = "ws-sa-converge"
+	ws.Namespace = "ns"
+	ws.UID = "uid-sa-converge"
+	key := types.NamespacedName{Name: bootstrapSAName(ws.Name), Namespace: ws.Namespace}
+
+	r := reconcilerFor(t)
+	r.BedrockInvokeRoleArn = "arn:aws:iam::111111111111:role/old"
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	sa.Annotations["example.com/keep"] = "yes"
+	require.NoError(t, r.Update(context.Background(), sa))
+
+	r.BedrockInvokeRoleArn = "arn:aws:iam::222222222222:role/new"
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	assert.Equal(t, "arn:aws:iam::222222222222:role/new", sa.Annotations["eks.amazonaws.com/role-arn"])
+	assert.Equal(t, "yes", sa.Annotations["example.com/keep"])
+
+	rv := sa.ResourceVersion
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	assert.Equal(t, rv, sa.ResourceVersion, "a converged SA must not be rewritten")
+
+	r.BedrockInvokeRoleArn = ""
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	assert.NotContains(t, sa.Annotations, "eks.amazonaws.com/role-arn")
+	assert.Equal(t, "yes", sa.Annotations["example.com/keep"])
+}
+
+// LC1 (B-G10): an SA whose automount was flipped on out-of-band is reset to
+// false (G17: the main container never sees an SA token).
+func TestEnsureWorkspaceServiceAccount_ConvergesAutomountFalse(t *testing.T) {
+	ws := &v1.Workspace{}
+	ws.Name = "ws-sa-automount"
+	ws.Namespace = "ns"
+	ws.UID = "uid-sa-automount"
+	key := types.NamespacedName{Name: bootstrapSAName(ws.Name), Namespace: ws.Namespace}
+
+	r := reconcilerFor(t)
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	trueVal := true
+	sa.AutomountServiceAccountToken = &trueVal
+	require.NoError(t, r.Update(context.Background(), sa))
+
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+	require.NoError(t, r.Get(context.Background(), key, sa))
+	require.NotNil(t, sa.AutomountServiceAccountToken)
+	assert.False(t, *sa.AutomountServiceAccountToken)
+}
