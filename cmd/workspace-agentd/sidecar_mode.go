@@ -357,6 +357,11 @@ func runSidecarCommand(_ []string) int {
 	// nil bus → the v1 point-to-point leg, same as single-container
 	// mode. runShutdown's bgCancel joins the consumers + loops.
 	wireSidecarNotifierBus(bgCtx, &bgWg, sidecarAuthority, os.Getenv, password, log)
+	// Tool-call network audit (tsk-leisure-cyclone-sings): one stdout
+	// line per network-capable tool call → Vector → Loki
+	// {app="agentd", stream="tool-net"}; off the tool-call path
+	// (tool_net_audit.go).
+	startToolNetAudit(bgCtx, &bgWg, sidecarAuthority, os.Getenv)
 	startBackgroundLoops(bgCtx, &bgWg, deps)
 	// #1576 layer 1's signal: the sidecar learns generation boundaries
 	// from the supervisor's ChildPID (boot observation + every respawn)
