@@ -76,8 +76,10 @@ refuses it at resolve), PR 2 (#2841), PR 3 (#2842) and PR 4 (#2838).
     `agentdServerGeneration`, `ocAskGeneration`,
     `pinServerGenerationWhenKnown`, `reverifyServerGenerationWhileV1`,
     `resolveServerGeneration` or `OPENCODE_V1_BINARY`.
-  - Any file under `pkg/agent/opencode/**/testdata/` whose name contains
-    `1_18_`.
+  - Any file under `pkg/agent/opencode/**/testdata/` whose name carries a
+    1.x version marker (`1_<minor>_<patch>`) or is one of the deleted
+    `opencode-{provider,config-providers}-recorded.json` captures (review
+    r1: the 1.19.5 and unversioned captures are 1.x artifacts too).
   - Any `.github/workflows/*.y{a,}ml` line containing both `1.18.` and
     `version`.
 
