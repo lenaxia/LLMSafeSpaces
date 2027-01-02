@@ -871,6 +871,98 @@ tests:
               summary: "Fail-closed relay batches (zero LLM credentials delivered)"
               description: "Design 0061 §4: strict-mode not-ready mutes (or any fail-closed relay degrade) delivered ZERO llm entries in the last 10m — workspaces are losing all LLM providers (the #1548 harm). The fallback counter is silent in strict mode by design; THIS series is the mode-independent detector."
 
+  # ── BoardPresenceChannelDown (#2688) ──────────────────────────────────
+  # Down with live claims, exported by two API replicas: pending until
+  # the 5m hold elapses, then ONE alert per workspace (max by drops the
+  # replica's job/instance).
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="a",workspace_id="ws-gap"}'
+        values: '1x20'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="b",workspace_id="ws-gap"}'
+        values: '1x20'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",instance="a",workspace_id="ws-ok"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              workspace_id: ws-gap
+            exp_annotations:
+              summary: "Board presence channel down for workspace ws-gap with live claims"
+              description: "Workspace ws-gap carries live board claims but its agentd presence channel has not beaten for over 90s (see llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen by the presence watchdog and escalate to stale_presence owner questions 2h after the last beat (paused or already-escalated claims are held as they are). Check that agentd is publishing board presence (sidecar and single-container modes both start the presence publisher), restore the pod, or release the claims."
+
+  # A short gap (3m down, then beats again) never fires; a beating
+  # workspace never fires.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-blip"}'
+        values: '1x3 0x16'
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-ok"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+
+  # Recovery: down long enough to fire, then the channel beats again —
+  # the alert resolves.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_channel_down{job="test-release-llmsafespaces-api",workspace_id="ws-heal"}'
+        values: '1x8 0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              workspace_id: ws-heal
+            exp_annotations:
+              summary: "Board presence channel down for workspace ws-heal with live claims"
+              description: "Workspace ws-heal carries live board claims but its agentd presence channel has not beaten for over 90s (see llmsafespaces_board_presence_channel_last_beat_age_seconds). Its in-flight claims are frozen by the presence watchdog and escalate to stale_presence owner questions 2h after the last beat (paused or already-escalated claims are held as they are). Check that agentd is publishing board presence (sidecar and single-container modes both start the presence publisher), restore the pod, or release the claims."
+      - eval_time: 12m
+        alertname: LLMSafeSpacesBoardPresenceChannelDown
+        exp_alerts: []
+
+  # ── BoardPresenceGapBlind (#2688 review) ──────────────────────────────
+  # Recurring claim-count failures (every pass): fires after the 10m hold.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_gap_observe_failures_total{job="test-release-llmsafespaces-api",stage="claim_count"}'
+        values: '0+2x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: api
+              stage: claim_count
+            exp_annotations:
+              summary: "Board presence-gap metric is blind (claim_count failing)"
+              description: 'The API presence watchdog''s claim_count read keeps failing, so llmsafespaces_board_presence_channel_down is not being refreshed and LLMSafeSpacesBoardPresenceChannelDown cannot be trusted (a workspace may be down with frozen claims while its gauge still reads 0). Check API logs for "board presence watchdog" and the board database''s health; board_health''s presence_channel line reads the database directly and is unaffected.'
+
+  # One transient failure (a single DB blip): never fires.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_board_presence_gap_observe_failures_total{job="test-release-llmsafespaces-api",stage="channel_read"}'
+        values: '0x3 1x27'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LLMSafeSpacesBoardPresenceGapBlind
+        exp_alerts: []
+
   # ── Session anti-entropy S3: session-index reconcile backlog ──────────
   # A row undecided past K passes counts reap_deferred_overdue every pass
   # → fires on the first evaluation that sees an increase (no `for`).

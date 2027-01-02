@@ -2664,6 +2664,11 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// tsk-torrid-sapling-kicks: the harness enabled-set read
 		// fallback (a configured pi silently hidden from pickers).
 		"LLMSafeSpacesHarnessEnabledReadFallback",
+		// #2688: a claims-carrying workspace whose presence channel
+		// stopped beating (claims frozen, escalation only at +2h).
+		"LLMSafeSpacesBoardPresenceChannelDown",
+		// #2688 review: the presence-gap metric's own blindness.
+		"LLMSafeSpacesBoardPresenceGapBlind",
 		// Session anti-entropy S3: session-index reap candidates
 		// undecided past K passes, and deferring-while-reaping-nothing
 		// (the 74/75 signature). Expressions pinned by promtool
