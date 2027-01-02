@@ -117,6 +117,21 @@ func TestPresenceV2_DefaultRendersNoControllerFlag(t *testing.T) {
 	}
 }
 
+// --- #2585: provider deadlines reach the controller (then every agentd) ---
+
+func TestProviderDeadlines_SetValuesRenderControllerFlags(t *testing.T) {
+	args := findControllerArgs(t, helmTemplate(t, "controller:\n  providerDeadlines:\n    firstTokenSeconds: 30\n    stallSeconds: 0\n    requestSeconds: 900\n"))
+	assert.Contains(t, args, "--provider-first-token-timeout-seconds=30")
+	assert.Contains(t, args, "--provider-stall-timeout-seconds=0", "0 (disable) is an explicit value, never dropped")
+	assert.Contains(t, args, "--provider-request-timeout-seconds=900")
+}
+
+func TestProviderDeadlines_DefaultRendersNoFlags(t *testing.T) {
+	for _, a := range findControllerArgs(t, helmTemplate(t, "")) {
+		assert.NotContains(t, a, "--provider-", "default: no flag (agentd's shipped defaults apply)")
+	}
+}
+
 // --- First-class delivery-regime flags (§6 #3) ---
 
 func TestDeliveryRegime_DefaultsOn(t *testing.T) {

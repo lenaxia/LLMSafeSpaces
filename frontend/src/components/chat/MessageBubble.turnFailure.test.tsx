@@ -165,6 +165,7 @@ describe("outcome taxonomy render arm", () => {
     ["interrupted_awaiting_input", "Interrupted while waiting for your answer", /answer the question/i],
     ["empty_completion", "The model returned no content", /retry/i],
     ["provider_error", "Turn failed", /retry/i],
+    ["provider_timeout", "The model provider did not respond in time", /deadline/i],
   ])("%s → %s + its recovery hint", (code, label, hint) => {
     render(<MessageBubble message={{ id: "m-" + code, role: "assistant", parts: [], error: { code, message: "why" } }} />);
     const marker = screen.getByTestId("turn-failure");

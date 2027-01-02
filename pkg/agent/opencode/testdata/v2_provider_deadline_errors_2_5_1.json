@@ -1,0 +1,366 @@
+{
+  "_doc": "#2585: opencode 2.5.1 GET /api/session/:sid/message (newest-first), captured live against a mock OpenAI-compatible upstream with the provider block options {headerTimeout:6000, chunkTimeout:6000, timeout:10000} (the last only for total). headers = accepts the POST and never answers; data = one content chunk then silence; complete = a chunk every 2s forever. Each ended after opencode's own four-attempt retry ladder, no user action.",
+  "headers": {
+    "data": [
+      {
+        "id": "msg_2ba823aa5001jkKAFiUWRHcHmS",
+        "time": {
+          "created": 1798425426598
+        },
+        "type": "idle",
+        "outcome": "failed",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response headers"
+        }
+      },
+      {
+        "id": "msg_2ba81a672001dU7WUJKEFeVIqa",
+        "time": {
+          "created": 1798425420590,
+          "completed": 1798425426595
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "hang",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response headers"
+        }
+      },
+      {
+        "id": "msg_2ba81a23b001IQRJnWzYuPXDYx",
+        "time": {
+          "created": 1798425388637
+        },
+        "text": "hi",
+        "type": "user"
+      },
+      {
+        "id": "msg_2ba81a1e200175ziu012oUxASV",
+        "time": {
+          "created": 1798425387490
+        },
+        "type": "model-switched",
+        "model": {
+          "id": "hang",
+          "providerID": "dl"
+        }
+      }
+    ],
+    "cursor": {
+      "previous": "eyJpZCI6Im1zZ18yYmE4MjNhYTUwMDFqa0tBRmlVV1JIY0htUyIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18yYmE4MWExZTIwMDE3NXppdTAxMm9VeEFTViIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+    }
+  },
+  "data": {
+    "data": [
+      {
+        "id": "msg_2ba823875001FE319mKZ8g5Igm",
+        "time": {
+          "created": 1798425426037
+        },
+        "type": "idle",
+        "outcome": "failed",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response data",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8220e7001lq4Gg6Of0Sq4j8",
+        "time": {
+          "created": 1798425420021,
+          "firstToken": 1798425420027,
+          "streamed": 1798425426033,
+          "completed": 1798425426035
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "stall",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial "
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response data",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba81eb38001KIC4gb2wMgRAiC",
+        "time": {
+          "created": 1798425406278,
+          "firstToken": 1798425406286,
+          "streamed": 1798425412291,
+          "completed": 1798425412292
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "stall",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial "
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response data",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba81c6040011DEEUBsn0gHsyR",
+        "time": {
+          "created": 1798425396755,
+          "firstToken": 1798425396762,
+          "streamed": 1798425402767,
+          "completed": 1798425402769
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "stall",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial "
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response data",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba81a6b5001MdJbAU10gjdpUx",
+        "time": {
+          "created": 1798425388730,
+          "firstToken": 1798425388738,
+          "streamed": 1798425394747,
+          "completed": 1798425394749
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "stall",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial "
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for response data",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba81a698001HJs5GYDB6TaFG9",
+        "time": {
+          "created": 1798425388710
+        },
+        "text": "hi",
+        "type": "user"
+      },
+      {
+        "id": "msg_2ba81a68e0019UBUZ63wOwc0RJ",
+        "time": {
+          "created": 1798425388686
+        },
+        "type": "model-switched",
+        "model": {
+          "id": "stall",
+          "providerID": "dl"
+        }
+      }
+    ],
+    "cursor": {
+      "previous": "eyJpZCI6Im1zZ18yYmE4MjM4NzUwMDFGRTMxOW1LWjhnNUlnbSIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18yYmE4MWE2OGUwMDE5VUJVWjYzd093YzBSSiIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+    }
+  },
+  "complete": {
+    "data": [
+      {
+        "id": "msg_2ba8cc262001XK7oVVWEFLJY6v",
+        "time": {
+          "created": 1798426116706
+        },
+        "type": "idle",
+        "outcome": "failed",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for the response to complete",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8c9b3a001KsIceaMXY5Ten2",
+        "time": {
+          "created": 1798426106696,
+          "firstToken": 1798426106702,
+          "streamed": 1798426116701,
+          "completed": 1798426116703
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "trickle",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial ...."
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for the response to complete",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8c4ef6001CNAUdt5psk3tpw",
+        "time": {
+          "created": 1798426087172,
+          "firstToken": 1798426087178,
+          "streamed": 1798426097176,
+          "completed": 1798426097178
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "trickle",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial ...."
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for the response to complete",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8c1736001i1PKVVuoTRuKeI",
+        "time": {
+          "created": 1798426072902,
+          "firstToken": 1798426072916,
+          "streamed": 1798426082907,
+          "completed": 1798426082909
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "trickle",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial ...."
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for the response to complete",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8be6bd001vgadRXXMlTQL1z",
+        "time": {
+          "created": 1798426060482,
+          "firstToken": 1798426060491,
+          "streamed": 1798426070488,
+          "completed": 1798426070490
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "trickle",
+          "providerID": "dl",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "partial ...."
+          }
+        ],
+        "finish": "error",
+        "error": {
+          "type": "provider.transport",
+          "message": "Timed out waiting for the response to complete",
+          "status": 200
+        }
+      },
+      {
+        "id": "msg_2ba8be4e5001e9n3JEwacLtrcP",
+        "time": {
+          "created": 1798426060457
+        },
+        "text": "hi",
+        "type": "user"
+      },
+      {
+        "id": "msg_2ba8be480001ijRvxNlBVj1F7I",
+        "time": {
+          "created": 1798426059904
+        },
+        "type": "model-switched",
+        "model": {
+          "id": "trickle",
+          "providerID": "dl"
+        }
+      }
+    ],
+    "cursor": {
+      "previous": "eyJpZCI6Im1zZ18yYmE4Y2MyNjIwMDFYSzdvVlZXRUZMSlk2diIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18yYmE4YmU0ODAwMDFpalJ2eE5sQlZqMUY3SSIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+    }
+  }
+}

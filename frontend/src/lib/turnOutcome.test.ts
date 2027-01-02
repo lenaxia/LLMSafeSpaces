@@ -23,6 +23,8 @@ describe("turn outcome taxonomy", () => {
     expect(turnOutcome("aborted").label).not.toMatch(/failed/i);
     expect(turnOutcome("aborted_system").label).not.toMatch(/failed/i);
     expect(turnOutcome("empty_completion").label).not.toBe(turnOutcome("provider_error").label);
+    // #2585: a hung provider reads as a timeout, never as the provider's refusal.
+    expect(turnOutcome("provider_timeout").label).not.toBe(turnOutcome("provider_error").label);
   });
 
   it("an unknown code still renders as a failure, with no invented advice", () => {

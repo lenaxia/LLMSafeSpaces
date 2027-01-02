@@ -291,6 +291,8 @@ jobs:
             --set controller.agentdSidecar.enabled=true \
             --set networkPolicy.allowRelayRouterEgress=true \
             --set webhooks.tenantQuota.maxMemoryMiPerTenant=32768 \
+            --set controller.providerDeadlines.firstTokenSeconds=30 \
+            --set controller.providerDeadlines.stallSeconds=120 \
             --set "api.extraEnv[0].name=LLMSAFESPACES_SECRETS_RECONCILE_INTERVAL,api.extraEnv[0].value=5s" \
             --wait --timeout 5m
 
