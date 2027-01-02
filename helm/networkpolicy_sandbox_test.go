@@ -4,8 +4,8 @@
 package chart_test
 
 // Workspace network sandbox (tsk-mild-uniform-reviews, GuardDuty P0
-// 2027-01): workspace pods looked up 169.254.169.254.nip.io (an IMDS
-// DNS-rebind probe), and prod ran with NO workspace egress policy — the
+// 2027-01): workspace pods looked up an IMDS DNS-rebind name
+// (169.254.169.254 written under a wildcard-DNS zone), and prod ran with NO workspace egress policy — the
 // chart NetworkPolicy was disabled in favor of a CiliumNetworkPolicy that
 // had been deleted. These tests pin:
 //
@@ -488,45 +488,63 @@ func TestSandbox_WorkspaceDNS_RefusesRebindNames(t *testing.T) {
 	}
 	assert.Contains(t, corefile, "rcode REFUSED")
 	assert.Contains(t, corefile, "forward . /etc/resolv.conf")
-	zones := []string{"nip.io", "sslip.io", "xip.io", "traefik.me", "local.gd", "1u.ms", "rbndr.us", "rebind.it", "rebind.network"}
-	assert.Contains(t, corefile, "template ANY ANY "+strings.Join(zones, " ")+" {")
+	assert.Contains(t, corefile, "template ANY ANY "+strings.Join(defaultRebindZones, " ")+" {",
+		"the default render refuses hex/IPv6 spellings in every shipped wildcard-DNS zone")
+
+	// The name cases run against a render whose rebind zones are
+	// synthetic (reserved .invalid TLD): no real wildcard-DNS name may
+	// appear in a test (pkg/repolint rebind_names.go, thread 149). The
+	// patterns and the zone template are the same code path for any zone
+	// list, and the default list is pinned just above.
+	zones := []string{"rebind.invalid", "rbndr.invalid"}
+	synth := findWorkspaceDNSConfigMap(t, helmTemplate(t, "workspaceDNS:\n  rebindZones: [rebind.invalid, rbndr.invalid]\n"))
+	// The address patterns do not depend on the zone list: the synthetic
+	// render's patterns are the shipped ones.
+	assert.Equal(t, decimal.String(), synth["rebind-decimal.regex"].(string))
+	assert.Equal(t, hex.String(), synth["rebind-hex.regex"].(string))
+	assert.Equal(t, v6.String(), synth["rebind-v6.regex"].(string))
+	assert.Contains(t, synth["Corefile"].(string), "template ANY ANY "+strings.Join(zones, " ")+" {")
 
 	for _, name := range []string{
-		"169.254.169.254.nip.io", // the GuardDuty finding
-		"169-254-169-254.sslip.io",
-		"app.169.254.169.254.nip.io",
-		"a9fea9fe.nip.io",
-		"7f000001.c0a80001.rbndr.us",
-		"10.0.0.1.nip.io",
-		"x-10-42-9-220.sslip.io",
-		"192.168.1.1.xip.io",
-		"172.16.0.1.traefik.me",
-		"172-31-255-254.nip.io",
-		"100.64.0.1.nip.io",
-		"fd00-ec2--254.sslip.io",
-		"fe80--1.sslip.io",
-		"make-169.254.169.254-rebind-1.1.1.1-rr.1u.ms",
+		"169.254.169.254.rebind.invalid", // the GuardDuty finding's shape
+		"169-254-169-254.rebind.invalid",
+		"app.169.254.169.254.rebind.invalid",
+		"a9fea9fe.rebind.invalid",
+		"7f000001.c0a80001.rbndr.invalid",
+		"10.0.0.1.rebind.invalid",
+		"x-10-42-9-220.rebind.invalid",
+		"192.168.1.1.rebind.invalid",
+		"172.16.0.1.rbndr.invalid",
+		"172-31-255-254.rebind.invalid",
+		"100.64.0.1.rebind.invalid",
+		"fd00-ec2--254.rebind.invalid",
+		"fe80--1.rebind.invalid",
+		"make-169.254.169.254-rebind-1.1.1.1-rr.rbndr.invalid",
 		"169.254.169.254.attacker.example", // any zone, decimal spelling
 		"10-0-0-1.evil.test",
-		"C0A80101.NIP.IO", // case-insensitive
+		"C0A80101.REBIND.INVALID", // case-insensitive
 	} {
 		assert.True(t, refused(name, decimal, hex, v6, zones), "%q must be REFUSED", name)
 	}
 	for _, name := range []string{
 		"github.com", "registry.npmjs.org", "pypi.org", "api.anthropic.com",
 		"bedrock-runtime.us-west-2.amazonaws.com", "manhwahub.to",
-		"203-0-113-5.nip.io", // public address via nip.io stays usable
-		"127.0.0.1.nip.io",   // loopback reaches only the pod itself
+		"203-0-113-5.rebind.invalid", // public address in a rebind zone stays usable
+		"127.0.0.1.rebind.invalid",   // loopback reaches only the pod itself
 		"test-release-llmsafespaces-api.test-ns.svc.cluster.local",
-		"ubuntu-10-04.example.com", // not four octets
-		"v10-1-2-3.cdn.example",    // no separator before 10
-		"172.32.0.1.nip.io",        // outside 172.16/12
-		"a9fea9fe.example.com",     // hex outside rebind zones
+		"ubuntu-10-04.example.com",  // not four octets
+		"v10-1-2-3.cdn.example",     // no separator before 10
+		"172.32.0.1.rebind.invalid", // outside 172.16/12
+		"a9fea9fe.example.com",      // hex outside rebind zones
 		"deadbeef.cloudfront.net",
 	} {
 		assert.False(t, refused(name, decimal, hex, v6, zones), "%q must resolve", name)
 	}
 }
+
+// defaultRebindZones is the shipped workspaceDNS.rebindZones (zones, not
+// names: a bare zone is not a lookup target).
+var defaultRebindZones = []string{"nip.io", "sslip.io", "xip.io", "traefik.me", "local.gd", "1u.ms", "rbndr.us", "rebind.it", "rebind.network"}
 
 func TestSandbox_WorkspaceDNS_ExtraBlockedZones(t *testing.T) {
 	data := findWorkspaceDNSConfigMap(t, helmTemplate(t, "workspaceDNS:\n  extraBlockedZones: [bad.example, worse.example]\n"))

@@ -1,0 +1,22 @@
+# Workspace DNS audit: Vector HelmRelease chart keys (cluster side).
+#
+# Merge into `spec.values` of the Vector HelmRelease in llmsafespaces-ops-prod
+# (kubernetes/apps/monitoring/vector/app/helm-release.yaml, chart 0.36.1),
+# together with the pipeline in vector-dns-audit.yaml. ops-prod.patch is
+# the exact result of both merges (docs/operator/dns-audit.md).
+serviceAccount:
+  annotations:
+    # Output WriterRoleArn of the WorkspaceDnsAudit CDK construct.
+    eks.amazonaws.com/role-arn: arn:aws:iam::572169125554:role/llmsafespaces-vector-dns-audit
+extraVolumes:
+  - name: hubble-export
+    hostPath:
+      path: /var/run/cilium/hubble
+      type: DirectoryOrCreate
+extraVolumeMounts:
+  - name: hubble-export
+    mountPath: /var/run/cilium/hubble
+    readOnly: true
+env:
+  - name: AWS_REGION
+    value: us-west-2
