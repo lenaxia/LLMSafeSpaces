@@ -335,7 +335,7 @@ func resolveSymlink(path string) (string, error) {
 // "" (distinct from any content hash, so a file APPEARING also counts
 // as a change).
 func agentConfigFingerprint(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G703: path is agentd's own agent-config location, not request input
 	if err != nil {
 		return ""
 	}

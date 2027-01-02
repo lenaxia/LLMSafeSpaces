@@ -36,100 +36,13 @@ import (
 // Config literal no longer resolves the knob), covered by the
 // construction pins in the sessionstate package.
 
-// TestPin_2191_OpencodeLegConsumesConstructionResolution: env
-// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND=1 → the production-wired
-// opencode leg's authority denies a board worker's aged ask at the
-// env-resolved bound, forwarding the reject reply (with the deny
-// feedback naming the resolved bound) to the harness.
-func TestPin_2191_OpencodeLegConsumesConstructionResolution(t *testing.T) {
-	var mu sync.Mutex
-	var replies []map[string]any
-
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		if !ok || user != "opencode" || pass != mcpTestPassword {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/global/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"healthy": true, "version": "1.18.15"})
-		case strings.HasPrefix(r.URL.Path, "/api/session/"):
-			// The V2 namespace is absent on the pinned harness shape
-			// (the with2145Harness posture): only the switchAgent probe
-			// consults it; answer_question is declared unconditionally.
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/permission/") && strings.HasSuffix(r.URL.Path, "/reply"):
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			replies = append(replies, body)
-			mu.Unlock()
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodGet && (r.URL.Path == "/question" || r.URL.Path == "/permission"):
-			// The honest post-reply registry: the ask was dropped when
-			// the reply landed (the deny forward happened first — the
-			// arm runs before the lease diff in every pass).
-			_, _ = w.Write([]byte("[]"))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-
-	t.Setenv("LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND", "1")
-	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", t.TempDir())
-	const password = mcpTestPassword
-	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
-	authority := newStateAuthority(client, password, "")
-	require.NotNil(t, authority)
-	t.Cleanup(func() { _ = authority.Close() })
-
-	sid := "ses_w2191_leg"
-	boardWorkerSessions.record(sid) // the spawner-minted claim
-	authority.IngestForTest(&abiv1.Event{
-		Type:      abiv1.EventType_EVENT_TYPE_INPUT_REQUEST,
-		SessionId: sid,
-		Input: &abiv1.InputRequest{
-			Id: "per_w2191", Kind: abiv1.InputKind_INPUT_KIND_PERMISSION,
-			Permission: "bash", Tool: &abiv1.ToolRef{CallId: "call_w2191"},
-		},
-	})
-	time.Sleep(1300 * time.Millisecond) // past the 1s env-resolved bound
-
-	stats := authority.Reconcile(context.Background())
-	require.Equal(t, 1, stats.PermissionAskDenied,
-		"the env knob reached the leg's authority through the construction site")
-
-	mu.Lock()
-	require.Len(t, replies, 1, "exactly one deny forward through the production actor")
-	reply, message := replies[0]["reply"], replies[0]["message"]
-	mu.Unlock()
-	require.Equal(t, "reject", reply, "the bound resolves DENIED")
-	msg, _ := message.(string)
-	require.Contains(t, msg, "1s", "the deny feedback names the construction-resolved bound")
-
-	// The resolution folds (the production shape: the harness's
-	// INPUT_RESOLVED event lands on the stream after the reply; the
-	// fold is idempotent with the lease diff's resolve-by-absence).
-	authority.IngestForTest(&abiv1.Event{
-		Type:      abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED,
-		SessionId: sid,
-		Input:     &abiv1.InputRequest{Id: "per_w2191"},
-	})
-	st := authority.State()
-	require.NotNil(t, st.Sessions[sid], "the session stays projected")
-	require.Empty(t, st.Sessions[sid].PendingInputs, "the resolution folded — the turn proceeds")
-	require.EqualValues(t, 1, authority.Metrics().PermissionAskDenied, "the cumulative metric counts the deny")
-}
-
-// --- the 2.x-generation twins (#2238, the 2.4.5 port's fold-wiring leg) --
+// --- the 2.x fold wiring (#2238, the 2.4.5 port's fold-wiring leg) -----
 //
-// The same production wiring (newStateAuthority — the real probes, the
-// real actor, the real ABITranslator parser) against a 2.x-shaped
-// harness. The V1 pin above stays unchanged in the same file: the
-// dual-stack contract — the V1 wire byte-identical, the 2.x arms
-// dispatched at construction (the /api/info body-read verdict) and
-// routed through the seam (DialectV2's paths + ask_v2.go's bodies).
+// The production wiring (newStateAuthority — the real probes, the real
+// actor, the real ABITranslator parser) against a 2.x-shaped harness:
+// the arms routed through the seam (DialectV2's paths + ask_v2.go's
+// bodies). The env-resolved deny bound reaching the leg's authority
+// (#2191's consumption pin) rides TestPin_2238_V2DenyForwardRidesPermissionDecision.
 //
 // The ingested frames are VERBATIM lines from the spike's live 2.4.5
 // asks capture (pkg/agent/opencode/testdata/
@@ -158,8 +71,8 @@ func v2AskWiringServer(t *testing.T, replies *[]string, bodies *[]map[string]any
 			// catch-all (the pin resolves V1 — the test above's shape).
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.5"})
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
-			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":[],"cursor":{"previous":null,"next":null}}`))
 		case r.Method == http.MethodGet && (r.URL.Path == "/api/form" || r.URL.Path == "/api/permission/request"):
 			mu.Lock()
 			*listHits = append(*listHits, r.URL.Path)
@@ -303,20 +216,14 @@ func TestPin_2238_V2QuestionAnswerThroughForms(t *testing.T) {
 
 // --- #2238 r2: the fold's STORE-EVIDENCE arms — the same dual-stack pins --
 //
-// The store reader's other generation-dispatched arms (the live-turn
-// registry read and the message-evidence walk) get the same pin
-// treatment as the ask surface above: the 2.x arms dispatched on the
-// construction-pinned verdict, the V1 arms byte-identical. The V1 wire
-// itself is pinned by the unchanged V1 stubs (messagePresenceStub's
-// X-Next-Cursor pages, the SessionStates drift pins, TestPin_2191) —
-// the pins here pin the DISPATCH boundary: which routes each
-// generation's store read actually consults.
+// The store reader's other arms (the live-turn registry read and the
+// message-evidence walk) get the same pin treatment as the ask surface
+// above: which routes the store read actually consults.
 
 // v2StoreEvidenceServer serves the 2.x store surfaces the fold's
-// reader arms read: the generation probe (JSON /api/info), the V1
-// session list (the client's own ListSessions arm — unpinned in these
-// pins; the client-leg latch is a different leg's wiring), the
-// presence-only active map, and the body-cursored message history.
+// reader arms read: the generation probe (JSON /api/info), the session
+// list, the presence-only active map, and the body-cursored message
+// history.
 // Every request's path+query lands in hits under mu.
 func v2StoreEvidenceServer(t *testing.T, hits *[]string, active, msgPage1, msgPage2 string) {
 	t.Helper()
@@ -334,8 +241,8 @@ func v2StoreEvidenceServer(t *testing.T, hits *[]string, active, msgPage1, msgPa
 		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.5"})
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
-			_, _ = w.Write([]byte(`[{"id":"ses_ev","title":"t"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_ev","title":"t"}],"cursor":{"previous":null,"next":null}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(active))
@@ -448,69 +355,4 @@ func TestPin_2238_V2LiveRegistryRead(t *testing.T) {
 	// The ask lists rode their 2.x arms too — one verdict, one pass.
 	require.Contains(t, hits, "/api/form?")
 	require.Contains(t, hits, "/api/permission/request?")
-}
-
-// TestPin_2238_V1StoreArmsUnchanged: the dispatch boundary's V1 half —
-// the probe's body-read discrimination (200 + the 1.18.x HTML
-// catch-all ⇒ the 1.x line, definitively) latches the V1 verdict, and
-// every store arm then consults the V1 routes: the five-value
-// /session/status registry and the /question + /permission bare-array
-// lists. The V1 evidence pages themselves are pinned by the unchanged
-// messagePresenceStub family (byte-identical wire).
-func TestPin_2238_V1StoreArmsUnchanged(t *testing.T) {
-	var hits []string
-	var mu sync.Mutex
-	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		if !ok || user != "opencode" || pass != mcpTestPassword {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		mu.Lock()
-		hits = append(hits, r.URL.Path+"?"+r.URL.RawQuery)
-		mu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
-			// The REAL 1.18.x shape: the web-app HTML catch-all answers
-			// 200 here — only the decoded body discriminates.
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(`<!doctype html><html><body>opencode</body></html>`))
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
-			_, _ = w.Write([]byte(`[{"id":"ses_v1","title":"t"}]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ses_v1":{"type":"busy"}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
-			// POISON: the V1 arm must never consult the 2.x registry.
-			w.WriteHeader(http.StatusInternalServerError)
-		case r.Method == http.MethodGet && (r.URL.Path == "/question" || r.URL.Path == "/permission"):
-			_, _ = w.Write([]byte(`[]`))
-		case r.Method == http.MethodGet && r.URL.Path == "/session/ses_v1/message":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-
-	const password = mcpTestPassword
-	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
-	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
-
-	seeds, err := r.SessionStates(context.Background())
-	require.NoError(t, err)
-	require.True(t, seeds["ses_v1"].LiveBusy, "the V1 five-value registry's busy seeds the live-busy verdict")
-
-	require.Contains(t, hits, "/session/status?", "the V1 registry route stays the V1 arm's read")
-	require.Contains(t, hits, "/question?", "the V1 ask list stays the V1 arm's read")
-	require.Contains(t, hits, "/permission?", "the V1 permission list stays the V1 arm's read")
-	require.NotContains(t, hits, "/api/session/active", "the 2.x registry route stays unconsulted on the V1 arm")
-	require.NotContains(t, hits, "/api/form", "the 2.x ask lists stay unconsulted on the V1 arm")
-
-	// The evidence walk on the V1 arm: the before/X-Next-Cursor pages
-	// (the stub serves the V1 shape — an empty page, cursor exhausted).
-	present, err := r.MessagePresence(context.Background(), "ses_v1", []string{"msg_gone"})
-	require.NoError(t, err)
-	require.Equal(t, map[string]bool{"msg_gone": false}, present)
-	require.Contains(t, hits, "/session/ses_v1/message?limit=50", "the V1 evidence route stays the V1 arm's page")
 }

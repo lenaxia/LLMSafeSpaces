@@ -7,8 +7,8 @@ package opencode
 // line-of-defense pins (2026-12-13 provider-exhaustion incident,
 // tsk-regal-rodeo-pricks). The bridge owns the bounded retry: a 429
 // whose verbatim text carries retry semantics ("Try again in 300
-// seconds") is waited out and the SAME prompt re-issued (identical V1
-// body — same text, same model, same dedupe key), with a notice part
+// seconds") is waited out and the SAME prompt re-issued (identical
+// prompt body — same text, same delivery), with a notice part
 // emitted per retry so the pause is visible on the session surface —
 // never a silent empty turn, never a hang.
 //
@@ -18,19 +18,17 @@ package opencode
 // their wire rigs. The normalized notice part is byte-identical across
 // the legs (AC4 — asserted here against agent.NoticePart's shape).
 //
-// Wire limits, honestly pinned: the V1 message wire carries the
-// provider error verbatim (the message-level error object) — it is the
-// 429 surface. The V2 store wire carries the provider error on the
-// assistant message's own error record when the harness wrote one
-// (decoded since design 0081 PR-1); a V2 turn-end with NO record stays
-// single-attempt for unclassifiable failures (pinned below) — the
-// sibling story's failed-turn surfacing is that shape's net.
+// Wire limits, honestly pinned: the 2.x store wire carries the
+// provider error verbatim on the assistant message's own error record
+// when the harness wrote one (decoded since design 0081 PR-1) — it is
+// the 429 surface. A turn-end with NO record stays single-attempt for
+// unclassifiable failures (pinned below) — the sibling story's
+// failed-turn surfacing is that shape's net.
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,51 +61,52 @@ func ocFake429Policy(max int) (*agent.Provider429Policy, *[]time.Duration) {
 	}, waits
 }
 
-// ocMessageWire renders one V1 message wire body.
-func ocMessageWire(id, text, errObj string) string {
-	w := `{"info":{"role":"assistant","id":"` + id + `","sessionID":"ses_v1"},"model":{"modelID":"glm-5.3-flash","providerID":"gateway"},`
-	if text != "" {
-		w += `"parts":[{"type":"text","text":"` + text + `"}],`
-	} else {
-		w += `"parts":[],`
+// ocStoreWire renders the 2.x message-store page a send awaits: the
+// turn's terminal assistant message — carrying the provider failure
+// on its error record when verbatim is non-empty, the real answer
+// otherwise.
+func ocStoreWire(verbatim string) string {
+	if verbatim == "" {
+		return `{"data":[{"type":"assistant","id":"m_ok","finish":"stop","content":[{"type":"text","id":"p1","text":"the real answer"}]}],"cursor":{"next":null}}`
 	}
-	if errObj != "" {
-		w += `"error":` + errObj + `,`
-	}
-	return strings.TrimSuffix(w, ",") + `}`
+	rec, _ := json.Marshal(map[string]string{"type": "provider.rate_limit", "message": verbatim})
+	return `{"data":[{"type":"assistant","id":"m_err","finish":"error","content":[],"error":` + string(rec) + `}],"cursor":{"next":null}}`
 }
 
-func ocErrObj(verbatim string) string {
-	b, _ := json.Marshal(map[string]string{"code": "provider_error", "message": verbatim})
-	return string(b)
-}
-
-// oc429Rig builds a V1 fake whose POST /session/ses_v1/message serves a
-// scripted sequence: attempt 1 answers the given error wire, later
-// attempts answer the success wire. Returns the fake, the attempt
-// counter, and the observed request bodies (the same-request evidence).
-func oc429Rig(t *testing.T, errObj string) (*v2WireFake, *int32, *[]string) {
+// oc429Rig builds a 2.x fake whose send serves a scripted sequence:
+// attempt n's awaited turn carries errFor(n)'s provider error ("" = the
+// success answer). Returns the fake, the attempt counter, and the
+// observed prompt bodies (the same-request evidence).
+func oc429Rig(t *testing.T, errFor func(attempt int32) string) (*v2WireFake, *int32, *[]string) {
 	t.Helper()
 	var attempts int32
 	var bodies []string
-	f := newV2WireFake(t, false)
-	if f.respondQuery == nil {
-		f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){}
-	}
-	f.respondQuery["POST /session/ses_v1/message"] = func(w http.ResponseWriter, _ url.Values, body string) {
+	f := newV2WireFake(t, true)
+	f.respond["POST /api/session/ses_v2/prompt"] = func(w http.ResponseWriter, body string) {
 		bodies = append(bodies, body)
-		if atomic.AddInt32(&attempts, 1) == 1 {
-			writeJSON(w, http.StatusOK, ocMessageWire("m_err", "", errObj))
-			return
-		}
-		writeJSON(w, http.StatusOK, ocMessageWire("m_ok", "the real answer", ""))
+		atomic.AddInt32(&attempts, 1)
+		writeJSON(w, http.StatusOK, `{"data":{"id":"msg_u","sessionID":"ses_v2"}}`)
+	}
+	f.respond["GET /api/session/ses_v2/message"] = func(w http.ResponseWriter, _ string) {
+		writeJSON(w, http.StatusOK, ocStoreWire(errFor(atomic.LoadInt32(&attempts))))
 	}
 	return f, &attempts, &bodies
 }
 
+// firstAttemptFails scripts attempt 1 to fail with verbatim and every
+// later attempt to succeed.
+func firstAttemptFails(verbatim string) func(int32) string {
+	return func(n int32) string {
+		if n == 1 {
+			return verbatim
+		}
+		return ""
+	}
+}
+
 // ocAdapter429 wires an adapter at the fake with the injected policy
-// and notice sink (the REAL production path — the resolution probe
-// pins the V1 generation; no hand-built client).
+// and notice sink (the REAL production path — the resolution's
+// generation gate; no hand-built client).
 func ocAdapter429(t *testing.T, f *v2WireFake, policy *agent.Provider429Policy, sink agent.NoticeSink) *Adapter {
 	t.Helper()
 	a := adapterAt(t, f)
@@ -127,17 +126,17 @@ func ocAdapter429(t *testing.T, f *v2WireFake, policy *agent.Provider429Policy, 
 // the first attempt's failed turn came back as the answer with no
 // retry, no notice, no trace.
 func TestAdapterSend_Provider429RetryLands_BornRed(t *testing.T) {
-	f, attempts, bodies := oc429Rig(t, ocErrObj(ocCapacity429))
+	f, attempts, bodies := oc429Rig(t, firstAttemptFails(ocCapacity429))
 	policy, waits := ocFake429Policy(5)
 	var notices []session.Part
 	a := ocAdapter429(t, f, policy,
 		func(sid string, p session.Part) {
-			if sid != "ses_v1" {
+			if sid != "ses_v2" {
 				t.Errorf("notice session: %q", sid)
 			}
 			notices = append(notices, p)
 		})
-	msg, err := a.Send(context.Background(), "", "ws", "ses_v1", "the golden prompt", session.SendOpts{})
+	msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "the golden prompt", session.SendOpts{})
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
@@ -189,12 +188,12 @@ func TestAdapterSend_Provider429ClassTable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
-			f, attempts, _ := oc429Rig(t, ocErrObj(tc.verbatim))
+			f, attempts, _ := oc429Rig(t, firstAttemptFails(tc.verbatim))
 			policy, waits := ocFake429Policy(5)
 			var notices []session.Part
 			a := ocAdapter429(t, f, policy,
 				func(_ string, p session.Part) { notices = append(notices, p) })
-			msg, err := a.Send(context.Background(), "", "ws", "ses_v1", "class pin", session.SendOpts{})
+			msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "class pin", session.SendOpts{})
 			if err != nil {
 				t.Fatalf("send: %v", err)
 			}
@@ -229,35 +228,26 @@ func TestAdapterSend_Provider429ClassTable(t *testing.T) {
 // the structured failed turn carries the LAST verbatim provider error
 // and the attempts-made count — never a completed-empty turn.
 func TestAdapterSend_Provider429Exhaustion(t *testing.T) {
-	f := newV2WireFake(t, false)
-	var attempts int32
-	var bodies []string
 	const lastVerbatim = `429 "No deployments available for selected model, Try again in 300 seconds"`
-	if f.respondQuery == nil {
-		f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){}
-	}
-	f.respondQuery["POST /session/ses_v1/message"] = func(w http.ResponseWriter, _ url.Values, body string) {
-		bodies = append(bodies, body)
-		n := atomic.AddInt32(&attempts, 1)
+	f, attemptsP, bodiesP := oc429Rig(t, func(n int32) string {
 		if n == 5 {
-			writeJSON(w, http.StatusOK, ocMessageWire("m_err", "", ocErrObj(lastVerbatim)))
-			return
+			return lastVerbatim
 		}
-		writeJSON(w, http.StatusOK, ocMessageWire("m_err", "", ocErrObj(`429 "earlier attempt" Try again in 10 seconds`)))
-	}
+		return `429 "earlier attempt" Try again in 10 seconds`
+	})
 	policy, waits := ocFake429Policy(5)
 	var notices []session.Part
 	a := ocAdapter429(t, f, policy,
 		func(_ string, p session.Part) { notices = append(notices, p) })
-	msg, err := a.Send(context.Background(), "", "ws", "ses_v1", "exhaustion pin", session.SendOpts{})
+	msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "exhaustion pin", session.SendOpts{})
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	if got := atomic.LoadInt32(&attempts); got != 5 {
+	if got := atomic.LoadInt32(attemptsP); got != 5 {
 		t.Fatalf("attempts: %d, want 5 (the bound)", got)
 	}
-	if len(bodies) != 5 {
-		t.Fatalf("request bodies: %d", len(bodies))
+	if len(*bodiesP) != 5 {
+		t.Fatalf("request bodies: %d", len(*bodiesP))
 	}
 	if len(notices) != 4 || len(*waits) != 4 {
 		t.Fatalf("notices %d waits %d, want 4/4 (one per retry)", len(notices), len(*waits))
@@ -277,10 +267,10 @@ func TestAdapterSend_Provider429Exhaustion(t *testing.T) {
 // keep their single-attempt semantics — the retry loop is the default
 // send path only.
 func TestAdapterSend_Provider429_SteerSingleAttempt(t *testing.T) {
-	f, attempts, _ := oc429Rig(t, ocErrObj(ocCapacity429))
+	f, attempts, _ := oc429Rig(t, firstAttemptFails(ocCapacity429))
 	policy, waits := ocFake429Policy(5)
 	a := ocAdapter429(t, f, policy, nil)
-	msg, err := a.Send(context.Background(), "", "ws", "ses_v1", "steer pin", session.SendOpts{Admission: session.AdmissionSteer})
+	msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "steer pin", session.SendOpts{Admission: session.AdmissionSteer})
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}

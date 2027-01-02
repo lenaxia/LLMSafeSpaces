@@ -101,35 +101,20 @@ func isEmptyJSON(b []byte) bool {
 	return strings.TrimSpace(string(b)) == "{}"
 }
 
-// --- generation probe (LEG 3: the discriminator must read the body, never the status) ---
+// --- capability probe ---
 
-func TestCapabilities_ServerGenerationV2_JSONInfo(t *testing.T) {
+func TestCapabilities_2xProbe(t *testing.T) {
 	ts := new245TestServer(t, "pw", true)
 	c := NewClient(ts.server.URL, "pw", nil)
 	caps, err := c.Capabilities(context.Background())
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
-	if !caps.ServerGenerationV2 {
-		t.Fatalf("ServerGenerationV2 = false, want true (JSON /api/info)")
-	}
 	if !caps.V2PromptRoute {
 		t.Fatalf("V2PromptRoute = false, want true (400 InvalidRequestError probe)")
 	}
 	if !caps.ModelRefIDKey {
 		t.Fatalf("ModelRefIDKey = false, want true (400 names [\"model\"][\"id\"])")
-	}
-}
-
-func TestCapabilities_ServerGeneration_HTMLShellMeans1x(t *testing.T) {
-	ts := new245TestServer(t, "pw", false)
-	c := NewClient(ts.server.URL, "pw", nil)
-	caps, err := c.Capabilities(context.Background())
-	if err != nil {
-		t.Fatalf("Capabilities: %v", err)
-	}
-	if caps.ServerGenerationV2 {
-		t.Fatalf("ServerGenerationV2 = true against the HTML catch-all — the silent-200 trap")
 	}
 }
 
@@ -174,32 +159,6 @@ func TestPromptV2_ModelOverrideRejectedOn2x(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "session model") {
 		t.Fatalf("error should point at the session-model route: %v", err)
-	}
-}
-
-func TestPromptV2_NestedBodyStillUsedOn118x(t *testing.T) {
-	ts := new245TestServer(t, "pw", false)
-	ts.handlers["POST /api/session/ses_118/prompt"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"admittedSeq":3,"id":"msg_118","sessionID":"ses_118"}}`))
-	}
-	c := NewClient(ts.server.URL, "pw", nil)
-	resp, err := c.PromptV2(context.Background(), "ses_118", "hi", V2DeliveryQueue)
-	if err != nil {
-		t.Fatalf("PromptV2 on 1.18.x: %v", err)
-	}
-	if resp.ID != "msg_118" {
-		t.Fatalf("resp = %+v", resp)
-	}
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(ts.lastBody, &body); err != nil {
-		t.Fatalf("body decode: %v", err)
-	}
-	if _, flat := body["text"]; flat {
-		t.Fatalf("1.18.x body must stay NESTED (LEG 3: V1 behavior byte-identical): %s", ts.lastBody)
-	}
-	if _, nested := body["prompt"]; !nested {
-		t.Fatalf("1.18.x body must carry {prompt:{...}}: %s", ts.lastBody)
 	}
 }
 

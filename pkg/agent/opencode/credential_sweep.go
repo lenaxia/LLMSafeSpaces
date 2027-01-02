@@ -114,13 +114,8 @@ func isEmptyKeyCredential(value json.RawMessage) bool {
 // returns the error and removes nothing; per-entry delete failures are
 // joined and returned after every other matching entry was attempted.
 // An ID that would need path escaping is skipped and reported in the
-// error (agentd writes slug IDs, which never need it). On a server not
-// pinned to 2.x this is a no-op: the 1.x auth store has no list or
-// delete verb.
+// error (agentd writes slug IDs, which never need it).
 func (c *Client) RemoveEmptyKeyCredentials(ctx context.Context) ([]string, error) {
-	if !c.isV2Server(ctx) {
-		return nil, nil
-	}
 	entries, err := c.ListCredentialsV2(ctx)
 	if err != nil {
 		return nil, err

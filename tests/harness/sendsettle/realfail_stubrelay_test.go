@@ -183,10 +183,10 @@ func TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay(t *testing.T) {
 		"after the typed failure the truth must read idle — a typed failed turn is a settled arm, never a latched busy (IC-4 is not this class)")
 
 	// B1b: the prompt rides the transcript EXACTLY ONCE.
-	delivered, definitive, derr := ad.VerifyDelivery(ctx, userID, wsID, sid, prompt, time.Now().Add(-10*time.Minute))
+	n, derr := localspawn.PromptCount(ctx, ad, userID, wsID, sid, prompt)
 	require.NoError(t, derr)
-	assert.True(t, delivered && definitive,
-		"the prompt must ride the transcript EXACTLY ONCE through the empty-completion failure (delivered=%v definitive=%v — B1b)", delivered, definitive)
+	assert.Equal(t, 1, n,
+		"the prompt must ride the transcript EXACTLY ONCE through the empty-completion failure (count=%d — B1b)", n)
 }
 
 // emptyTurnRawStore fetches the session's raw 2.x store messages (the

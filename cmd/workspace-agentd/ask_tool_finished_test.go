@@ -10,26 +10,26 @@ import (
 )
 
 // Review r4: the REAL AskToolFinished closure, driven through a fake
-// harness store. An ask's ToolRef carries the tool CALL id (the part's own
-// id differs on V1: prt_… vs the call id), so the lookup must match the
-// call id — matching the part id never found the part, and every answered
-// ask was resurrected as a recovered card.
+// harness store. An ask's ToolRef carries the tool CALL id; 2.x tool
+// content is keyed by that call id (GET /api/session/{id}/message/{mid}),
+// so the lookup must find the asking part by it — a miss resurrected
+// every answered ask as a recovered card.
 func TestAskToolFinished_ReadsTheAskingToolPartByCallID(t *testing.T) {
 	f := newFakeZombieHarness(t)
 	f.sessions = []string{"ses_a"}
 	started := time.Now().Add(-time.Minute)
-	mid := f.addRunningToolPart("ses_a", "prt_q", started, 0)
+	mid := f.addRunningToolPart("ses_a", "call_q", started, 0)
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
 	finished := askToolFinishedFrom(client)
 	ctx := context.Background()
-	ref := &abiv1.ToolRef{MessageId: mid, CallId: "call_prt_q"}
+	ref := &abiv1.ToolRef{MessageId: mid, CallId: "call_q"}
 
 	setStatus := func(status string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for i := range f.messages["ses_a"] {
 			for _, p := range f.messages["ses_a"][i].Parts {
-				if p["id"] == "prt_q" {
+				if p["id"] == "call_q" {
 					p["state"].(map[string]any)["status"] = status
 				}
 			}

@@ -23,7 +23,6 @@ import (
 
 func forceAbortEnv(t *testing.T, opts sessionsActOpts) (*sessionsActEnv, *AdminSessionHandler) {
 	t.Helper()
-	opts.terminus = true
 	env := newSessionsActEnv(t, opts)
 	return env, newAdminSessionHandlerForTest(t, env.handler, nil)
 }

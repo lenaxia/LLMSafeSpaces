@@ -161,13 +161,9 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 	// A generous HTTP timeout: the binary's first prompt boots the
 	// project's location services before it answers (observed >10s, the
 	// client default, on a loaded shared node).
-	c := NewClient(srv.IntegrationBaseURL(), "test-password", nil, WithServerGeneration(true),
+	c := NewClient(srv.IntegrationBaseURL(), "test-password", nil,
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
-
-	caps, err := c.Capabilities(ctx)
-	require.NoError(t, err)
-	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
 
 	frames := subscribeV2Frames(t, ctx, srv.IntegrationBaseURL())
 
@@ -324,13 +320,9 @@ func TestV2SessionParent_SubagentChildCarriesParentLink(t *testing.T) {
 	}`, titleMockPort)
 	srv := StartIntegrationServer(t, 40976, configJSON)
 	base := srv.IntegrationBaseURL()
-	c := NewClient(base, "test-password", nil, WithServerGeneration(true),
+	c := NewClient(base, "test-password", nil,
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
-	caps, err := c.Capabilities(ctx)
-	require.NoError(t, err)
-	require.True(t, caps.ServerGenerationV2, "this test requires a 2.x binary")
-
 	// Live frames, subscribed before the child exists.
 	frames := subscribeV2Frames(t, ctx, base)
 

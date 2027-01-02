@@ -4,7 +4,6 @@
 package opencode
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,60 +71,6 @@ func TestParseSessionWire_SummaryAbsent(t *testing.T) {
 // and our translate layer. If opencode changes any field name, type, or
 // shape, these tests break with a clear fixture-vs-code diff rather than
 // a mysterious 502 in production.
-
-func TestContract_HistoryFlatTool_1_18_10(t *testing.T) {
-	body := loadFixture(t, "history_1_18_10_flat_tool.json")
-	msgs, changedFiles, downgraded, err := ParseHistoryStream(bytes.NewReader(body), "ws-contract")
-	require.NoError(t, err, "flat tool history fixture must parse without error")
-	assert.Equal(t, 0, downgraded, "no messages should be downgraded")
-	require.Len(t, msgs, 2, "fixture has 2 messages (user + assistant with tool)")
-
-	msg := msgs[1]
-	require.NotEmpty(t, msg.Parts, "assistant message must have parts")
-	var toolPart *session.Part
-	for i := range msg.Parts {
-		if msg.Parts[i].Type == "tool" {
-			toolPart = &msg.Parts[i]
-			break
-		}
-	}
-	require.NotNil(t, toolPart, "must find at least one tool part")
-	assert.NotEmpty(t, toolPart.Tool.Name, "tool name must be extracted from flat 'tool' string field")
-	assert.NotEmpty(t, toolPart.Tool.CallID, "callID must be extracted")
-	require.NotNil(t, toolPart.Tool.State, "tool state must be populated")
-	assert.Contains(t, []string{"completed", "running", "pending", "error"}, string(toolPart.Tool.State.Status),
-		"status must be a valid ToolState variant")
-	_ = changedFiles
-}
-
-func TestContract_HistoryNestedTool_1_15_12(t *testing.T) {
-	body := loadFixture(t, "history_1_15_12_nested_tool.json")
-	msgs, _, downgraded, err := ParseHistoryStream(bytes.NewReader(body), "ws-contract")
-	require.NoError(t, err, "nested tool history fixture must parse without error")
-	assert.Equal(t, 0, downgraded, "no messages should be downgraded")
-	require.NotEmpty(t, msgs, "fixture must have at least 1 message")
-
-	// Find the tool part in the assistant message and verify real extraction.
-	var toolPart *session.Part
-	for i := range msgs {
-		for j := range msgs[i].Parts {
-			if msgs[i].Parts[j].Type == "tool" {
-				toolPart = &msgs[i].Parts[j]
-				break
-			}
-		}
-		if toolPart != nil {
-			break
-		}
-	}
-	require.NotNil(t, toolPart, "must find at least one tool part")
-	require.NotNil(t, toolPart.Tool, "Tool must be populated from nested object")
-	assert.Equal(t, "bash", toolPart.Tool.Name, "tool name must be extracted from nested 'tool.name'")
-	assert.Equal(t, "call_legacy_1", toolPart.Tool.CallID, "callID must be extracted from nested 'tool.callID'")
-	require.NotNil(t, toolPart.Tool.State, "tool state must be extracted from nested 'tool.state'")
-	assert.Equal(t, "completed", string(toolPart.Tool.State.Status),
-		"status must be extracted from nested 'tool.state.status'")
-}
 
 func TestContract_SessionGet_1_18_10_AllFields(t *testing.T) {
 	body := loadFixture(t, "session_get_1_18_10.json")

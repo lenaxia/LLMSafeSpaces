@@ -285,7 +285,6 @@ func TestAgentdDeliver_TimeoutIsLedgeredPoll(t *testing.T) {
 	}
 	err := d.deliver(context.Background(), "ws1", "s1", outbox.Entry{ID: "e-1", Text: "hello"})
 	require.Error(t, err, "not yet admitted: stays delivering, outbox retries")
-	assert.False(t, isAmbiguous(err), "ledgered is NOT ambiguous — the ledger is the truth source")
 }
 
 // TestAgentdDeliver_PriorLedgeredTimeoutIsPriorPending (#1316 review
@@ -336,19 +335,6 @@ func TestAgentdDeliver_FailedAttemptReArms(t *testing.T) {
 	stub.muxx.Lock()
 	assert.Equal(t, "admitted", stub.rows[rowKey("e-1", 2)], "attempt+1 re-armed and admitted")
 	stub.muxx.Unlock()
-}
-
-// TestFlagMatrix_IllegalComboRejected (M4 + D4): AGENTD_STATE_AUTHORITY on
-// with OPENCODE_V2_DELIVERY off is rejected at wiring time — a dual
-// delivery regime is not maintained.
-func TestFlagMatrix_IllegalComboRejected(t *testing.T) {
-	err := ValidateDeliveryFlags(true, false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "AGENTD_STATE_AUTHORITY")
-
-	require.NoError(t, ValidateDeliveryFlags(true, true))
-	require.NoError(t, ValidateDeliveryFlags(false, true))
-	require.NoError(t, ValidateDeliveryFlags(false, false))
 }
 
 // TestStateMapping_Guard is the issue's `state_mapping_guard` (I10): the

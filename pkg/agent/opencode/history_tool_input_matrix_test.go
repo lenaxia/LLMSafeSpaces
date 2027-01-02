@@ -11,9 +11,8 @@ package opencode
 // (the file tools' input key, filePath → path) drifted and NOTHING
 // reddened: every fixture pinned identity/output-shaped fields, not
 // the input's presence. This test walks the FULL pinned history
-// fixture matrix — every wire shape the platform has ever pinned
-// (V1 legacy-nested 1.15.12, V1 flat 1.18.10, V2 store 1.18.15, V2
-// store 2.4.5) — and asserts, per wire tool part, the CLASS invariant:
+// fixture matrix — every supported wire shape the platform has pinned
+// (V2 store 1.18.15, V2 store 2.4.5) — and asserts, per wire tool part, the CLASS invariant:
 //
 //   1. a wire tool part ALWAYS yields a contract ToolPart (a parser
 //      that misses the shape makes the part VANISH — the original #730
@@ -39,60 +38,13 @@ import (
 )
 
 // wireTool is one tool part observed on a RAW fixture wire, before any
-// platform parsing: the collector is shape-agnostic (nested, flat,
-// store) so it keeps working when the translator changes.
+// platform parsing: the collector walks the raw store shape so it
+// keeps working when the translator changes.
 type wireTool struct {
 	callID   string
 	name     string
 	input    json.RawMessage // nil when the wire part carries no input
 	location string          // where the input was found (for failure messages)
-}
-
-// collectV1WireTools walks a V1 history array (ocMessage shape): the
-// legacy nested part ("tool": {...}) and the flat string part
-// ("tool": "name" with callID/state hoisted to the part).
-func collectV1WireTools(t *testing.T, body []byte) []wireTool {
-	t.Helper()
-	var raw []map[string]any
-	require.NoError(t, json.Unmarshal(body, &raw), "V1 fixture must be a message array")
-	var tools []wireTool
-	for mi, m := range raw {
-		parts, _ := m["parts"].([]any)
-		for pi, pAny := range parts {
-			p, ok := pAny.(map[string]any)
-			if !ok || p["type"] != "tool" {
-				continue
-			}
-			where := fmtLoc("msg[%d].parts[%d]", mi, pi)
-			switch tv := p["tool"].(type) {
-			case map[string]any: // legacy nested (≤1.15.x)
-				wt := wireTool{
-					callID:   str(tv["callID"]),
-					name:     str(tv["name"]),
-					location: where + ".tool",
-				}
-				if in, ok := tv["input"]; ok {
-					wt.input = mustJSONMatrix(t, in)
-				}
-				tools = append(tools, wt)
-			case string: // flat (1.18.10+)
-				wt := wireTool{callID: str(p["callID"]), name: tv, location: where}
-				if state, ok := p["state"].(map[string]any); ok {
-					if in, ok := state["input"]; ok {
-						wt.input = mustJSONMatrix(t, in)
-						wt.location += ".state"
-					}
-				}
-				tools = append(tools, wt)
-			case nil:
-				// "tool": null — the V1 wire's degenerate part; the
-				// translator deliberately skips it (no invariant).
-			default:
-				t.Fatalf("%s: unrecognized tool wire kind %T — extend the collector (class guard)", where, tv)
-			}
-		}
-	}
-	return tools
 }
 
 // collectV2WireTools walks a V2 store envelope ({data: [...]}): tool
@@ -131,12 +83,9 @@ func collectV2WireTools(t *testing.T, body []byte) []wireTool {
 var matrix = []struct {
 	name    string
 	fixture string
-	v2      bool
 }{
-	{"V1 legacy nested 1.15.12", "history_1_15_12_nested_tool.json", false},
-	{"V1 flat 1.18.10", "history_1_18_10_flat_tool.json", false},
-	{"V2 store 1.18.15", "v2_messages_1_18_15.json", true},
-	{"V2 store 2.4.5", "history_2_4_5_store_tool.json", true},
+	{"V2 store 1.18.15", "v2_messages_1_18_15.json"},
+	{"V2 store 2.4.5", "history_2_4_5_store_tool.json"},
 }
 
 // TestGoldenFixtureMatrix_ToolInputAlwaysRides is the class-level
@@ -149,30 +98,17 @@ func TestGoldenFixtureMatrix_ToolInputAlwaysRides(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := loadFixture(t, tc.fixture)
 
-			var wireTools []wireTool
-			if tc.v2 {
-				wireTools = collectV2WireTools(t, body)
-			} else {
-				wireTools = collectV1WireTools(t, body)
-			}
+			wireTools := collectV2WireTools(t, body)
 			require.NotEmpty(t, wireTools, "fixture must carry at least one tool part (a matrix leg with no tools pins nothing)")
 
 			// Translate through the same paths production uses.
 			var msgs []session.Message
-			if tc.v2 {
-				var env struct {
-					Data []V2Message `json:"data"`
-				}
-				require.NoError(t, json.Unmarshal(body, &env))
-				for _, m := range env.Data {
-					msgs = append(msgs, translateV2Message(m))
-				}
-			} else {
-				var downgraded int
-				var err error
-				msgs, _, downgraded, err = ParseHistoryWire(body, "ws-matrix")
-				require.NoError(t, err)
-				require.Zero(t, downgraded, "no message may be downgraded on a pinned shape")
+			var env struct {
+				Data []V2Message `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(body, &env))
+			for _, m := range env.Data {
+				msgs = append(msgs, translateV2Message(m))
 			}
 
 			// Index the contract tool parts by callID (fallback: name).

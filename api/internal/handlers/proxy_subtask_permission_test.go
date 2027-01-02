@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,6 +49,39 @@ func newSubtaskBridgeEnv(t *testing.T, backend http.HandlerFunc) (*testEnv, *eve
 	return env, sub
 }
 
+// subtaskV2Backend is the opencode 2.x pod serving the session rows
+// (GET /api/session/:id → {data: Session.Info}, parentID on a subagent
+// child); parents maps each known session to its parent ("" = a
+// top-level session). Every request must carry the pod's Basic auth.
+func subtaskV2Backend(t *testing.T, parents map[string]string) *httptest.Server {
+	t.Helper()
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		assert.True(t, ok)
+		assert.Equal(t, "opencode", user)
+		assert.Equal(t, "test-password", pass)
+
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/info" {
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
+		sid, found := strings.CutPrefix(r.URL.Path, "/api/session/")
+		parent, known := parents[sid]
+		if !found || !known {
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		row := map[string]any{"id": sid, "title": "", "time": map[string]any{"created": 1786400000000, "updated": 1786400000000}}
+		if parent != "" {
+			row["parentID"] = parent
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": row})
+	}))
+	t.Cleanup(backend.Close)
+	return backend
+}
+
 func abiPermission(id, sessionID string) *abiv1.InputRequest {
 	return &abiv1.InputRequest{
 		Id: id, SessionId: sessionID, Kind: abiv1.InputKind_INPUT_KIND_PERMISSION,
@@ -56,27 +90,7 @@ func abiPermission(id, sessionID string) *abiv1.InputRequest {
 }
 
 func TestSubtaskPermission_BubblesToRootSession(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		assert.True(t, ok)
-		assert.Equal(t, "opencode", user)
-		assert.Equal(t, "test-password", pass)
-
-		switch r.URL.Path {
-		case "/session/ses_child":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"id":       "ses_child",
-				"parentID": "ses_root",
-			})
-		case "/session/ses_root":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"id": "ses_root",
-			})
-		default:
-			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
-		}
-	}))
-	defer backend.Close()
+	backend := subtaskV2Backend(t, map[string]string{"ses_child": "ses_root", "ses_root": ""})
 
 	env, sub := newSubtaskBridgeEnv(t, backend.Config.Handler.(http.HandlerFunc))
 	env.handler.EnableSessionParentResolution()
@@ -123,16 +137,7 @@ func TestSubtaskPermission_ResolutionDisabled_RootEqualsSelf(t *testing.T) {
 }
 
 func TestSubtaskPermission_TopLevelSession_RootEqualsSelf(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session/ses_top" {
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"id": "ses_top",
-			})
-			return
-		}
-		http.Error(w, "unexpected path", http.StatusNotFound)
-	}))
-	defer backend.Close()
+	backend := subtaskV2Backend(t, map[string]string{"ses_top": ""})
 
 	env, sub := newSubtaskBridgeEnv(t, backend.Config.Handler.(http.HandlerFunc))
 	env.handler.EnableSessionParentResolution()
@@ -146,17 +151,7 @@ func TestSubtaskPermission_TopLevelSession_RootEqualsSelf(t *testing.T) {
 }
 
 func TestSubtaskQuestion_BubblesToRootSession(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/session/ses_child":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": "ses_child", "parentID": "ses_root"})
-		case "/session/ses_root":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": "ses_root"})
-		default:
-			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
-		}
-	}))
-	defer backend.Close()
+	backend := subtaskV2Backend(t, map[string]string{"ses_child": "ses_root", "ses_root": ""})
 
 	env, sub := newSubtaskBridgeEnv(t, backend.Config.Handler.(http.HandlerFunc))
 	env.handler.EnableSessionParentResolution()

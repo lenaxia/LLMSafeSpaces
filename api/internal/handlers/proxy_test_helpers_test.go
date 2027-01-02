@@ -108,6 +108,7 @@ func newV2TestHandler(t *testing.T, srv *httptest.Server) (*gin.Engine, *ProxyHa
 	require.NoError(t, err)
 	handler.SetCachedPasswordForTest("ws-1", "test-pw")
 	handler.userBroker = eventbroker.NewUserEventBroker()
+	bridgeActToMock(t, handler)
 
 	router := gin.New()
 	router.POST("/:id/sessions/:sessionId/queue", handler.EnqueueMessage)

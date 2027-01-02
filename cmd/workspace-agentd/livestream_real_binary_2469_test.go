@@ -177,7 +177,6 @@ func TestPin_2469_RealBinaryLivestreamRendersMidTurn(t *testing.T) {
 	t.Logf("real binary: version=%s base=%s (localspawn)", spawn.Version, spawn.BaseURL)
 	setAgentAddr(spawn.BaseURL)
 	client := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 10 * time.Second}}
-	client = client.withServerGeneration(true)
 
 	sessID := livestreamSession(t, spawn)
 

@@ -21,47 +21,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// TestPin_2495_V1SSETranslate_TitleRidesTheContractEvent pins the V1
-// adapter's session.updated translation: the info payload's title (and
-// the child-session parent link) rides the contract event's Session —
-// pre-fix evt.Session was nil on every session.updated frame.
-func TestPin_2495_V1SSETranslate_TitleRidesTheContractEvent(t *testing.T) {
-	frame, err := json.Marshal(map[string]any{
-		"id":   "evt_l",
-		"type": "session.updated",
-		"properties": map[string]any{
-			"sessionID": "ses_v1",
-			"info":      map[string]any{"id": "ses_v1", "title": "Live title", "parentID": "ses_parent"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	evt, ok := translateSSEEvent(frame)
-	if !ok {
-		t.Fatal("session.updated dropped")
-	}
-	if evt.Type != session.EventSessionUpdated {
-		t.Fatalf("type = %q, want %q", evt.Type, session.EventSessionUpdated)
-	}
-	if evt.Session == nil {
-		t.Fatal("evt.Session is nil — the title-less contract shape (pre-fix)")
-	}
-	if evt.Session.Title != "Live title" {
-		t.Fatalf("title = %q, want %q", evt.Session.Title, "Live title")
-	}
-	if evt.Session.ParentID != "ses_parent" {
-		t.Fatalf("parentID = %q, want ses_parent", evt.Session.ParentID)
-	}
-
-	// The store surface's suffixed form maps onto the same contract
-	// output (the wire seam's tolerance mirrored at the event-type
-	// translation).
-	if got := translateEventType("session.updated.1"); got != session.EventSessionUpdated {
-		t.Fatalf("translateEventType(session.updated.1) = %q, want %q — the suffixed store frame's title must not drop", got, session.EventSessionUpdated)
-	}
-}
-
 // TestPin_2495_V2SSETranslate_TitleRidesTheContractEvent pins the 2.x
 // adapter's session.updated translation: the flat record's title AND the
 // session.renamed pair ride the contract event's Session. Pre-fix the V2

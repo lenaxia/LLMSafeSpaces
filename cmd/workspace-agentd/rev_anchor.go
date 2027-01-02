@@ -51,7 +51,7 @@ func revAnchorPath(secretsEnvPath string) string {
 // readRevAnchor parses the anchor. Absent is (zero, err) — callers
 // treat that as "unknown" and proceed ungated.
 func readRevAnchor(path string) (revAnchor, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G703: path derives from agentd's own secrets-env path (revAnchorPath)
 	if err != nil {
 		return revAnchor{}, err
 	}

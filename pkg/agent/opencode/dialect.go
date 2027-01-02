@@ -6,7 +6,6 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
@@ -21,51 +20,7 @@ type Dialect struct{}
 
 // --- Session route paths ---
 
-func (d *Dialect) SessionCreatePath() string { return "/session" }
-func (d *Dialect) SessionListPath() string   { return "/session" }
-func (d *Dialect) SessionMessagePath(sessionID string) string {
-	return "/session/" + sessionID + "/message"
-}
-func (d *Dialect) SessionPromptAsyncPath(sessionID string) string {
-	return "/session/" + sessionID + "/prompt_async"
-}
-func (d *Dialect) SessionAbortPath(sessionID string) string {
-	return "/session/" + sessionID + "/abort"
-}
-func (d *Dialect) SessionGetPath(sessionID string) string { return "/session/" + sessionID }
-func (d *Dialect) EventStreamPath() string                { return "/event" }
-
-// KindByPrefix maps a request ID to its input kind by the agent's ID
-// prefix convention (que_ = question, per_ = permission) — the seam's
-// kind discriminator, used by the adapter's prefix-aware routing
-// (#1302 item 3; handlers and the MCP client/server validate the
-// GENERIC contract instead). The actor (cmd/workspace-agentd wiring)
-// keeps its own seam-local helpers; the MCP server's dispatch is a
-// prefix FAST-PATH with reply-shape dispatch for conforming
-// unprefixed ids (dispatch, never validation).
-func (d *Dialect) KindByPrefix(requestID string) string {
-	if strings.HasPrefix(requestID, "que_") {
-		return "question"
-	}
-	if strings.HasPrefix(requestID, "per_") {
-		return "permission"
-	}
-	return ""
-}
-
-// --- Input request route paths ---
-
-func (d *Dialect) QuestionListPath() string { return "/question" }
-func (d *Dialect) QuestionReplyPath(requestID string) string {
-	return "/question/" + requestID + "/reply"
-}
-func (d *Dialect) QuestionRejectPath(requestID string) string {
-	return "/question/" + requestID + "/reject"
-}
-func (d *Dialect) PermissionListPath() string { return "/permission" }
-func (d *Dialect) PermissionReplyPath(requestID string) string {
-	return "/permission/" + requestID + "/reply"
-}
+func (d *Dialect) EventStreamPath() string { return "/event" }
 
 // --- SSE event classification ---
 
@@ -76,22 +31,6 @@ func (d *Dialect) IsQuestionResolved(eventType string) bool {
 func (d *Dialect) IsPermissionAsked(eventType string) bool { return eventType == "permission.asked" }
 func (d *Dialect) IsPermissionResolved(eventType string) bool {
 	return eventType == "permission.replied"
-}
-
-func (d *Dialect) IsSessionIdle(eventType string, properties json.RawMessage) bool {
-	if eventType != "session.status" {
-		return false
-	}
-	_, status, err := d.ParseSessionStatus(properties)
-	return err == nil && status == "idle"
-}
-
-func (d *Dialect) IsSessionBusy(eventType string, properties json.RawMessage) bool {
-	if eventType != "session.status" {
-		return false
-	}
-	_, status, err := d.ParseSessionStatus(properties)
-	return err == nil && status == "busy"
 }
 
 // --- Event parsing ---

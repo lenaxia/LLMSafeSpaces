@@ -5,43 +5,15 @@ package opencode
 
 // loopback.go — the in-pod tool seam: session/message surface methods on
 // the contained Client. This is the ONLY place the agentd MCP tools'
-// opencode wire knowledge lives (Rule 12: one seam, no scatter). The
-// wire contract below is empirically validated against opencode 1.18.15
-// on a live pod (2026-09-13) and pinned by loopback_test.go +
-// loopback_integration_test.go; see docs/testing/agentd-mcp-tools-test-plan.md §2.
-//
-// Validated shapes:
-//   - POST /session                     {title?}              → session JSON (id, ...)
-//   - POST /session/{id}                {"title": t}          → 2xx
-//   - DELETE /session/{id}                                    → 2xx
-//   - POST /session/{id}/message        {messageID?, parts, model?} → {info, parts}
-//     · parts: TextPartInput {type:"text", text} and FilePartInput
-//       {type:"file", mime, filename, url:"data:<mime>;base64,..."} —
-//       image bytes DO reach the model as attachments (live-proven).
-//     · model: the OBJECT {modelID, providerID} — the string form 400s
-//       (#909). Overrides the session default for THIS prompt only.
-//     · Synchronous: returns the completed assistant message. A BUSY
-//       session BLOCKS the call until its turn ends, then the message
-//       delivers as the next turn (no 409; queue-at-boundary — proven
-//       by TestLoopbackL2_BusyMessageDeliversAtBoundary). Callers must
-//       never AWAIT a call to a session whose turn is waiting on them
-//       (deadlock by construction); detached delivery is safe and is
-//       how send_message works.
-//   - POST /session/{id}/summarize      {providerID, modelID} → 200 "true"
-//     · The working compact on 1.18.x (the V2 /api/.../compact is 503
-//       "not available yet"). On a BUSY session it queues server-side
-//       and completes at the turn boundary (live-proven: 200 after the
-//       generation finished).
-//   - GET  /session/status              → {sesID: {type:"busy"|"idle"|"retry"|"error"|"compacting"}} (retry/error/compacting = live turn activity per the lane-6 vocabulary, cmd/workspace-agentd/session_status_vocab.go; treat as busy)
-//   - GET  /session/{id}/message?limit= → page + X-Next-Cursor header
-//   - GET  /api/session/{id}/context    → {data: [{id,time,text,type}]}
-//   - GET  /config/providers            → per-model limit.context +
-//     capabilities.input.image (catalog)
+// opencode wire knowledge lives (Rule 12: one seam, no scatter). Every
+// method delegates to its 2.x body in loopback_v2.go (opencode 1.x is
+// unsupported); the wire shapes are pinned there and by
+// loopback_v2_test.go + loopback_integration_test.go; see
+// docs/testing/agentd-mcp-tools-test-plan.md §2.
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,7 +63,7 @@ func (c *Client) SeamArm() string {
 	return string(agent.AgentTypeOpenCode)
 }
 
-// ContractSessionList is the seam's lineage-facts read: the raw V1
+// ContractSessionList is the seam's lineage-facts read: the raw list
 // body parsed through the contract translator (the ONLY surface
 // carrying ParentID, translate.go) — the parse lives inside the arm,
 // not at the caller.
@@ -125,12 +97,9 @@ func validateSessionID(sessionID string) error {
 	return nil
 }
 
-// SessionExists is the by-ID existence probe: GET /session/{id} — 2xx
-// means the session exists, 404 means it does not (live-proven on the
-// pinned 1.18.15: GET /session/{unknown} → 404 {"name":"NotFoundError"}),
-// anything else is an error (indeterminate, never a silent false).
-// Status-only by design: no body is parsed, so a corrupted 200 cannot
-// turn existence into a phantom result. Used by send_message's origin
+// SessionExists is the by-ID existence probe: GET /api/session/{id} —
+// 2xx means the session exists, a typed 404 means it does not, anything
+// else is an error (indeterminate, never a silent false). Used by send_message's origin
 // validation (#1465) — by-ID beats session-LIST membership there: the
 // #1452 bug class leaves routine sessions live and readable by ID
 // while never appearing in the list.
@@ -138,100 +107,25 @@ func (c *Client) SessionExists(ctx context.Context, sessionID string) (bool, err
 	if err := validateSessionID(sessionID); err != nil {
 		return false, err
 	}
-	if c.isV2Server(ctx) {
-		return c.sessionExistsV2(ctx, sessionID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session/"+sessionID, nil)
-	if err != nil {
-		return false, err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	switch {
-	case resp.StatusCode < 300:
-		return true, nil
-	case resp.StatusCode == http.StatusNotFound:
-		return false, nil
-	default:
-		return false, c.statusError("GET /session/"+sessionID, resp)
-	}
+	return c.sessionExistsV2(ctx, sessionID)
 }
 
 // SessionCreate creates a session; title may be empty (omitted — the
 // agent auto-titles).
 func (c *Client) SessionCreate(ctx context.Context, title string) (string, error) {
-	if c.isV2Server(ctx) {
-		info, err := c.SessionCreateV2(ctx, title)
-		if err != nil {
-			return "", err
-		}
-		return info.ID, nil
-	}
-	body := map[string]any{}
-	if title != "" {
-		body["title"] = title
-	}
-	raw, err := json.Marshal(body)
+	info, err := c.SessionCreateV2(ctx, title)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/session", bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return "", c.statusError("POST /session", resp)
-	}
-	var out struct {
-		ID string `json:"id"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &out); err != nil {
-		return "", fmt.Errorf("cannot parse created session: decode: %w", err)
-	}
-	if out.ID == "" {
-		return "", errors.New("cannot parse created session: response carried no id")
-	}
-	return out.ID, nil
+	return info.ID, nil
 }
 
-// SessionRename sets a session's title. The verb is PATCH — POST is
-// silently accepted and IGNORED by pinned opencode (live-proven
-// 2026-09-13: POST /session/{id} returned 200 with the title unchanged;
-// PATCH updates it immediately; the SDK's sessionUpdate is PATCH).
+// SessionRename sets a session's title (PATCH /api/session/{id}).
 func (c *Client) SessionRename(ctx context.Context, sessionID, title string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
-	if c.isV2Server(ctx) {
-		return c.SessionRenameV2(ctx, sessionID, title)
-	}
-
-	raw, err := json.Marshal(map[string]string{"title": title})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch,
-		fmt.Sprintf("%s/session/%s", c.baseURL, sessionID), bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("PATCH /session/%s: build: %w", sessionID, err)
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return c.sessionStatusError("PATCH /session/"+sessionID, resp)
-	}
-	return nil
+	return c.SessionRenameV2(ctx, sessionID, title)
 }
 
 // SessionDelete removes a session and its message history.
@@ -244,32 +138,11 @@ func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
-	if c.isV2Server(ctx) {
-		return c.SessionDeleteV2(ctx, sessionID)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
-		fmt.Sprintf("%s/session/%s", c.baseURL, sessionID), nil)
-	if err != nil {
-		return fmt.Errorf("DELETE /session/%s: build: %w", sessionID, err)
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode == http.StatusNotFound {
-		// Already gone: the idempotent success verdict.
-		return nil
-	}
-	if resp.StatusCode >= 400 {
-		return c.statusError("DELETE /session/"+sessionID, resp)
-	}
-	return nil
+	return c.SessionDeleteV2(ctx, sessionID)
 }
 
-// SplitModelRef splits a "provider/model" reference into the V1 override
-// pair. First-segment routing (opencode's own rule — the adapter's
+// SplitModelRef splits a "provider/model" reference into its
+// provider/model pair. First-segment routing (opencode's own rule — the adapter's
 // modelOverride): "a/b/c" routes via "a" with model "b/c". A bare flat
 // ID is unexpressible (opencode parses it as provider-with-empty-model)
 // and is rejected before any wire call.
@@ -288,96 +161,18 @@ func SplitModelRef(model string) (providerID, modelID string, err error) {
 	return prov, id, nil
 }
 
-// SessionSend delivers one synchronous prompt (V1 POST /session/{id}/message)
-// with an optional per-prompt model override ("provider/model", "" = session
-// default) and optional image attachments rendered as file-part data URLs.
-// Returns the completed assistant exchange.
+// SessionSend delivers one prompt and awaits the turn (sessionSendV2):
+// an optional model ("provider/model", "" = session default — applied
+// to the session first) and optional image attachments rendered as
+// data-URL files. Returns the completed assistant exchange.
 //
-// The caller MUST NOT target a session whose turn is waiting on this call
-// (busy sessions block — see the file contract).
+// The caller MUST NOT await a call to a session whose turn is waiting
+// on this call (deadlock by construction); detached delivery is safe.
 func (c *Client) SessionSend(ctx context.Context, sessionID, text, model string, images []ImageAttachment) (*SendResult, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	if c.isV2Server(ctx) {
-		return c.sessionSendV2(ctx, sessionID, text, model, images)
-	}
-
-	parts := make([]map[string]any, 0, len(images)+1)
-	parts = append(parts, map[string]any{"type": "text", "text": text})
-	for _, img := range images {
-		parts = append(parts, map[string]any{
-			"type":     "file",
-			"mime":     img.MIME,
-			"filename": img.Filename,
-			"url":      "data:" + img.MIME + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
-		})
-	}
-	body := map[string]any{"parts": parts}
-	if model != "" {
-		providerID, modelID, err := SplitModelRef(model)
-		if err != nil {
-			return nil, err
-		}
-		// Object form only — the string form 400s on pinned opencode (#909).
-		body["model"] = map[string]string{"modelID": modelID, "providerID": providerID}
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		fmt.Sprintf("%s/session/%s/message", c.baseURL, sessionID), bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("POST /session/%s/message: build: %w", sessionID, err)
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, c.sessionStatusError("POST /session/"+sessionID+"/message", resp)
-	}
-	var out struct {
-		Info struct {
-			ID      string `json:"id"`
-			ModelID string `json:"modelID"`
-		} `json:"info"`
-		Parts []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"parts"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 64<<20), &out); err != nil {
-		return nil, fmt.Errorf("POST /session/%s/message: decode: %w", sessionID, err)
-	}
-	var texts []string
-	var partTypes []string
-	excerpt := ""
-	for _, p := range out.Parts {
-		partTypes = append(partTypes, p.Type)
-		if p.Type == "text" {
-			if p.Text != "" {
-				texts = append(texts, p.Text)
-			}
-			continue
-		}
-		// First non-text part that carried text becomes the bounded
-		// excerpt (reasoning-only completions are the #1598 ask-4
-		// case: the model answered, just not in text parts).
-		if excerpt == "" && p.Text != "" {
-			excerpt = p.Text
-		}
-	}
-	res := &SendResult{
-		MessageID:      out.Info.ID,
-		ModelID:        out.Info.ModelID,
-		Text:           strings.Join(texts, "\n"),
-		PartTypes:      partTypes,
-		NonTextExcerpt: clipRunes(excerpt, nonTextExcerptMaxRunes),
-	}
-	return res, nil
+	return c.sessionSendV2(ctx, sessionID, text, model, images)
 }
 
 // clipRunes returns s truncated to at most max runes (an ellipsis marks
@@ -394,14 +189,9 @@ func clipRunes(s string, max int) string {
 }
 
 // SessionSendAgent delivers one workflow agent-node turn (#2176, the
-// executor's synchronous send): the V1 POST /session/{id}/message with
-// the dispatch's agentID and the execution-derived messageID dedupe key
-// (#1327 — the pinned harness UPSERTS on a repeated msg_-prefixed id,
-// bounding the transcript to one message per logical execution across
-// the engine's retries). The wire body is BYTE-IDENTICAL to the
-// pre-seam executor's fmt.Sprintf construction (field order and %q
-// escaping included) — the workflow_dedupe pins assert those exact
-// shapes.
+// executor's synchronous send) with the execution-derived dedupe key
+// (#1327 — bounding the transcript to one message per logical execution
+// across the engine's retries); see sessionSendAgentV2.
 //
 // Text joining is the EXECUTOR's semantics (every text part joined
 // with "\n", empty text parts included) — deliberately different from
@@ -411,273 +201,63 @@ func clipRunes(s string, max int) string {
 //
 // A 404 fails with agent.ErrSessionNotFound (the typed definitive
 // verdict); any other status verdict is the typed HTTPStatusError. The
-// CALLER's context is the only bound — see sendAgentTurn.
+// CALLER's context is the only bound.
 func (c *Client) SessionSendAgent(ctx context.Context, sessionID, text, agentName, dedupeKey string) (*agent.AgentTurn, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	if c.isV2Server(ctx) {
-		return c.sessionSendAgentV2(ctx, sessionID, text, agentName, dedupeKey)
-	}
-
-	var body string
-	if dedupeKey != "" {
-		body = fmt.Sprintf(`{"messageID":%q,"agentID":%q,"parts":[{"type":"text","text":%q}]}`, dedupeKey, agentName, text)
-	} else {
-		body = fmt.Sprintf(`{"agentID":%q,"parts":[{"type":"text","text":%q}]}`, agentName, text)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		fmt.Sprintf("%s/session/%s/message", c.baseURL, sessionID),
-		strings.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("POST /session/%s/message: build: %w", sessionID, err)
-	}
-	resp, err := c.sendAgentTurn(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-
-	if resp.StatusCode == http.StatusNotFound {
-		// The session the executor addressed is GONE: the typed
-		// definitive verdict (agent.ErrSessionNotFound), never a
-		// generic status error the caller would misread.
-		return nil, fmt.Errorf("POST /session/%s/message: %w", sessionID, agent.ErrSessionNotFound)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, c.statusError("POST /session/"+sessionID+"/message", resp)
-	}
-
-	// The executor's V1 parse (info.id/agent/tokens + parts), strictly
-	// decoded — a drifted 200 must fail the node, never emit phantom
-	// output (leg-10). TurnPart/TurnTokens keep the wire tags so the
-	// executor's result map marshals byte-identically to the pre-seam
-	// shape.
-	var out struct {
-		Info struct {
-			ID     string           `json:"id"`
-			Tokens agent.TurnTokens `json:"tokens"`
-		} `json:"info"`
-		Parts []agent.TurnPart `json:"parts"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 64<<20), &out); err != nil {
-		return nil, fmt.Errorf("cannot parse opencode response: decode: %w: %w", err, agent.ErrTurnUnparseable)
-	}
-
-	var texts []string
-	for _, p := range out.Parts {
-		if p.Type == "text" {
-			texts = append(texts, p.Text)
-		}
-	}
-	return &agent.AgentTurn{
-		MessageID: out.Info.ID,
-		Text:      strings.Join(texts, "\n"),
-		Tokens:    &out.Info.Tokens,
-		Parts:     out.Parts,
-	}, nil
+	return c.sessionSendAgentV2(ctx, sessionID, text, agentName, dedupeKey)
 }
 
-// sendAgentTurn stamps the shared credential and issues the request
-// with the CALLER's context as the only bound: the loopback client's
-// 10m default timeout would preempt the board-worker charter delivery
-// (a 2h bound whose first turn legitimately outlives any default send
-// cap) and agent nodes whose configured timeout exceeds the cap. The
-// transport is the client's own (the keep-alives-off posture is a
-// correctness finding, not a cap); a fresh http.Client per call
-// carries no state beyond it.
-func (c *Client) sendAgentTurn(req *http.Request) (*http.Response, error) {
-	req.SetBasicAuth(agentd.AuthUsername, c.password)
-	req.Header.Set("Content-Type", "application/json")
-	tr := http.DefaultTransport
-	if c.httpClient != nil && c.httpClient.Transport != nil {
-		tr = c.httpClient.Transport
-	}
-	return (&http.Client{Transport: tr}).Do(req)
-}
-
-// AgentNames resolves opencode's live agent registry (GET /agent) —
+// AgentNames resolves opencode's live agent registry (GET /api/agent) —
 // the A8 pre-validation source. An EMPTY set from a 200 is returned
 // as-is: the pod-side caller (the agentd gate wrapper) is the one
 // holding the "an empty registry is not a usable answer" ruling
 // (agent_list_failed), because that ruling is about opencode's live
 // answer, not the seam's shape.
 func (c *Client) AgentNames(ctx context.Context) (map[string]struct{}, error) {
-	if c.isV2Server(ctx) {
-		return c.agentNamesV2(ctx)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent", nil)
-	if err != nil {
-		return nil, fmt.Errorf("GET /agent: build: %w", err)
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, fmt.Errorf("opencode agent list: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode != http.StatusOK {
-		return nil, &agent.HTTPStatusError{Op: "GET /agent", Status: resp.StatusCode}
-	}
-	var listing []struct {
-		Name string `json:"name"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &listing); err != nil {
-		return nil, fmt.Errorf("cannot parse opencode agent list: %w", err)
-	}
-	names := make(map[string]struct{}, len(listing))
-	for _, a := range listing {
-		if a.Name != "" {
-			names[a.Name] = struct{}{}
-		}
-	}
-	return names, nil
+	return c.agentNamesV2(ctx)
 }
 
-// SessionCompactionCapable reports the arm's compaction verb: the V1
-// summarize route exists (below) — compaction is supported.
+// SessionCompactionCapable reports the arm's compaction verb: the
+// compact route exists (below) — compaction is supported.
 func (c *Client) SessionCompactionCapable() bool { return true }
 
-// SessionSummarize compacts a session's history via the working V1 route
-// (POST /session/{id}/summarize). providerID/modelID select the
-// summarizing model. On a busy session the request queues server-side
-// and completes at the turn boundary (live-proven) — callers that must
-// not block run this from a detached context.
+// SessionSummarize compacts a session's history (POST
+// /api/session/{id}/compact, sessionSummarizeV2). providerID/modelID,
+// when set, become the session model first (the summarizer). Callers
+// that must not block run this from a detached context.
 func (c *Client) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
-	if c.isV2Server(ctx) {
-		return c.sessionSummarizeV2(ctx, sessionID, providerID, modelID)
-	}
-
-	raw, err := json.Marshal(map[string]string{"providerID": providerID, "modelID": modelID})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		fmt.Sprintf("%s/session/%s/summarize", c.baseURL, sessionID), bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("POST /session/%s/summarize: build: %w", sessionID, err)
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return c.sessionStatusError("POST /session/"+sessionID+"/summarize", resp)
-	}
-	return nil
+	return c.sessionSummarizeV2(ctx, sessionID, providerID, modelID)
 }
 
-// SessionList returns the typed session inventory (GET /session).
+// SessionList returns the typed session inventory (GET /api/session).
 func (c *Client) SessionList(ctx context.Context) ([]SessionSummary, error) {
-	if c.isV2Server(ctx) {
-		return c.sessionListV2(ctx)
-	}
-
-	raw, err := c.SessionListRaw(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []SessionSummary
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("GET /session: decode: %w", err)
-	}
-	return out, nil
+	return c.sessionListV2(ctx)
 }
 
-// SessionListRaw returns the unparsed GET /session body (the
+// SessionListRaw returns the unparsed GET /api/session body (the
 // session_list tool passes it through verbatim — the raw shape is
 // richer than the typed subset and is part of that tool's output
 // contract).
 func (c *Client) SessionListRaw(ctx context.Context) ([]byte, error) {
-	if c.isV2Server(ctx) {
-		return c.sessionListRawV2(ctx)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, c.statusError("GET /session", resp)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return c.sessionListRawV2(ctx)
 }
 
-// SessionMessagesRaw returns one page of the V1 message list plus the
-// X-Next-Cursor continuation token ("" when exhausted).
+// SessionMessagesRaw returns one page of the message list plus the
+// body cursor's continuation token ("" when exhausted).
 func (c *Client) SessionMessagesRaw(ctx context.Context, sessionID string, limit int, cursor string) ([]byte, string, error) {
-	if c.isV2Server(ctx) {
-		return c.sessionMessagesRawV2(ctx, sessionID, limit, cursor)
-	}
-
-	if err := validateSessionID(sessionID); err != nil {
-		return nil, "", err
-	}
-
-	url := fmt.Sprintf("%s/session/%s/message?limit=%d", c.baseURL, sessionID, limit)
-	if cursor != "" {
-		url += "&before=" + cursor
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, "", c.sessionStatusError("GET /session/"+sessionID+"/message", resp)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, "", fmt.Errorf("GET /session/%s/message: read: %w", sessionID, err)
-	}
-	return body, resp.Header.Get("X-Next-Cursor"), nil
+	return c.sessionMessagesRawV2(ctx, sessionID, limit, cursor)
 }
 
-// SessionMessageCount walks the V1 message pagination (bounded) and
+// SessionMessageCount walks the message pagination (bounded) and
 // returns the total message count. The bound keeps a pathological
 // session from making the metadata call unbounded.
 func (c *Client) SessionMessageCount(ctx context.Context, sessionID string) (int, error) {
-	if c.isV2Server(ctx) {
-		return c.sessionMessageCountV2(ctx, sessionID)
-	}
-
-	if err := validateSessionID(sessionID); err != nil {
-		return 0, err
-	}
-
-	const pageSize = 500
-	const maxPages = 40 // 20k messages ceiling
-	total := 0
-	cursor := ""
-	for page := 0; page < maxPages; page++ {
-		body, next, err := c.SessionMessagesRaw(ctx, sessionID, pageSize, cursor)
-		if err != nil {
-			return total, err
-		}
-		var msgs []json.RawMessage
-		if err := json.Unmarshal(body, &msgs); err != nil {
-			return total, fmt.Errorf("message page decode: %w", err)
-		}
-		total += len(msgs)
-		if next == "" || len(msgs) < pageSize {
-			return total, nil
-		}
-		cursor = next
-	}
-	return total, nil
+	return c.sessionMessageCountV2(ctx, sessionID)
 }
 
 // SessionContextCount returns how many messages are currently inside the
@@ -721,47 +301,10 @@ func (c *Client) SessionContextCount(ctx context.Context, sessionID string) (int
 // always carries input > 0, so busy sessions report the last completed
 // step — the honest "as of last step" number.
 func (c *Client) SessionPromptTokens(ctx context.Context, sessionID string) int64 {
-	if c.isV2Server(ctx) {
-		return c.sessionPromptTokensV2(ctx, sessionID)
-	}
-
-	if validateSessionID(sessionID) != nil {
-		return 0
-	}
-
-	body, _, err := c.SessionMessagesRaw(ctx, sessionID, 20, "")
-	if err != nil {
-		return 0
-	}
-	var msgs []struct {
-		Info struct {
-			Role   string `json:"role"`
-			Tokens *struct {
-				Input int64 `json:"input"`
-				Cache struct {
-					Read  int64 `json:"read"`
-					Write int64 `json:"write"`
-				} `json:"cache"`
-			} `json:"tokens"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal(body, &msgs); err != nil {
-		return 0
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Info.Role != "assistant" || msgs[i].Info.Tokens == nil {
-			continue
-		}
-		if total := msgs[i].Info.Tokens.Input + msgs[i].Info.Tokens.Cache.Read + msgs[i].Info.Tokens.Cache.Write; total > 0 {
-			return total
-		}
-	}
-	return 0
+	return c.sessionPromptTokensV2(ctx, sessionID)
 }
 
-// SessionModelRef resolves a session's current model, generation-
-// dispatched: V1 — GET /session/{id} → model{id, providerID} (shape
-// pinned by testdata/session_get_1_18_10.json); 2.x — the
+// SessionModelRef resolves a session's current model: the
 // sessionModelRefV2 fold (the session row's model field — the apply's
 // landing place — first, the transcript attribution as the floor).
 // Returns nil when no surface carries a model (the honest absence the
@@ -770,46 +313,18 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	if c.isV2Server(ctx) {
-		return c.sessionModelRefV2(ctx, sessionID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session/"+sessionID, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, c.statusError("GET /session/"+sessionID, resp)
-	}
-	var s struct {
-		Model *struct {
-			ID         string `json:"id"`
-			ProviderID string `json:"providerID"`
-		} `json:"model"`
-	}
-	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &s); err != nil {
-		return nil, fmt.Errorf("GET /session/%s: decode: %w", sessionID, err)
-	}
-	if s.Model == nil || s.Model.ID == "" {
-		return nil, nil
-	}
-	return &session.ModelRef{ID: s.Model.ID, Provider: s.Model.ProviderID}, nil
+	return c.sessionModelRefV2(ctx, sessionID)
 }
 
 // SessionModelStamp is the seam's stamp read-back (design 0080 class
-// 5): the session-model read (the SessionModelRef fold — V1: GET
-// /session/{id}'s model object, shape pinned by
-// testdata/session_get_1_18_10.json; 2.x: the session row's model
-// field + the transcript floor, sessionModelRefV2) rendered in the
+// 5): the session-model read (the SessionModelRef fold — the session
+// row's model field + the transcript floor, sessionModelRefV2) rendered
+// in the
 // seam's SessionModelRef wire shape. A session whose surfaces all
 // answer no model gets (nil, nil) — the caller's stamp verification
 // refuses it (the born-model-blind shape is a verdict, never a pass).
-// The 2.x row surface is what makes the FRESH modeled spawn verifiable
-// there: the apply lands on the row pre-charter, while the transcript
+// The row surface is what makes the FRESH modeled spawn verifiable:
+// the apply lands on the row pre-charter, while the transcript
 // is empty by construction (review round 0's finding).
 func (c *Client) SessionModelStamp(ctx context.Context, sessionID string) (*agent.SessionModelRef, error) {
 	m, err := c.SessionModelRef(ctx, sessionID)
@@ -824,8 +339,7 @@ func (c *Client) SessionModelStamp(ctx context.Context, sessionID string) (*agen
 // golden): POST /api/session/:id/model with {"model":{"id":…,
 // "providerID":…}} — the providerID key, never the legacy "provider"
 // key; a bare ref rides {"id":<flat>} (opencode resolves the provider).
-// The route serves BOTH generations (the actor dispatches it
-// unconditionally). A harness refusal surfaces the typed HTTP status
+// A harness refusal surfaces the typed HTTP status
 // verdict the caller renders as model_apply_failed.
 func (c *Client) SessionSetModel(ctx context.Context, sessionID string, ref agent.ModelRefWire) error {
 	if err := validateSessionID(sessionID); err != nil {
@@ -841,146 +355,32 @@ func (c *Client) SessionSetModel(ctx context.Context, sessionID string, ref agen
 	return c.postModel(ctx, sessionID, wire)
 }
 
-// ModelInfo resolves one model's catalog entry (GET /config/providers):
+// ModelInfo resolves one model's catalog entry (GET /api/model):
 // its context-window limit and whether it accepts image input.
 func (c *Client) ModelInfo(ctx context.Context, providerID, modelID string) (*ModelInfo, error) {
-	if c.isV2Server(ctx) {
-		catalog, err := c.modelCatalogV2(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for p, models := range catalog {
-			if providerID != "" && p != providerID {
-				continue
-			}
-			if m, ok := models[modelID]; ok {
-				mi := m
-				return &mi, nil
-			}
-		}
-		return nil, fmt.Errorf("model %q not found in the workspace catalog (provider %q)", modelID, providerID)
-	}
-
-	result, err := c.fetchConfigProviders(ctx)
+	catalog, err := c.modelCatalogV2(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range result.Providers {
-		if providerID != "" && p.ID != providerID {
+	for p, models := range catalog {
+		if providerID != "" && p != providerID {
 			continue
 		}
-		if m, ok := p.Models[modelID]; ok {
-			return modelInfoFromCapabilities(m), nil
+		if m, ok := models[modelID]; ok {
+			mi := m
+			return &mi, nil
 		}
 	}
 	return nil, fmt.Errorf("model %q not found in the workspace catalog (provider %q)", modelID, providerID)
 }
 
 // ModelCapabilities returns the whole capability catalog (GET
-// /config/providers) indexed provider → model → ModelInfo in ONE wire
+// /api/model) indexed provider → model → ModelInfo in ONE wire
 // call. list_models joins this with the /provider name catalog so
 // vision capability rides model discovery (#1598 ask 2) without N
 // per-model round-trips.
 func (c *Client) ModelCapabilities(ctx context.Context) (map[string]map[string]ModelInfo, error) {
-	if c.isV2Server(ctx) {
-		return c.modelCatalogV2(ctx)
-	}
-
-	result, err := c.fetchConfigProviders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]map[string]ModelInfo, len(result.Providers))
-	for _, p := range result.Providers {
-		models := make(map[string]ModelInfo, len(p.Models))
-		for id, m := range p.Models {
-			models[id] = *modelInfoFromCapabilities(m)
-		}
-		out[p.ID] = models
-	}
-	return out, nil
-}
-
-// fetchConfigProviders performs the GET /config/providers call and
-// decodes the typed shape shared by ModelInfo and ModelCapabilities.
-func (c *Client) fetchConfigProviders(ctx context.Context) (*configProvidersDoc, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/config/providers", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, c.statusError("GET /config/providers", resp)
-	}
-	var result configProvidersDoc
-	if err := decodeStrict(io.LimitReader(resp.Body, 32<<20), &result); err != nil {
-		return nil, fmt.Errorf("GET /config/providers: decode: %w", err)
-	}
-	return &result, nil
-}
-
-// configProvidersDoc is the typed GET /config/providers response.
-type configProvidersDoc struct {
-	Providers []configProviderEntry `json:"providers"`
-}
-
-// configProviderEntry is one provider block; catalogModelEntry is its
-// per-model value.
-type configProviderEntry struct {
-	ID     string                       `json:"id"`
-	Models map[string]catalogModelEntry `json:"models"`
-}
-
-type catalogModelEntry struct {
-	ID    string `json:"id"`
-	Limit struct {
-		Context int64 `json:"context"`
-	} `json:"limit"`
-	Capabilities *struct {
-		// Attachment is the models.dev/config-declared attachment
-		// capability — the ONLY signal a credential can set for a
-		// custom-endpoint model (probe-verified 2026-10-05: config
-		// `attachment` lands here; it cannot reach Input.Image).
-		Attachment *bool `json:"attachment"`
-		Input      *struct {
-			Image *bool `json:"image"`
-		} `json:"input"`
-	} `json:"capabilities"`
-}
-
-// modelInfoFromCapabilities builds the tri-state ModelInfo from one
-// catalog model entry.
-//
-// Partial capabilities blocks stay UNKNOWN: pointerized all the way
-// down so "capabilities":{}, "input":{}, and "input":{"text":true}
-// never flatten into known-false (#1307 review r1 finding 1 — the
-// value struct made the repair strip images from possibly-vision
-// models).
-//
-// Two independent signals, OR-merged: Input.Image (opencode's
-// models.dev catalog merge — real for known models) and Attachment
-// (the credential-declared capability — the only truthful signal for
-// custom-endpoint models, whose models.dev entry doesn't exist and
-// whose Input.Image is a synthesized false). Either signal present
-// makes the capability KNOWN; either true makes it vision-capable.
-func modelInfoFromCapabilities(m catalogModelEntry) *ModelInfo {
-	info := &ModelInfo{ContextLimit: m.Limit.Context}
-	var image, attachment *bool
-	if m.Capabilities != nil {
-		attachment = m.Capabilities.Attachment
-		if m.Capabilities.Input != nil {
-			image = m.Capabilities.Input.Image
-		}
-	}
-	if image != nil || attachment != nil {
-		info.ImageInputKnown = true
-		info.ImageInput = (image != nil && *image) || (attachment != nil && *attachment)
-	}
-	return info
+	return c.modelCatalogV2(ctx)
 }
 
 // do stamps the shared Basic credential and content type on every seam

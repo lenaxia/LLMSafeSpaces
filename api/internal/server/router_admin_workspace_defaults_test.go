@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -58,7 +60,11 @@ func newApplyDefaultsRouter(t *testing.T, role string) (*gin.Engine, *countingAp
 	hl.On("Debug", mock.Anything, mock.Anything).Maybe()
 	hl.On("With", mock.Anything).Return(hl).Maybe()
 
-	proxy, err := handlers.NewProxyHandler(kmocks.NewMockKubernetesClient(), lmocks.NewMockLogger(), "default", nil, nullTestAdapter{})
+	// No workspace password Secret: agentd's forced stop is unreachable
+	// (the marker-only fallback).
+	k8s := kmocks.NewMockKubernetesClient()
+	k8s.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	proxy, err := handlers.NewProxyHandler(k8s, lmocks.NewMockLogger(), "default", nil, nullTestAdapter{})
 	require.NoError(t, err)
 	applier := &countingApplier{}
 	router := NewRouter(&adminSessionMockServices{auth: auth, met: met}, log, proxy, RouterConfig{
