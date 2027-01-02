@@ -210,9 +210,10 @@ func (h *SecretsHandler) UpdateSecret(c *gin.Context) {
 // US-70.3 (I12: revocation is absence): a plain delete by the owner IS
 // a revoke-all-workspaces. ForceRevokeSecret removes every binding,
 // bumps each affected workspace's stored revision (so the reconcile
-// loop sees the divergence immediately), and the handler notifies every
-// affected live pod. Notify failures are logged, never fatal — the pod
-// converges on its next contact or on boot.
+// loop sees the divergence immediately), and the handler narrows the
+// config plane's notify to the affected workspaces (story CF1). Notify
+// failures are never fatal — the pod converges on its next contact or
+// on boot.
 func (h *SecretsHandler) DeleteSecret(c *gin.Context) {
 	userID, _ := extractAuth(c)
 	if userID == "" {
@@ -228,7 +229,8 @@ func (h *SecretsHandler) DeleteSecret(c *gin.Context) {
 	}
 
 	// Narrow the route's default (every workspace of the caller) to the
-	// workspaces that bound the secret. None affected = nothing to notify.
+	// workspaces that bound the secret. None affected: Workspaces() is
+	// invalid, so the middleware falls back to the route default.
 	c.Set(configplane.GinScopeKey, configplane.Workspaces(affected...))
 
 	c.Status(http.StatusNoContent)

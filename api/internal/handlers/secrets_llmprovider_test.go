@@ -21,18 +21,16 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
-// TestHandler_E2E_LLMProvider_BindTriggersReloadWithFormattedConfig exercises
-// the full llm-provider path: create secret → bind → reload pushes to agentd
-// → agentd receives the correct secrets.json payload containing the provider
-// data. This validates that the API layer correctly encrypts, stores, binds,
-// decrypts, and pushes llm-provider secrets to the materializer.
-func TestHandler_E2E_LLMProvider_BindTriggersReloadWithFormattedConfig(t *testing.T) {
+// TestHandler_E2E_LLMProvider_BindBuildsFormattedBatch exercises the
+// llm-provider path: create secret → bind → the batch the pod pulls
+// carries the decrypted provider data. The bind does not notify agentd
+// itself (story CF1: the config plane's middleware does, once).
+func TestHandler_E2E_LLMProvider_BindBuildsFormattedBatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var (
 		mu           sync.Mutex
 		reloadCalled bool
-		reloadBody   []byte
 	)
 
 	// Mock agentd on port 4097 — receives the resync notify.
@@ -45,10 +43,8 @@ func TestHandler_E2E_LLMProvider_BindTriggersReloadWithFormattedConfig(t *testin
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		reloadCalled = true
-		reloadBody = body
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -122,7 +118,7 @@ func TestHandler_E2E_LLMProvider_BindTriggersReloadWithFormattedConfig(t *testin
 	require.Equal(t, secrets.SecretTypeLLMProvider, created.Type)
 	require.Equal(t, "anthropic-prod", created.Name)
 
-	// Bind the secret to a workspace — this triggers pushSecretsToAgent.
+	// Bind the secret to a workspace.
 	bindBody, _ := json.Marshal(map[string][]string{"secretIds": {created.ID}})
 	bReq := httptest.NewRequest(http.MethodPut, "/api/v1/workspaces/ws-llm-test/bindings", bytes.NewBuffer(bindBody))
 	bReq.Header.Set("Content-Type", "application/json")
@@ -130,14 +126,10 @@ func TestHandler_E2E_LLMProvider_BindTriggersReloadWithFormattedConfig(t *testin
 	router.ServeHTTP(bw, bReq)
 	require.Equal(t, http.StatusNoContent, bw.Code, "Bind response: %s", bw.Body.String())
 
-	// Verify agentd received the reload call with correct payload.
 	mu.Lock()
 	called := reloadCalled
-	body := reloadBody
 	mu.Unlock()
-
-	require.True(t, called, "SetBindings must trigger the resync notify to agentd")
-	require.Empty(t, body, "US-70.3: the notify is bodyless — the pod pulls its batch")
+	require.False(t, called, "SetBindings must not notify agentd itself; the config plane does")
 
 	// The batch the pod will pull: build it through the one builder and pin
 	// the delivered provider shape (name from the decrypted slug, plaintext

@@ -6,9 +6,7 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -293,16 +291,18 @@ func TestHandler_ConcurrentRequests(t *testing.T) {
 	}
 }
 
-// TestHandler_E2E_BindTriggersReloadSecrets verifies that SetBindings
-// notifies the running pod's agentd to re-pull its secrets.
-func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
+// TestHandler_E2E_BindDoesNotNotifyAgentdItself: with a live agentd
+// mock, SetBindings persists the bindings and returns 204 WITHOUT a
+// handler-level resync notify. Story CF1 moved the notify to the config
+// plane (server.TestConfigPlane_RealSetBindingsNotifiesOnce pins the
+// composed handler + middleware; configplanesvc pins the bodyless,
+// Basic-authenticated resync).
+func TestHandler_E2E_BindDoesNotNotifyAgentdItself(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var (
 		mu           sync.Mutex
 		reloadCalled bool
-		reloadBody   []byte
-		reloadAuth   string
 	)
 
 	agentdListener, err := net.Listen("tcp", "127.0.0.1:4097")
@@ -315,11 +315,8 @@ func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		reloadCalled = true
-		reloadBody = body
-		reloadAuth = r.Header.Get("Authorization")
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -389,22 +386,10 @@ func TestHandler_E2E_BindTriggersReloadSecrets(t *testing.T) {
 
 	mu.Lock()
 	called := reloadCalled
-	body := reloadBody
-	authHeader := reloadAuth
 	mu.Unlock()
 
-	if !called {
-		t.Fatal("SetBindings did not trigger the resync notify to agentd")
-	}
-	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:pw"))
-	if authHeader != expectedAuth {
-		t.Errorf("reload-secrets dispatch missing Basic credential (#848): got %q, want %q", authHeader, expectedAuth)
-	}
-
-	// US-70.3: the notify carries NO batch body — the pod pulls. The empty
-	// body IS the contract; content correctness lives in the builder tests.
-	if len(body) != 0 {
-		t.Errorf("resync notify must be bodyless (the pod pulls its batch): got %d bytes", len(body))
+	if called {
+		t.Fatal("SetBindings must not notify agentd itself; the config plane's middleware does, once")
 	}
 }
 
