@@ -188,7 +188,7 @@ RUN printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https
  && APT=(-o Dir::Etc::SourceList=/tmp/snapshot.list -o Dir::Etc::SourceParts=/nonexistent) \
  && apt-get "${APT[@]}" update \
  && DEBIAN_FRONTEND=noninteractive apt-get "${APT[@]}" install -y --no-install-recommends \
-      libxml2 postgresql-16 redis-server \
+      gh libxml2 postgresql-16 redis-server \
  && rm -rf /var/lib/apt/lists/* /tmp/snapshot.list
 
 WORKDIR /tmp/tools
@@ -225,7 +225,7 @@ RUN fetch() { curl -fsSL --retry 3 -o "$1" "$2" && echo "$3  $1" | sha256sum -c 
 # Fail the build if a baked tool is missing, a dropped one is still
 # there, or the runner user is not the uid the scale sets run as.
 RUN PG=/usr/lib/postgresql/16/bin \
- && for h in promtool golangci-lint gitleaks hurl mvn redis-server redis-cli psql \
+ && for h in promtool golangci-lint gitleaks hurl mvn redis-server redis-cli psql gh \
              kubectl helm make gcc jq yq node git curl; do \
        command -v "$h" >/dev/null || { echo "missing: $h"; exit 1; }; \
      done \

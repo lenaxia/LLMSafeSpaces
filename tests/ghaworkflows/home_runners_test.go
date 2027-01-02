@@ -355,6 +355,67 @@ func TestSelfHosted_HeavyGoPackagesNeedNoDocker(t *testing.T) {
 	}
 }
 
+// TestSelfHosted_LocalServicesReplaceServiceContainers: the PG/Redis
+// suites get their databases from the local-services composite action
+// (plain processes, no Docker), so they can move to the home runners at
+// the flip; the ports and credentials match each job's env contract.
+func TestSelfHosted_LocalServicesReplaceServiceContainers(t *testing.T) {
+	jobs := map[string]jobNode{}
+	for _, j := range loadJobNodes(t) {
+		jobs[j.where()] = j
+	}
+	for where, want := range map[string][]string{
+		"ci.yml/board-generation-suite":                   {`postgres-port: "5433"`, "postgres-user: postgres", "postgres-password: testpass", "postgres-db: llmsafespaces_test"},
+		"secrets-integration.yml/pkg-secrets-integration": {`postgres-port: "5432"`, "postgres-user: llmsafespaces", "postgres-password: integration-test", "postgres-db: llmsafespaces", `redis: "true"`, `redis-port: "6379"`},
+	} {
+		j, ok := jobs[where]
+		if !ok {
+			t.Fatalf("%s: job not found", where)
+		}
+		if d, why := needsDocker(j.node); d {
+			t.Errorf("%s: still needs Docker (%s)", where, why)
+		}
+		b, _ := yaml.Marshal(j.node)
+		body := string(b)
+		if !strings.Contains(body, "uses: ./.github/actions/local-services") {
+			t.Errorf("%s: does not use ./.github/actions/local-services", where)
+		}
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: local-services input %q missing (the job's env contract)", where, w)
+			}
+		}
+	}
+	script := readFile(t, filepath.Join(repoRoot(t), ".github/actions/local-services/start.sh"))
+	if dockerRunRe.MatchString(script) {
+		t.Error("local-services/start.sh mentions a Docker tool — it must run without a daemon")
+	}
+}
+
+// TestSelfHosted_RoutableDownloadsAuthenticatedOrCached: the envtest
+// cache saves the directory setup-envtest writes (it did not, so every
+// run re-downloaded), and flake-nightly fetches opencode through the API
+// with the job token, cached per version — never an unauthenticated
+// github.com release download from the shared home IP.
+func TestSelfHosted_RoutableDownloadsAuthenticatedOrCached(t *testing.T) {
+	root := repoRoot(t)
+	env := readFile(t, filepath.Join(root, ".github/workflows/envtest.yml"))
+	for _, w := range []string{`echo "dir=$HOME/envtest-binaries"`, "~/envtest-binaries", `--bin-dir "$BIN_DIR"`, "setup-envtest use 1.31.0"} {
+		if !strings.Contains(env, w) {
+			t.Errorf("envtest.yml: missing %q (cache path = setup-envtest --bin-dir, exact version)", w)
+		}
+	}
+	flake := readFile(t, filepath.Join(root, ".github/workflows/flake-nightly.yml"))
+	if regexp.MustCompile(`(?m)^[^#\n]*curl[^\n]*github\.com/anomalyco/opencode/releases/download`).MatchString(flake) {
+		t.Error("flake-nightly.yml: opencode is fetched with an unauthenticated github.com download")
+	}
+	for _, w := range []string{"gh release download", "GH_TOKEN: ${{ github.token }}", "key: opencode-${{ steps.oc.outputs.version }}-linux-x64"} {
+		if !strings.Contains(flake, w) {
+			t.Errorf("flake-nightly.yml: missing %q", w)
+		}
+	}
+}
+
 // guardedLongHostedJobs are the pull_request-triggered jobs that must carry
 // the shared trusted guard (hack/ci-trusted-actor.sh if), so an untrusted or
 // fork PR can't start them. Pinned explicitly, so raising the threshold

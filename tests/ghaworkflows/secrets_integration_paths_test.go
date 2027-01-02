@@ -64,6 +64,7 @@ func TestSecretsIntegrationPathGate_Decisions(t *testing.T) {
 		{"keyrewrap service", []string{"api/internal/services/keyrewrap/service.go"}, "true"},
 		{"the gate script itself", []string{"hack/secrets-integration-paths.sh"}, "true"},
 		{"the workflow itself", []string{".github/workflows/secrets-integration.yml"}, "true"},
+		{"the local-services action it starts Postgres/Redis with", []string{".github/actions/local-services/start.sh"}, "true"},
 		{"empty diff runs", nil, "true"},
 		// Negatives: these must keep skipping, or the gate is just "always".
 		{"docs only", []string{"docs/README.md"}, "false"},

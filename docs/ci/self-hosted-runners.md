@@ -17,7 +17,8 @@ runners, who can put it there, and how to switch back.
 | **Heavy, large set** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full` |
 | **Light, small set** (self-hosted-eligible) | the shared small-set expression (below) | ci.yml `changes`; envtest; tla-model-checking `changes` and `tlc`; flake-nightly `legs` |
 | **Small set, hosted carve-out** | `(matrix.profile == 'netlag' \|\| matrix.profile == 'cpuquota') && 'ubuntu-24.04' \|\| ` + the shared small-set expression | flake-nightly `legs`: netlag runs `tc netem` on lo (needs CAP_NET_ADMIN) and cpuquota writes the cgroup tree (read-only in the runner pods), so both stay GitHub-hosted; gomaxprocs1 follows the switch |
-| **Needs Docker** | `ubuntu-24.04`, always | every job with `services:`/`container:`, a `docker/*` or Docker-container action, or a `docker`/`buildx`/`kind`/`compose`/`podman` run line: board-generation-suite, pkg-secrets-integration, the kind/e2e lanes (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, Posture gate, Workspace lifecycle, pi e2e, US-70 pool, shared-folder-spike), image builds |
+| **Needs Docker** | `ubuntu-24.04`, always | every job with `services:`/`container:`, a `docker/*` or Docker-container action, or a `docker`/`buildx`/`kind`/`compose`/`podman` run line: the kind/e2e lanes (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, Posture gate, Workspace lifecycle, pi e2e, US-70 pool, shared-folder-spike), image builds |
+| **Hosted until the flip** | `ubuntu-24.04` | board-generation-suite, pkg-secrets-integration: Postgres/Redis come from `.github/actions/local-services` (plain uid-1001 processes, no Docker), so they can take the large-set expression once the home proof passes |
 | **Needs root** | `ubuntu-24.04`, always | ci.yml `test-root-seams` (the fs.protected_symlinks reproduction runs `go test` under sudo) |
 | **Pinned self-hosted** | a literal self-hosted label, gated `if:` on the shared trusted predicate | ci-runner-canary (`llmsafespaces-ci`, the AWS set) |
 | **Publishing** | a literal GitHub-hosted label (or a matrix of them), always | image build/push and manifest merges, release.yml (all jobs), base-image, image-build, publish-relay-binaries, docs deploy, signing, SBOM, chart, SDK publishes |
@@ -75,7 +76,7 @@ same `ci-runner-image.yml` job and pushed as
 `ghcr.io/lenaxia/llmsafespaces-ci-runner:<runner>-home-<sha12>`. It bakes Go
 (toolcache), Temurin 21 (toolcache), promtool, golangci-lint, gitleaks, hurl,
 maven, the envtest 1.31.0 assets (`/opt/envtest`), postgresql-16 and
-redis-server, and removes docker, docker-compose and kind. Its digest is
+redis-server and gh, and removes docker, docker-compose and kind. Its digest is
 pinned by hand in talos-ops-prod.
 
 The AWS set:
@@ -244,3 +245,22 @@ the small-set expression; secrets-integration's `changes` is hosted again,
 because its only dependant (pkg-secrets-integration) needs Docker and runs
 hosted. `TestSelfHosted_HeavyJobsNeedNoHostedJob` fails
 when any heavy job needs a job on a hosted label.
+
+### Local services instead of service containers
+
+`.github/actions/local-services` starts PostgreSQL 16 (`initdb` + `pg_ctl`
+under `$RUNNER_TEMP`, scram-sha-256 over TCP, fsync off, mmap shared memory)
+and, optionally, `redis-server`, as the runner user. Inputs mirror the
+`postgres` image's env (`postgres-user`/`-password`/`-db`, `postgres-port`) and
+`redis-port`. On hosted ubuntu-24.04 PostgreSQL 16 is preinstalled and
+redis-server is apt-installed on first use (its system service is stopped);
+the `-home` image bakes both and has no sudo. Noble's redis-server is 7.0.x
+(the old `redis:7` container was 7.4.x).
+
+### Downloads from the shared home IP
+
+- envtest: the cache now saves the directory `setup-envtest` writes
+  (`--bin-dir ~/envtest-binaries`, exact version 1.31.0); on the `-home` image
+  the baked `/opt/envtest` is used with `-i` (no network).
+- flake-nightly: opencode comes from `gh release download` with the job's
+  `GITHUB_TOKEN` (API-authenticated), cached per version with `actions/cache`.

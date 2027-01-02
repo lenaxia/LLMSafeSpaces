@@ -64,18 +64,43 @@ jobs:
       - name: Install setup-envtest
         run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.20
 
+      # The -home runner image bakes the assets at $ENVTEST_BIN_DIR
+      # (/opt/envtest); elsewhere they are cached at ~/envtest-binaries,
+      # the same --bin-dir setup-envtest writes to (it used to write
+      # ~/.local/share/kubebuilder-envtest, so the cache never hit and every
+      # run re-downloaded from github.com). Exact version: no release-list
+      # lookup when the assets are present.
+      - name: Locate envtest assets
+        id: envtest-dir
+        env:
+          ENVTEST_K8S_VERSION: "1.31.0"
+        run: |
+          if [ -n "${ENVTEST_BIN_DIR:-}" ] && [ -x "$ENVTEST_BIN_DIR/k8s/${ENVTEST_K8S_VERSION}-linux-amd64/kube-apiserver" ]; then
+            echo "dir=$ENVTEST_BIN_DIR" >> "$GITHUB_OUTPUT"
+            echo "baked=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=$HOME/envtest-binaries" >> "$GITHUB_OUTPUT"
+            echo "baked=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Download envtest binaries (cached)
+        if: steps.envtest-dir.outputs.baked != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/envtest-binaries
-          key: envtest-${{ runner.os }}-${{ hashFiles('go.mod') }}
+          key: envtest-${{ runner.os }}-${{ runner.arch }}-1.31.0
         id: cache-envtest
 
       - name: Setup envtest binaries
+        env:
+          BIN_DIR: ${{ steps.envtest-dir.outputs.dir }}
         run: |
-          ASSETS_PATH="$(setup-envtest use 1.31.x -p path)"
-          echo "KUBEBUILDER_ASSETS=$ASSETS_PATH" >> $GITHUB_ENV
+          set -euo pipefail
+          installed=()
+          if [ -x "$BIN_DIR/k8s/1.31.0-linux-amd64/kube-apiserver" ]; then installed=(-i); fi
+          ASSETS_PATH="$(setup-envtest use 1.31.0 "${installed[@]}" --bin-dir "$BIN_DIR" -p path)"
+          echo "KUBEBUILDER_ASSETS=$ASSETS_PATH" >> "$GITHUB_ENV"
           echo "Using envtest assets at: $ASSETS_PATH"
 
       - name: Run envtest CRD defaults tests
