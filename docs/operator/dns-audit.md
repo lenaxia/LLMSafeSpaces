@@ -133,6 +133,8 @@ Rollback, in reverse order: set `dnsAudit.enabled: false` (DNS no longer goes th
 
 ## Verify
 
+In CI, the kind + Cilium sandbox e2e (`scripts/workspace-egress-sandbox-e2e.sh`, workflow `workspace-egress-sandbox-e2e.yml`) installs Cilium with the shipped `cilium-hubble-export.values.yaml`, applies the chart's egress NetworkPolicy with the audit CNP, and requires (1) a query and a REFUSED rebind answer from a workspace pod in the node's export file, stamped `k8s:llmsafespaces.dev/workspace=<id>`, and (2) every internal target still closed with the audit CNP on (it widens nothing). The CloudWatch leg needs the real account, so on a live cluster:
+
 After the ops change reconciles, and after every Cilium or Vector upgrade, run this as a platform admin with a cluster-admin context and the admin AWS role:
 
 ```bash

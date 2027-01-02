@@ -103,7 +103,9 @@ helm install cilium cilium/cilium --version "$CILIUM_VERSION" -n kube-system \
   --set kubeProxyReplacement=true \
   --set k8sServiceHost="${CLUSTER}-control-plane" --set k8sServicePort=6443 \
   --set ipam.mode=kubernetes --set operator.replicas=1 \
-  --set hubble.enabled=false --wait --timeout 10m
+  --set hubble.enabled=true --set hubble.relay.enabled=false --set hubble.ui.enabled=false \
+  -f "$ROOT/deploy/observability/dns-audit/cilium-hubble-export.values.yaml" \
+  --wait --timeout 10m
 kubectl -n kube-system rollout status ds/cilium --timeout=5m
 kubectl wait --for=condition=Ready nodes --all --timeout=5m
 kubectl -n kube-system rollout status deploy/coredns --timeout=5m
@@ -232,6 +234,11 @@ render "$WORK/mode-np.yaml"
 render "$WORK/mode-cilium-only.yaml" --set networkPolicy.workspaceEgress.enabled=false --set networkPolicy.cilium.enabled=true \
   --show-only templates/workspace-sandbox-cilium.yaml
 render "$WORK/mode-both.yaml" --set networkPolicy.cilium.enabled=true --show-only templates/workspace-sandbox-cilium.yaml
+# Workspace DNS audit (tsk-olive-teapot-generates): render always adds the
+# chart's egress NP, so this is NP + the audit CNP — the audit must log
+# and widen nothing on top of it.
+render "$WORK/mode-audit.yaml" --set networkPolicy.dnsAudit.enabled=true --show-only templates/workspace-dns-audit-cnp.yaml
+grep -q -- "-workspace-dns-audit$" "$WORK/mode-audit.yaml" || die "audit render has no workspace-dns-audit CNP"
 cp "$WORK/mode-cilium-only.yaml" "$WORK/mode-widened.yaml"
 cat >>"$WORK/mode-widened.yaml" <<EOF
 ---
@@ -364,8 +371,40 @@ for m in np cilium-only widened both; do
   run_mode "$m"
 done
 
+# ------------------------------------------------------ DNS audit
+# The audit CNP routes workspace DNS through the Cilium DNS proxy, and the
+# Hubble static exporter (the shipped cilium-hubble-export.values.yaml)
+# writes it to the node file Vector ships. The export file on the ws
+# pod's node must carry a query and a REFUSED rebind answer, stamped with
+# the pod's workspace label; then run_mode checks the audit widens
+# nothing (every internal target, incl. kube-dns direct and DNS straight
+# out, stays closed) and DNS still works.
+log "DNS audit: exporter + audit CNP"
+kubectl apply -f "$WORK/mode-audit.yaml"
+NONCE="dns-audit-e2e-$(date +%s)-$RANDOM"
+CILIUM_WS="$(kubectl -n kube-system get pods -l k8s-app=cilium --field-selector "spec.nodeName=${WORKER}" -o jsonpath='{.items[0].metadata.name}')"
+export_grep() { kubectl -n kube-system exec "$CILIUM_WS" -c cilium-agent -- sh -c "grep -h '$1' /var/run/cilium/hubble/events*.log 2>/dev/null" || true; }
+got_q="" got_r=""
+for _ in $(seq 1 30); do
+  dns_status "$NONCE.example.com" >/dev/null
+  dns_status 169.254.169.254.nip.io >/dev/null
+  got_q="$(export_grep "$NONCE" | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | head -n 1)"
+  got_r="$(export_grep '169.254.169.254.nip.io' | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | grep -E '"rcode": ?5' | head -n 1)"
+  [[ -n "$got_q" && -n "$got_r" ]] && break
+  sleep 2
+done
+[[ -n "$got_q" ]] && log "  ok   audit: $NONCE.example.com exported with workspace ws" \
+  || FAILS+=("audit: no Hubble export line for $NONCE.example.com with k8s:llmsafespaces.dev/workspace=ws on ${CILIUM_WS}")
+[[ -n "$got_r" ]] && log "  ok   audit: REFUSED 169.254.169.254.nip.io answer exported with workspace ws" \
+  || FAILS+=("audit: no REFUSED (rcode 5) export line for 169.254.169.254.nip.io with workspace ws")
+kubectl delete -f "$WORK/mode-audit.yaml" --wait=true
+sleep 5
+# The widening check: run_mode applies the same file (the chart's egress
+# NP + the audit CNP) and requires every internal target closed.
+run_mode audit
+
 if [[ ${#FAILS[@]} -gt 0 ]]; then
   printf '%s\n' "${FAILS[@]}" >&2
   die "${#FAILS[@]} sandbox expectation(s) failed"
 fi
-log "PASS: every internal target refused in every mode; internet, platform API and DNS work; rebind names REFUSED"
+log "PASS: every internal target refused in every mode (also with the DNS audit CNP); internet, platform API and DNS work; rebind names REFUSED; workspace DNS exported with the workspace id"

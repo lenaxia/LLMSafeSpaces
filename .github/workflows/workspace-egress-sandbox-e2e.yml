@@ -16,8 +16,10 @@ on:
       - helm/templates/workspace-network-policy.yaml
       - helm/templates/workspace-sandbox-cilium.yaml
       - helm/templates/workspace-dns.yaml
+      - helm/templates/workspace-dns-audit-cnp.yaml
       - helm/templates/_helpers.tpl
       - helm/values.yaml
+      - deploy/observability/dns-audit/cilium-hubble-export.values.yaml
       - scripts/workspace-egress-sandbox-e2e.sh
       - .github/workflows/workspace-egress-sandbox-e2e.yml
   push:
@@ -26,6 +28,8 @@ on:
       - helm/templates/workspace-network-policy.yaml
       - helm/templates/workspace-sandbox-cilium.yaml
       - helm/templates/workspace-dns.yaml
+      - helm/templates/workspace-dns-audit-cnp.yaml
+      - deploy/observability/dns-audit/cilium-hubble-export.values.yaml
       - scripts/workspace-egress-sandbox-e2e.sh
       - .github/workflows/workspace-egress-sandbox-e2e.yml
 
