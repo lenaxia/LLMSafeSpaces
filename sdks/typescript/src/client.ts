@@ -25,6 +25,7 @@ import type {
   BoardDeleteResult,
   BoardImportResult,
   BoardLifecycleRequest,
+  BoardResumeRequest,
   BoardPlanRequest,
   BoardMoveStageRequest,
   BoardEpicActivateRequest,
@@ -1124,7 +1125,7 @@ class BoardAPI {
     return this.client.request<BoardTask>("POST", `/me/tasks/${id}/pause`, req);
   }
 
-  resumeTask(id: string, req: BoardLifecycleRequest = {}) {
+  resumeTask(id: string, req: BoardResumeRequest = {}) {
     return this.client.request<BoardTask>("POST", `/me/tasks/${id}/resume`, req);
   }
 
