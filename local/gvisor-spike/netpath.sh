@@ -138,7 +138,12 @@ probe() { # leg
         pod="client-$rt"
         $K -n $NS delete pod "$pod" --ignore-not-found --wait=true >/dev/null
         client_pod "$pod" "$rt"
-        $K -n $NS wait --for=condition=Ready "pod/$pod" --timeout=3m >/dev/null
+        # A client that never goes Ready IS a finding (the runsc sandbox
+        # could not start the pod): record it and keep the leg going.
+        if ! $K -n $NS wait --for=condition=Ready "pod/$pod" --timeout=3m >/dev/null 2>&1; then
+            r "$leg.$rt.ready" "fail:not-ready-3m"
+            continue
+        fi
         local X="$K -n $NS exec $pod --"
         r "$leg.$rt.kernel" "$($X uname -r)"
         loop "$leg.$rt.clusterip_tcp" $X curl -fsS -m 3 -o /dev/null "http://$svc_ip/hostname"

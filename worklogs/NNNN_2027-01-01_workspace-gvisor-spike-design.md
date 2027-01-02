@@ -26,6 +26,7 @@ Explain why workspace pods run without a RuntimeClass. Run real workspace pods u
   - Gap G1: cgroupfs is absent inside the sandbox, so agentd's memory guards fall back to the node's `/proc/meminfo`.
 - Fixed `local/lib/gvisor.sh`: upstream renamed the repo (google/gvisor → gvisor/gvisor), which broke all runsc provisioning in CI.
 - Fixed the `probe.py` dispatch bug: round 1 skipped the Python probes.
+- Review round: the netpath probe now records a client that never goes Ready and continues, instead of failing the leg. Removed the dead cross-container probes. Added companion pins in `local/gvisor_spike_script_test.go` (syntax, record-and-continue, opt-out manifest, probe dispatch, workflow shape), each mutation-checked.
 
 ## Decisions
 

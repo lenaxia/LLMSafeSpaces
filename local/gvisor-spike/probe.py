@@ -86,41 +86,6 @@ def probe_inotify_local(directory):
         return f"error:{errno.errorcode.get(e.errno, e.errno)}"
 
 
-def probe_inotify_wait(directory, expect, timeout, outfile):
-    """Watch for a write made by ANOTHER container/pod; write the verdict to outfile."""
-    try:
-        os.makedirs(directory, exist_ok=True)
-        fd = inotify_watch(directory)
-        # Signal readiness so the driver only writes after the watch exists.
-        open(outfile + ".ready", "w").close()
-        deadline = time.time() + float(timeout)
-        verdict = "no-event"
-        while time.time() < deadline:
-            got = inotify_wait(fd, max(0.1, deadline - time.time()))
-            if got == expect:
-                verdict = "ok"
-                break
-        os.close(fd)
-    except OSError as e:
-        verdict = f"error:{errno.errorcode.get(e.errno, e.errno)}"
-    with open(outfile, "w") as f:
-        f.write(verdict + "\n")
-
-
-def probe_poll_visibility(path, expect, timeout):
-    """Poll a file another pod writes; report how long until the content is visible."""
-    start = time.time()
-    while time.time() - start < float(timeout):
-        try:
-            with open(path) as f:
-                if f.read().strip() == expect:
-                    return ms(time.time() - start)
-        except FileNotFoundError:
-            pass
-        time.sleep(0.02)
-    return "not-visible"
-
-
 # --- filesystem -------------------------------------------------------------
 
 def probe_small_files(directory, count):
@@ -326,8 +291,6 @@ def run(name, fn, *args):
 
 PROBES = {
     "inotify_local": probe_inotify_local,
-    "inotify_wait": probe_inotify_wait,
-    "poll_visibility": probe_poll_visibility,
     "small_files": probe_small_files,
     "fsync": probe_fsync,
     "stat_loop": probe_stat_loop,
