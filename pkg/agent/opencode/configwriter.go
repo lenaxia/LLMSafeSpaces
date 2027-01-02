@@ -182,6 +182,7 @@ type ConfigWriter struct {
 	allowedDirsPath string                        // path to allowed-dirs JSON; "" = skip
 	agentRolesPath  string                        // path to agent-roles JSON; "" = skip
 	preMarshalHook  func(map[string]json.RawMessage)
+	deadlines       *ProviderDeadlines // #2585: rendered into every provider block; nil = options untouched (providerdeadlines.go)
 }
 
 // NewConfigWriter creates the writer and initializes its sources from
@@ -612,6 +613,10 @@ func (w *ConfigWriter) renderedProviderMapLocked() map[string]json.RawMessage {
 	if len(w.providerRaw) > 0 {
 		_ = json.Unmarshal(w.providerRaw, &providers)
 	}
+	if providers == nil {
+		providers = map[string]json.RawMessage{}
+	}
+	dropDeadlineOnlyBlocks(providers) // the render's resolveView (rebuildLocked)
 	if w.relay != nil {
 		if entry, err := buildRelayProviderEntry(w.relay.url, w.relay.models); err == nil {
 			providers["opencode-relay"] = entry
@@ -675,6 +680,11 @@ func (w *ConfigWriter) rebuildLocked() error {
 			providers = map[string]json.RawMessage{}
 		}
 	}
+	// #2631 r1: a deadline-only block is the writer's own render for the
+	// auth-store class (below). Drop a carried-over one so every render
+	// re-decides it from this render's inputs (a relay or a real opencode
+	// block supersedes it) and the model resolution never sees it.
+	dropDeadlineOnlyBlocks(providers)
 
 	// Merge relay provider if relay is set.
 	if w.relay != nil {
@@ -686,6 +696,27 @@ func (w *ConfigWriter) rebuildLocked() error {
 
 		disabled, _ := json.Marshal([]string{"opencode"})
 		cfg["disabled_providers"] = disabled
+	}
+
+	// resolveView is the provider map as the inputs define it: the model
+	// resolution below never counts the deadline-only block (it carries
+	// no catalog and no credential; resolving against it would change
+	// which selections the no-silent-fallback contract accepts).
+	resolveView := providers
+
+	// #2585: the provider deadlines ride every block this render emits
+	// (credential, relay, and blocks carried over from the boot
+	// materialize). #2631 r1: the auth-store-delivered class (the zen
+	// credential, AuthStoreDelivered) renders no block of its own, so the
+	// writer adds a deadline-only "opencode" block for it; opencode merges
+	// it with the auth-store credential and the built-in catalog (proven on
+	// the pinned 2.5.1, provider_deadline_authstore_integration_test.go).
+	// Not under a relay: the relay disables the built-in opencode provider.
+	if w.deadlines != nil {
+		providers = withAuthStoreDeadlineBlock(providers, w.relay == nil)
+		if err := applyProviderDeadlines(providers, *w.deadlines); err != nil {
+			return fmt.Errorf("agent-config writer: provider deadlines: %w", err)
+		}
 	}
 
 	if len(providers) > 0 {
@@ -711,10 +742,10 @@ func (w *ConfigWriter) rebuildLocked() error {
 		// omit+marker surface for a workspace default that cannot
 		// resolve). Semantics are the boot resolver's verbatim
 		// (resolveModelWithProvider, cmd/workspace-agentd/secrets.go).
-		if _, _, ok := w.resolveModelLocked(providers); !ok {
+		if _, _, ok := w.resolveModelLocked(resolveView); !ok {
 			return &agent.UnresolvedModelError{
 				Model:     w.model,
-				Available: availableCatalog(providers),
+				Available: availableCatalog(resolveView),
 			}
 		}
 		modelJSON, _ := json.Marshal(w.model)

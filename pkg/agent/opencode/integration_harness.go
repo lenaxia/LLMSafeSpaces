@@ -196,6 +196,25 @@ type IntegrationBoot struct {
 	// boot's config tempdir. A leg that mirrors the pod layout (the data
 	// dir INSIDE the project, /workspace + /workspace/.local) sets both.
 	WorkDir string
+	// ExtraEnv is extra child env (e.g. HTTPS_PROXY), layered over the
+	// fixed overrides, which it may not replace.
+	ExtraEnv map[string]string
+	// AuthJSON, when set, is written as a pre-boot auth.json into the
+	// child's data dir (the production pre-boot auth-store write,
+	// writeStagedProvidersToAuthStoreW).
+	AuthJSON string
+}
+
+// serverBootOptions are the optional boot inputs a few pins need (see
+// IntegrationBoot.ExtraEnv / AuthJSON).
+type serverBootOptions struct {
+	extraEnv map[string]string
+	authJSON string
+}
+
+func startOpencodeServerWithOptions(t *testing.T, port int, configJSON string, bo serverBootOptions) *opencodeServer {
+	t.Helper()
+	return startOpencodeServerBoot(t, IntegrationBoot{Port: port, Config: configJSON, ExtraEnv: bo.extraEnv, AuthJSON: bo.authJSON})
 }
 
 // StartIntegrationServerWith boots the real binary per b (the
@@ -240,6 +259,10 @@ func startOpencodeServerBoot(t *testing.T, b IntegrationBoot) *opencodeServer {
 		dataDir = b.DataDir
 	}
 	require.NoError(t, os.MkdirAll(dataDir, 0o755)) //nolint:gosec // G301 tempdir, tag-gated //nolint:gosec // G301 test-harness pattern (tag-gated)
+	if b.AuthJSON != "" {
+		require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "opencode"), 0o755))                                   //nolint:gosec // G301 tempdir, tag-gated
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "opencode", "auth.json"), []byte(b.AuthJSON), 0o600)) //nolint:gosec // G306 tempdir, tag-gated
+	}
 
 	agentConfigPath := filepath.Join(configDir, "agent-config.json")
 	require.NoError(t, os.WriteFile(agentConfigPath, []byte(configJSON), 0o644)) //nolint:gosec // G302 test-harness pattern (tag-gated)
@@ -278,10 +301,20 @@ func startOpencodeServerBoot(t *testing.T, b IntegrationBoot) *opencodeServer {
 	}
 	env := make([]string, 0, len(os.Environ())+len(childOverrides))
 	for _, kv := range os.Environ() {
-		if _, overridden := childOverrides[strings.SplitN(kv, "=", 2)[0]]; overridden {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if _, overridden := childOverrides[k]; overridden {
+			continue
+		}
+		if _, extra := b.ExtraEnv[k]; extra {
 			continue
 		}
 		env = append(env, kv)
+	}
+	for k, v := range b.ExtraEnv {
+		if _, fixed := childOverrides[k]; fixed {
+			continue
+		}
+		env = append(env, k+"="+v)
 	}
 	for k, v := range childOverrides {
 		env = append(env, k+"="+v)

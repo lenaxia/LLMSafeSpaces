@@ -213,9 +213,13 @@ Verbatim ==
                         \*   incident's silent shape: some gateways answer an
                         \*   exhausted backend with a 200 and an empty body)
       "unresolvable",   \* the bad model/config id (a cooldown cannot fix it)
-      "refusal429" }    \* a provider POLICY refusal wrapped in a 429 + retry-after
+      "refusal429",     \* a provider POLICY refusal wrapped in a 429 + retry-after
                         \*   shape (2026-12-27 aacdc929 class): permanent for the
                         \*   request, so never a cooldown retry
+      "timeout" }       \* #2585: the provider deadline expired ("Timed out waiting for
+                        \*   response headers"): a silent provider, zero parts, no retry
+                        \*   hint; the harness already retried it, so a cooldown is no
+                        \*   better than a park
 
 CauseClass == { "retryable", "unresolvable", "unknown" }
 
@@ -246,6 +250,7 @@ Class(v) ==
       [] v = "quota429"     -> "unknown"
       [] v = "err5xx"       -> "unknown"
       [] v = "silent_empty" -> "unknown"
+      [] v = "timeout"      -> "unknown"
       [] OTHER              -> Unclassified
 
 \* Window(v) — the tick-quantized Retry-After window the classifier

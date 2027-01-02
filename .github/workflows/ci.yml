@@ -1048,6 +1048,19 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
 
+      # #2585: the provider deadline against the pinned binary. A provider
+      # that accepts the request and never answers must end the turn
+      # within the platform-rendered first-token deadline, and the user
+      # must see a typed provider_timeout (not provider_error, not a
+      # spinner). The writer renders the block the binary reads. 2.x-only.
+      # #2631 r1: the auth-store-delivered (zen) credential class too: the
+      # deadline-only block, a zen request into an HTTPS black-hole proxy,
+      # an unarmed twin that stays hung, and catalog parity (the block
+      # keeps what the auth-store credential unlocks).
+      - name: "Run the provider-deadline pin (real opencode at the Dockerfile pin, #2585)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2ProviderDeadline_' ./pkg/agent/opencode/
+
       # Audit S3: the IRSA empty-credential incident (0.44.77; fixes
       # #2534 runtime reload, #2540 boot sweep, #2569 generation flip) on
       # the REAL binary — the precedence that turned an empty key into a

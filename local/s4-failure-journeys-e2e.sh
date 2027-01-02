@@ -37,9 +37,12 @@
 #      on every call. After opencode's retry ladder (about 100s), the
 #      turn's assistant message carries error {code:"provider_error"},
 #      with the upstream's text verbatim. A provider that accepts and
-#      never answers leaves the session busy. The user's abort ends the
-#      turn with error code "aborted", the session goes back to idle,
-#      and a fresh turn succeeds.
+#      never answers (J4b, #2585) is ended by the platform's provider
+#      deadline with NO user action: the turn carries error
+#      {code:"provider_timeout"} with opencode's "Timed out waiting for
+#      response headers", within the deadline budget, and the session is
+#      idle. The user's own way out still works (J4c): an abort before
+#      the deadline ends the turn "aborted". A fresh turn then succeeds.
 #   J5 cross-user-403 — user B GETs, DELETEs and opens a session on user
 #      A's workspace. Every call answers 403 with "workspace access
 #      denied". B's workspace list does not show A's workspace, and A's
@@ -52,6 +55,8 @@
 #   S4_ROWS            space-separated subset to run (default "J1 J2 J3 J4 J5")
 #   S4_TENANT_MEM_MI   the install's webhooks.tenantQuota.maxMemoryMiPerTenant
 #                      (default 32768; J1 asks for more than this)
+#   S4_FIRST_TOKEN_S   the install's controller.providerDeadlines.firstTokenSeconds
+#                      (default 30; J4b's deadline budget derives from it)
 
 set -euo pipefail
 
@@ -70,6 +75,12 @@ source "${SCRIPT_DIR}/lib/us70-common.sh"
 # with a JWT (AUTH_TOKEN / per-user tokens), not the API key.
 S4_ROWS="${S4_ROWS:-J1 J2 J3 J4 J5}"
 S4_TENANT_MEM_MI="${S4_TENANT_MEM_MI:-32768}"
+S4_FIRST_TOKEN_S="${S4_FIRST_TOKEN_S:-30}"
+# J4b's budget: opencode 2.5.1 makes four attempts on a timed-out request
+# (measured 2026-12-28: backoff about 2s, 3s, 9s), so a hung provider ends
+# the turn in about 4 x firstToken + 14s. Allow 6 x firstToken + 60s for
+# kind's scheduling noise; anything past that is no deadline at all.
+S4_DEADLINE_BUDGET_S=$(( 6 * S4_FIRST_TOKEN_S + 60 ))
 API="http://127.0.0.1:${PORTFWD_PORT}/api/v1"
 MOCK_BASE="http://mock-llm-s4.${NS}.svc/v1"
 
@@ -115,7 +126,10 @@ ws_status() { API_TIMEOUT=20 api GET "/workspaces/$1/status" "${AUTH_TOKEN}" >/d
 #   s4-ok      → 200, reply MOCK-TURN-OK
 #   s4-5xx     → 503 {"error":{"message":"S4-UPSTREAM-503: …"}} on every call
 #   s4-hang    → accepts and never answers (holds for 1h)
-#   s4-slow    → answers MOCK-TURN-OK after 90s (J3's in-flight window)
+#   s4-slow    → streams: headers and the role chunk at once, MOCK-TURN-OK
+#                after 90s (J3's in-flight window). Headers first so the
+#                nightly's first-token deadline (30s) never fires on it;
+#                the 90s gap sits under the stall deadline (120s).
 # GET /v1/models vouches for all four (the #1575 live-catalog contract:
 # without the catalog, the enricher delivers no model and the registry
 # never admits one).
@@ -165,6 +179,19 @@ data:
                 return self.send(503, json.dumps({"error": {"message": "S4-UPSTREAM-503: upstream overloaded", "type": "server_error"}}).encode())
             if model == "s4-hang":
                 time.sleep(3600)
+                return
+            if model == "s4-slow" and req.get("stream"):
+                body = sse("MOCK-TURN-OK", model).split(b"\n\n", 1)
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.wfile.write(body[0] + b"\n\n")
+                self.wfile.flush()
+                time.sleep(90)
+                self.wfile.write(body[1])
+                self.wfile.flush()
+                self.close_connection = True
                 return
             if model == "s4-slow":
                 time.sleep(90)
@@ -517,38 +544,70 @@ j4() {
         row_fail J4 "J4a: persistent provider 503 did not reach the user as provider_error with the upstream text: HTTP ${code} code='${ecode}' message='${emsg}' body='$(head -c 300 "${out}")'"
     fi
 
-    # J4b — hung provider. No deadline ends the turn, so the user's
-    # recourse is abort. The session must show the turn as busy, the abort
-    # must end it as "aborted", and the session must recover.
-    ( send_turn "${ws}" "${sid}" "s4-hang" "${out}" 600 >/dev/null ) &
+    # J4b — hung provider, NO user action (#2585). The platform renders
+    # the provider deadlines into the opencode provider block; opencode
+    # aborts the silent request, retries it a few times, and records the
+    # timeout. The user must see a typed provider_timeout on the turn,
+    # within the deadline budget, and the session must be idle again.
+    local st="" i hist
+    t0=$(date +%s)
+    ( send_turn "${ws}" "${sid}" "s4-hang" "${out}" $(( S4_DEADLINE_BUDGET_S + 60 )) >/dev/null ) &
     local sender=$!
-    local st="" i
     for i in $(seq 1 20); do
         st=$(session_status "${ws}" "${sid}")
         [[ "${st}" == "busy" || "${st}" == "running" ]] && break
         sleep 3
     done
+    [[ "${st}" == "busy" || "${st}" == "running" ]] \
+        || row_fail J4 "J4b: the hung turn never showed as in flight (session status '${st}')"
+    while (( $(date +%s) - t0 < S4_DEADLINE_BUDGET_S )); do
+        st=$(session_status "${ws}" "${sid}")
+        [[ "${st}" == "idle" ]] && break
+        sleep 5
+    done
+    local took=$(( $(date +%s) - t0 ))
+    kill "${sender}" 2>/dev/null || true; wait "${sender}" 2>/dev/null || true
+    hist=$(last_assistant_error "${ws}" "${sid}")
+    if [[ "${st}" == "idle" && "${hist%%|*}" == "provider_timeout" && "${hist#*|}" == *"Timed out waiting for response headers"* ]]; then
+        ok "J4b: the hung provider, with no user action, ends the turn as error {code:provider_timeout, message:'${hist#*|}'} after ${took}s (budget ${S4_DEADLINE_BUDGET_S}s) and the session is idle"
+    else
+        row_fail J4 "J4b: a hung provider was not ended by the provider deadline within ${S4_DEADLINE_BUDGET_S}s: after ${took}s session status='${st}', newest assistant error='${hist}' — want idle + {code:provider_timeout, message:'Timed out waiting for response headers'} (#2585)"
+        # Leave the session usable for J4c: the user's own way out.
+        api POST "/workspaces/${ws}/sessions/${sid}/abort" "${AUTH_TOKEN}" >/dev/null || true
+        sleep 5
+    fi
+
+    # J4c — the user's own way out still works: abort a hung turn BEFORE
+    # the deadline fires. The session must show the turn as busy, the
+    # abort must end it as "aborted", and the session must recover.
+    ( send_turn "${ws}" "${sid}" "s4-hang" "${out}" 600 >/dev/null ) &
+    sender=$!
+    for i in $(seq 1 20); do
+        st=$(session_status "${ws}" "${sid}")
+        [[ "${st}" == "busy" || "${st}" == "running" ]] && break
+        sleep 1
+    done
     if [[ "${st}" != "busy" && "${st}" != "running" ]]; then
-        row_fail J4 "J4b: the hung turn never showed as in flight (session status '${st}')"
+        row_fail J4 "J4c: the hung turn never showed as in flight (session status '${st}')"
     fi
     code=$(api POST "/workspaces/${ws}/sessions/${sid}/abort" "${AUTH_TOKEN}")
-    [[ "${code}" == 2* ]] || row_fail J4 "J4b: abort answered HTTP ${code}: $(body_head)"
+    [[ "${code}" == 2* ]] || row_fail J4 "J4c: abort answered HTTP ${code}: $(body_head)"
     kill "${sender}" 2>/dev/null || true; wait "${sender}" 2>/dev/null || true
     for i in $(seq 1 30); do
         st=$(session_status "${ws}" "${sid}")
         [[ "${st}" == "idle" ]] && break
         sleep 3
     done
-    local hist; hist=$(last_assistant_error "${ws}" "${sid}")
+    hist=$(last_assistant_error "${ws}" "${sid}")
     if [[ "${st}" == "idle" && "${hist%%|*}" == "aborted" ]]; then
-        ok "J4b: the hung turn, aborted by the user, ends as error 'aborted' ('${hist#*|}') and the session is idle"
+        ok "J4c: a hung turn aborted by the user before the deadline ends as error 'aborted' ('${hist#*|}') and the session is idle"
     else
-        row_fail J4 "J4b: after abort, session status='${st}' newest assistant error='${hist}' — want idle + an 'aborted' error on the turn"
+        row_fail J4 "J4c: after abort, session status='${st}' newest assistant error='${hist}' — want idle + an 'aborted' error on the turn"
     fi
     code=$(send_turn "${ws}" "${sid}" "s4-ok" "${out}" 120)
     if [[ "${code}" == "200" ]] && grep -q MOCK-TURN-OK "${out}"; then
         ok "J4: after both provider failures the same session answers a fresh turn"
-        (( ${#failures[@]} == 0 )) && ok "J4 PASS: provider 5xx and hang both reached the user as errors, and the session recovered"
+        (( ${#failures[@]} == 0 )) && ok "J4 PASS: provider 5xx reached the user as provider_error, a hung provider was ended by the deadline as provider_timeout, the user's abort still works, and the session recovered"
     else
         row_fail J4 "J4: the session did not recover after the provider failures: HTTP ${code} body='$(head -c 300 "${out}")'"
     fi
