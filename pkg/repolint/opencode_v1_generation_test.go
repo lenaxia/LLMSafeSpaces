@@ -20,6 +20,9 @@ func TestOpencodeV1GenerationCheck_DetectsResurrection(t *testing.T) {
 	latchID := "WithServer" + "Generation"
 	binaryEnv := "OPENCODE_V1" + "_BINARY"
 	v1Fixture := "sse_events_" + "1_18_35_live.jsonl"
+	v119Fixture := "event_store_" + "1_19_5.jsonl"
+	v1Recorded := "opencode-provider-" + "recorded.json"
+	v2Fixture := "v2_store_keyset_2_5_1.json"
 	keptFixture := "v2_messages_" + "1_18_15.json"
 	v1Pin := "1" + ".18.35"
 	files := map[string]string{
@@ -27,6 +30,9 @@ func TestOpencodeV1GenerationCheck_DetectsResurrection(t *testing.T) {
 		"pkg/agent/opencode/integration_harness.go":         "package opencode\n\nconst env = \"" + binaryEnv + "\"\n",
 		"pkg/agent/opencode/loopback_test.go":               "package opencode\n\n// " + latchID + " in a test is not production code\n",
 		"pkg/agent/opencode/testdata/" + v1Fixture:          "{}\n",
+		"pkg/agent/opencode/testdata/" + v119Fixture:        "{}\n",
+		"pkg/agent/opencode/testdata/" + v1Recorded:         "{}\n",
+		"pkg/agent/opencode/testdata/" + v2Fixture:          "{}\n",
 		"pkg/agent/opencode/testdata/" + keptFixture:        "{}\n",
 		"pkg/agent/opencode/testdata/sse_2_4_5_live.json":   "{}\n",
 		".github/workflows/ci.yml":                          "env:\n  OPENCODE_VERSION: " + v1Pin + "\n  GO: 1.18.1\n",
@@ -55,7 +61,9 @@ func TestOpencodeV1GenerationCheck_DetectsResurrection(t *testing.T) {
 		".github/workflows/ci.yml:2: opencode 1.18.x version pin",
 		"pkg/agent/opencode/integration_harness.go: " + binaryEnv,
 		"pkg/agent/opencode/loopback.go: " + latchID,
-		"pkg/agent/opencode/testdata/" + v1Fixture + ": 1.18.x fixture",
+		"pkg/agent/opencode/testdata/" + v119Fixture + ": 1.x fixture",
+		"pkg/agent/opencode/testdata/" + v1Recorded + ": 1.x fixture",
+		"pkg/agent/opencode/testdata/" + v1Fixture + ": 1.x fixture",
 	}
 	got := append([]string(nil), rep.Violations...)
 	sort.Strings(got)

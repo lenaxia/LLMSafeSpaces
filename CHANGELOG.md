@@ -549,9 +549,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`pkg/repolint/opencode_v1_generation.go`). It fails when non-test Go
     code names a deleted dispatch identifier (`isV2Server`,
     `WithServerGeneration`, `PinServerGeneration`, agentd's generation
-    latch helpers, `OPENCODE_V1_BINARY`, …), when a `1_18_` fixture
-    appears under `pkg/agent/opencode/` (the kept V2-store capture is
-    allow-listed by exact path), or when a `.github/workflows/` line pins
+    latch helpers, `OPENCODE_V1_BINARY`, …), when a 1.x fixture appears
+    under `pkg/agent/opencode/` (a `1_<minor>_<patch>` version marker or
+    one of the deleted `opencode-*-recorded.json` captures; the kept
+    V2-store capture is allow-listed by exact path), or when a `.github/workflows/` line pins
     a `1.18.` version. CHANGELOG.md and the worklogs/, design/ and
     reports/ trees are exempt.
 

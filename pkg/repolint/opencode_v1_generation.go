@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -53,8 +54,16 @@ var opencodeV1DispatchIdentifiers = []string{
 // opencodeV1FixtureDir is where the 1.x wire fixtures lived.
 const opencodeV1FixtureDir = "pkg/agent/opencode/"
 
-// opencodeV1FixtureNeedle marks a 1.18.x capture in a fixture filename.
-var opencodeV1FixtureNeedle = "1" + "_18_"
+// opencodeV1FixtureVersion marks a 1.x capture in a fixture filename
+// (a 1_<minor>_<patch> version marker: 1_15_12, 1_18_35, 1_19_5, …).
+var opencodeV1FixtureVersion = regexp.MustCompile(`(^|[^0-9])1_[0-9]+_[0-9]+`)
+
+// opencodeV1DeletedFixtures are the unversioned 1.x recordings (the
+// GET /provider and GET /config/providers captures) deleted with 1.x.
+var opencodeV1DeletedFixtures = []string{
+	"opencode-provider-" + "recorded.json",
+	"opencode-config-providers-" + "recorded.json",
+}
 
 // opencodeV1FixtureAllowlist are the 1.x-captured fixtures kept because
 // they pin a shape 2.x production code still parses: the V2 message
@@ -82,7 +91,7 @@ var opencodeV1ExemptFiles = []string{
 
 // OpencodeV1GenerationCheck fails when the repository reintroduces an
 // opencode 1.x generation branch: a deleted dispatch identifier in
-// non-test Go code, a 1.18.x fixture file under pkg/agent/opencode, or a
+// non-test Go code, a 1.x fixture file under pkg/agent/opencode, or a
 // workflow line pinning a 1.18.x opencode version.
 func OpencodeV1GenerationCheck(root string) (OpencodeV1GenerationReport, error) {
 	var violations []string
@@ -119,8 +128,8 @@ func OpencodeV1GenerationCheck(root string) (OpencodeV1GenerationReport, error) 
 		}
 
 		if strings.HasPrefix(rel, opencodeV1FixtureDir) && strings.Contains(rel, "/testdata/") &&
-			strings.Contains(d.Name(), opencodeV1FixtureNeedle) && !opencodeV1FixtureAllowed(rel) {
-			violations = append(violations, fmt.Sprintf("%s: 1.18.x fixture", rel))
+			opencodeV1FixtureName(d.Name()) && !opencodeV1FixtureAllowed(rel) {
+			violations = append(violations, fmt.Sprintf("%s: 1.x fixture", rel))
 		}
 
 		isGo := strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go")
@@ -160,6 +169,20 @@ func OpencodeV1GenerationCheck(root string) (OpencodeV1GenerationReport, error) 
 func opencodeV1FixtureAllowed(rel string) bool {
 	for _, a := range opencodeV1FixtureAllowlist {
 		if rel == a {
+			return true
+		}
+	}
+	return false
+}
+
+// opencodeV1FixtureName reports whether a fixture filename is a 1.x
+// capture: a 1.x version marker, or one of the deleted 1.x recordings.
+func opencodeV1FixtureName(name string) bool {
+	if opencodeV1FixtureVersion.MatchString(name) {
+		return true
+	}
+	for _, n := range opencodeV1DeletedFixtures {
+		if name == n {
 			return true
 		}
 	}
