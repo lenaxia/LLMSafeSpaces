@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -192,11 +193,23 @@ func writeRestartReasonMarker(path, reason string, secretNames []string) error {
 func writeRestartReasonMarkerValue(path string, m restartReason) error {
 	data, err := json.Marshal(m)
 	if err != nil {
-		return fmt.Errorf("marshal restart-reason marker: %w", err)
+		err = fmt.Errorf("marshal restart-reason marker: %w", err)
+		logRestartMarkerWrite(restartMarkerLogger(), "pod-local", path, path, m, err)
+		return err
 	}
+	written, err := writeRestartMarkerBytes(path, data)
+	logRestartMarkerWrite(restartMarkerLogger(), "pod-local", path, written, m, err)
+	return err
+}
+
+// writeRestartMarkerBytes is the pod-local plane's on-disk write: the
+// mode discipline and the cross-uid fallback for one already-encoded
+// marker. Returns the path that actually holds the bytes (the primary,
+// or the per-uid fallback sibling).
+func writeRestartMarkerBytes(path string, data []byte) (string, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0750); err != nil {
-		return fmt.Errorf("create marker dir %s: %w", dir, err)
+		return path, fmt.Errorf("create marker dir %s: %w", dir, err)
 	}
 	// 0640 (US-2): in sidecar mode the writers straddle uids (sidecar
 	// 2000, supervisor 1000) with the pod's shared group 1000; in
@@ -213,10 +226,49 @@ func writeRestartReasonMarkerValue(path string, m restartReason) error {
 		// survives while each writer stays inside its own file.
 		fallback := fmt.Sprintf("%s.uid%d", path, os.Getuid())
 		if ferr := os.WriteFile(fallback, data, 0640); ferr != nil { //nolint:gosec // G306: same cross-uid marker contract as the primary path
-			return fmt.Errorf("write restart-reason marker %s (fallback %s): %w (fallback: %v)", path, fallback, err, ferr)
+			return path, fmt.Errorf("write restart-reason marker %s (fallback %s): %w (fallback: %v)", path, fallback, err, ferr)
 		}
+		return fallback, nil
 	}
-	return nil
+	return path, nil
+}
+
+// restartMarkerFallbackLogger serves marker-write logging in processes
+// that never assign the package-global logger (the supervise-* PID 1
+// commands bind a local one).
+var (
+	restartMarkerFallbackOnce   sync.Once
+	restartMarkerFallbackLogger *zap.Logger
+)
+
+func restartMarkerLogger() *zap.Logger {
+	if log != nil {
+		return log
+	}
+	restartMarkerFallbackOnce.Do(func() { restartMarkerFallbackLogger = newLogger() })
+	return restartMarkerFallbackLogger
+}
+
+// logRestartMarkerWrite records the outcome of every restart-marker
+// write (tsk-dawning-oregano-reprints): Info on success, Warn on
+// failure — a best-effort write must never fail silently. plane is
+// "pod-local" (the tmpfs / single-container marker) or "pvc" (the
+// platform/ twin that survives pod recreation).
+func logRestartMarkerWrite(logger *zap.Logger, plane, path, written string, m restartReason, err error) {
+	fields := []zap.Field{
+		zap.String("plane", plane),
+		zap.String("path", path),
+		zap.String("reason", m.Reason),
+		zap.String("timestamp", m.Timestamp),
+	}
+	if err != nil {
+		logger.Warn("restart-reason marker write failed", append(fields, zap.Error(err))...)
+		return
+	}
+	if written != path {
+		fields = append(fields, zap.String("writtenPath", written))
+	}
+	logger.Info("restart-reason marker written", fields...)
 }
 
 // writePlatformRestartReason writes the PVC copy of the marker
@@ -227,6 +279,12 @@ func writeRestartReasonMarkerValue(path string, m restartReason) error {
 // marker keeps writeRestartReasonMarkerValue's per-uid fallback
 // discipline (a sticky dir, where rename cannot replace a foreign file).
 func writePlatformRestartReason(path string, m restartReason) error {
+	err := writePlatformRestartReasonFile(path, m)
+	logRestartMarkerWrite(restartMarkerLogger(), "pvc", path, path, m, err)
+	return err
+}
+
+func writePlatformRestartReasonFile(path string, m restartReason) error {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("marshal restart-reason marker: %w", err)

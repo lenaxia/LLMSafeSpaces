@@ -350,6 +350,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sidecar-mode workspaces lost the restart reason after every refresh**
+  (tsk-dawning-oregano-reprints). `/sandbox-runtime` is a tmpfs that dies
+  with the pod, and the surviving copy (`platform/last-restart-reason.json`)
+  is mounted only in the agentd sidecar, so after a `refresh_workspace` the
+  workspace container had no `/sandbox-runtime/last-restart-reason.json`.
+  - At sidecar boot, agentd now copies the PVC copy (if present) to
+    `/sandbox-runtime/last-restart-reason.json`: same bytes, mode 0640 (or
+    the per-uid `.uid<N>` file if the main path is owned by the other uid),
+    and the same modification time. It logs one info line with the reason
+    and timestamp. A newer marker already in `/sandbox-runtime` (the
+    sidecar restarted inside a live pod) is left as it is. Single-container
+    mode is unchanged.
+  - Every restart-marker write, on both the pod-local and PVC copies, now
+    logs `restart-reason marker written` (info) or
+    `restart-reason marker write failed` (warn). A failed best-effort PVC
+    write is no longer silent.
 - Migration version collision on main: `000074_presence_harness_generation` (#2717) shared version 74 with `000074_board_fail_requeue` (#2730); golang-migrate refuses duplicate versions, so the next deploy's migration step would have failed. Renumbered to `000076_presence_harness_generation` (api + helm copies). No production database had applied either (prod is at 73).
 
 ### Changed

@@ -142,7 +142,7 @@ func writeAgentRefreshRestartMarkers(agentReason string, hint *PendingTurnHint) 
 		log.Warn("refresh_workspace: pod-local restart marker unwritable — attribution degrades, refresh proceeds",
 			zap.String("path", markerPathFromEnv()), zap.Error(err))
 	}
-	pvcPath := platformDirFromEnv() + "/last-restart-reason.json"
+	pvcPath := platformRestartMarkerPath(platformDirFromEnv())
 	if err := writePlatformRestartReason(pvcPath, m); err != nil {
 		log.Warn("refresh_workspace: PVC restart marker unwritable — the resume nudge will not see this reason, refresh proceeds",
 			zap.String("path", pvcPath), zap.Error(err))
