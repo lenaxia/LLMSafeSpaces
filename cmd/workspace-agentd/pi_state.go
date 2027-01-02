@@ -297,7 +297,16 @@ type piStateAggregator struct {
 	// breaker's hook — every message_end assistant observation and
 	// provider-error event feeds it (parts count + verbatim cause).
 	generationObserver func(sessionID string, parts int, providerErr string)
+	// deleted tombstones the sessions the bridge deleted
+	// (tsk-remote-marigold-triumphs): a late record or poll from the
+	// released child must not bring the cell back, or statusz keeps
+	// listing the deleted session as idle.
+	deleted map[string]time.Time
 }
+
+// piDeletedSessionsCap bounds the aggregator's delete tombstones (ids
+// are never reused; the oldest entry goes first).
+const piDeletedSessionsCap = 4096
 
 // setEventTap installs the raw-event tap (the bridge's SSE fan-out).
 // Pre-loops only (construction time); a nil tap unsubscribes nothing.
@@ -321,6 +330,10 @@ func (a *piStateAggregator) cell(id string) *piSessionState {
 // cellLocked is cell with the caller holding mu.
 func (a *piStateAggregator) cellLocked(id string) *piSessionState {
 	s, ok := a.sessions[id]
+	if !ok && a.deletedLocked(id) {
+		// A deleted session: folds land on a detached cell.
+		return &piSessionState{ID: id}
+	}
 	if !ok {
 		s = &piSessionState{ID: id}
 		a.sessions[id] = s
@@ -484,11 +497,55 @@ func (a *piStateAggregator) GenerationStart(sessionID string, _ uint64) {
 	s.queued = 0 // a fresh child starts with an empty queue
 }
 
-// Forget drops a session's cell entirely (session deleted).
+// Forget drops a session's cell entirely and tombstones the id
+// (session deleted): nothing recreates the cell until Revive.
 func (a *piStateAggregator) Forget(sessionID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.sessions, sessionID)
+	if a.deleted == nil {
+		a.deleted = make(map[string]time.Time)
+	}
+	if len(a.deleted) >= piDeletedSessionsCap {
+		var oldestID string
+		var oldestAt time.Time
+		for id, at := range a.deleted {
+			if oldestID == "" || at.Before(oldestAt) {
+				oldestID, oldestAt = id, at
+			}
+		}
+		delete(a.deleted, oldestID)
+	}
+	a.deleted[sessionID] = time.Now()
+}
+
+// Deleted reports whether the session was deleted (Forget) and not
+// created again since (Revive).
+func (a *piStateAggregator) Deleted(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deletedLocked(sessionID)
+}
+
+func (a *piStateAggregator) deletedLocked(sessionID string) bool {
+	_, ok := a.deleted[sessionID]
+	return ok
+}
+
+// Known reports whether the aggregator holds a cell for the session (a
+// child attached to it, or the dir scan listed it).
+func (a *piStateAggregator) Known(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.sessions[sessionID]
+	return ok
+}
+
+// Revive lifts a delete tombstone: an explicit create of the id.
+func (a *piStateAggregator) Revive(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.deleted, sessionID)
 }
 
 // harnessStatusSnapshot is the parity surface rendered by the pump — the

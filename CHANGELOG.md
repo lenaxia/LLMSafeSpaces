@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   render unchanged. Both settings are documented in the provider README, the
   chart values and `docs/operator/image-factory.md`.
 
+### Fixed
+
+- **A deleted pi session answers not_found, not IDLE** (tsk-remote-marigold-triumphs). On 9e2704ef, GetSnapshot for a deleted pi session answered IDLE, so presence, the drain, the ghost cleanup and the UI treated the session as alive and idle. There were two causes.
+  - agentd's session-state authority kept the session's record after the delete, with its last status. A delete the harness confirms (success, or its definitive not-found) now drops the record and the session's asks, publishes the presence row dead once, and tombstones the id so a late harness event, a delivery registration or a reseed cannot bring it back. GetSnapshot then answers `not_found`, the contract opencode answers (#2703). A failed delete (harness down, 5xx) changes nothing.
+  - The pi bridge spawned a fresh child for any id, and that child answered `get_state` as an empty idle session. A deleted id with no persisted file now answers 404 `session not found` for every command and for the attaching events subscribe, without spawning a child; a read command (`get_state`, `get_session_stats`, `get_entries`) for an id the bridge has never seen does the same. The API-side pi adapter types that answer as `agent.ErrSessionNotFound`, which the ghost cleanup, the orphan purge and the ghost delete already treat as definitive. The bridge also forgets a deleted session's status cell, so statusz stops listing it. An explicit create lifts the tombstone, and write commands for an unknown id still attach.
+  - Tests: `sessionstate/deleted_session_test.go` (delete → not_found; an existing idle session stays IDLE; a late event, delivery registration or reseed does not resurrect it; a never-seen id is not_found; a harness not-found delete drops the record; a failed delete keeps it; presence publishes dead exactly once) and `pi_bridge_notfound_test.go` (bridge 404 after delete and for a never-created read; no child spawned; statusz drops the row; re-create works; a persisted idle session still answers; `GetSession` through the real bridge wire is `ErrSessionNotFound` for deleted and unknown ids and found for a live idle one).
+
 ## [0.44.85] - 2027-01-02
 
 ### Added
