@@ -469,6 +469,12 @@ type TriggerResponse struct {
 	// on the payload-bearing targetless union arm, which cannot
 	// self-classify and is never flagged.
 	WorkflowDeleted bool `json:"workflowDeleted,omitempty"`
+	// DisabledReason says why the PLATFORM disabled the trigger:
+	// destination_not_found / workspace_not_found (a gate send's
+	// permanent destination failure) or consecutive_failures (the
+	// auto-disable breaker). Absent when enabled or owner-disabled;
+	// re-enabling clears it.
+	DisabledReason string `json:"disabledReason,omitempty"`
 }
 
 // CreateTriggerRequest is the body for POST .../triggers.

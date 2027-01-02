@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trigger gate scripts can message a session directly, with no LLM call**
+  (tsk-junior-henna-wounds B+C). A gate may return `{"proceed": false, "send":
+  {"to", "message"}}`. `to` is a session id or short name in the trigger's own
+  workspace, or `role:orchestrator` (resolved at delivery). The outcome is
+  recorded on the fire. A permanently gone destination (deleted session, gone
+  workspace) fails the fire and disables the trigger at once with a
+  `disabledReason` (migration 000079), shown by `trigger_list` and the Triggers
+  page. Temporary failures (`orchestrator_pending`, an indeterminate lookup,
+  delivery errors) keep the trigger enabled. Docs: gate-script-patterns Pattern 6.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -21,34 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.44.85] - 2027-01-02
 
 ### Added
-
-- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
-  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
-  four state planes of the session anti-entropy consolidation design.
-  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
-  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
-  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
-  `ReapTombstones` knob; it explores the same 357,732 distinct states as
-  the standalone model. Three new plane instances, each TLC-green:
-  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
-  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
-  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
-  F2: the probe order must rotate, or a live key that is missing from the
-  hint takes the only probe on every pass. The design is in the worklog
-  `session-antientropy-consolidation`.
-
-- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
-  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
-  by compare-and-set. New workspaces start `pending` and get a fresh session once
-  running. Existing workspaces are backfilled on the first converge pass: the most
-  recently active eligible session when the workspace role is Orchestrator, else a
-  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
-  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
-  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
-  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
-  It is healed only on a definitive harness loss. New REST `GET/PUT
-  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
-  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
 
 ### Changed
 
@@ -559,6 +543,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
+- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
+  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
+  by compare-and-set. New workspaces start `pending` and get a fresh session once
+  running. Existing workspaces are backfilled on the first converge pass: the most
+  recently active eligible session when the workspace role is Orchestrator, else a
+  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
+  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
+  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
+  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
+  It is healed only on a definitive harness loss. New REST `GET/PUT
+  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
+  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
+
+- **The AntiEntropy TLA+ model** (`spec/tla/AntiEntropy.tla`, #2628,
+  tsk-glassy-snorkel-rockets): one parameterised reconcile model for the
+  four state planes of the session anti-entropy consolidation design.
+  `SessionIndexReconcile.tla` is now its identity instance (`INSTANCE
+  AntiEntropy WITH …`), with S4's durable tombstone (#2706) as the
+  `TombCommit` plane shape and ID1's tombstoning reap (#2714) as the
+  `ReapTombstones` knob; it explores the same 357,732 distinct states as
+  the standalone model. Three new plane instances, each TLC-green:
+  `AE_ConfigDelivery` (55,094), `AE_WorkspaceLifecycle` (15,730) and
+  `AE_SessionRuntime` (10,938). 13 new lane-enforced counterexample
+  regressions (`NEG_DecidedReprobed` plus 12 plane NEGs). Modeling finding
+  F2: the probe order must rotate, or a live key that is missing from the
+  hint takes the only probe on every pass. The design is in the worklog
+  `session-antientropy-consolidation`.
 
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).

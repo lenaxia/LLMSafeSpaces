@@ -71,6 +71,12 @@ func TestGateScriptPatternsDoc_ContentPins(t *testing.T) {
 		// Pattern 5 — self-contained action prompts.
 		"FRESH context",    // the LLM leg sees nothing else
 		"exact relay text", // carry everything: text and destination
+		// Pattern 6 — direct send (tsk-junior-henna-wounds).
+		`"send": {"to"`,         // the send return shape
+		"role:orchestrator",     // the role target
+		"destination_not_found", // the permanent reason
+		"orchestrator_pending",  // a temporary reason
+		"disabledReason",        // where a permanent failure shows
 	} {
 		assert.Contains(t, doc, want, "canonical pattern fragment %q must stay in the doc", want)
 	}

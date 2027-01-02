@@ -1671,6 +1671,7 @@ func triggerRowToResponse(r *wf.TriggerRow) types.TriggerResponse {
 		ConsecutiveFailures: r.ConsecutiveFailures, AutoDisableAfter: r.AutoDisableAfter,
 		LastFiredAt: r.LastFiredAt, NextFireAt: r.NextFireAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		DisabledReason: r.DisabledReason,
 	}
 	if r.ScriptLanguage != "" || r.ScriptHandler != "" {
 		resp.Script = &types.TriggerScript{Language: r.ScriptLanguage, Handler: r.ScriptHandler}

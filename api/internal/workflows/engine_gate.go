@@ -28,7 +28,8 @@ const routineGateNodeID = "routine-gate"
 //     prompt substitution; execution continues.
 //   - (false, nil, true): gate CLOSED — fire recorded skipped with the
 //     gate payload; NO LLM call, no failure accounting (a closed gate is
-//     the script working, not failing).
+//     the script working, not failing). A closed gate carrying send is
+//     delivered (or failed) by deliverRoutineGateSend instead.
 //   - (_, _, false): gate FAILED — fail-closed. The fire is failed with
 //     the named error, auto-disable accounting runs, no LLM call. This
 //     covers transport errors, agentd error envelopes, unparseable
@@ -62,10 +63,17 @@ func (s *Scheduler) runRoutineGate(ctx context.Context, logger Logger, trigger *
 	if len(resp.Output) == 0 {
 		return false, nil, s.failRoutineGate(ctx, logger, trigger, fire, `gate script returned no output (the handler must return {"proceed": <bool>, "vars": {<str>: <str>}})`)
 	}
-	proceed, vars, perr := wf.ParseGateScriptOutput(resp.Output)
+	res, perr := wf.ParseGateScriptResult(resp.Output)
 	if perr != nil {
 		return false, nil, s.failRoutineGate(ctx, logger, trigger, fire, perr.Error())
 	}
+	if res.Send != nil {
+		// A closed gate that messages a session directly: delivered (or
+		// failed) here, never an LLM call (engine_gate_send.go).
+		s.deliverRoutineGateSend(ctx, logger, trigger, fire, workspaceID, res)
+		return false, nil, true
+	}
+	proceed, vars = res.Proceed, res.Vars
 
 	action := gateActionPayload(proceed, vars, "")
 	if aerr := s.Store.UpdateTriggerFireAction(ctx, fire.ID, action); aerr != nil {

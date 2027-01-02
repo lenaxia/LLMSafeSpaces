@@ -91,6 +91,9 @@ func (s *crossWSSchedulerStore) IncrementTriggerFailures(_ context.Context, trig
 }
 func (s *crossWSSchedulerStore) ResetTriggerFailures(_ context.Context, _ string) error { return nil }
 func (s *crossWSSchedulerStore) DisableTrigger(_ context.Context, _ string) error       { return nil }
+func (s *crossWSSchedulerStore) DisableTriggerWithReason(_ context.Context, _, _ string) error {
+	return nil
+}
 func (s *crossWSSchedulerStore) UpdateTriggerFireAction(_ context.Context, _ string, _ json.RawMessage) error {
 	return nil
 }
