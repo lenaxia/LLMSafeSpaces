@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Canceling a workflow run is now final (coverage audit L1). The run status
+  write had no state guard, so a run canceled through
+  `POST /runs/:runId/cancel` while its last node was executing was then
+  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
+  race was also possible: a cancel that read `running` overwrote a success
+  that committed just after the read. Terminal statuses (`succeeded`,
+  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
+  any status write to a terminal run, and the first terminal outcome stands.
+  The cancel API answers 409 when it loses that race. A run canceled mid-run
+  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
+  failure count, or counts toward its auto-disable threshold.
 - Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
   run) no longer leaves the page on a spinner forever. It shows the cause
   with Back and Retry. A failed node-runs load no longer reads as "No node
