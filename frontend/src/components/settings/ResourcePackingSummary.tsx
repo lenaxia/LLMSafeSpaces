@@ -1,6 +1,6 @@
 import { formatRatio, packingRatio } from "../../lib/resourceQuantity";
 
-/** Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+/** Explicit workspace limits (design 0083_2026-12-27_explicit-workspace-limits):
  * the admin settings page shows the derived packing ratio
  * (maximum ÷ guaranteed) next to the four resource defaults, so the
  * deliberate overcommit is visible instead of a hidden multiplier. */
@@ -52,7 +52,7 @@ export function ResourcePackingSummary({ value }: Props) {
       <p className="text-xs text-muted-foreground mt-1">
         Nodes are packed by the guaranteed values; a workspace can burst up to its maximum when the node has room.
         Under node memory pressure, workspaces furthest above their guaranteed memory are evicted first.
-        Changes apply to new workspaces; existing ones adopt them on Refresh compute.
+        Changes apply to new workspaces; existing ones adopt them on Refresh compute (a workspace sized larger keeps its size).
       </p>
     </div>
   );

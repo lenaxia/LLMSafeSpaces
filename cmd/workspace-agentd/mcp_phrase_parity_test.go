@@ -74,9 +74,9 @@ func TestMCPEnvelope_DeprecatedSessionRefCarriesNotice(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{"session_read", map[string]any{"session_id": s1, "limit": 5}},
-		{"session_metadata", map[string]any{"session_id": s2}},
-		{"abort_session", map[string]any{"session_id": s1}},
+		{"session_read", map[string]any{"sessionId": s1, "limit": 5}},
+		{"session_metadata", map[string]any{"sessionId": s2}},
+		{"abort_session", map[string]any{"sessionId": s1}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			result := callMCPEnvelope(t, mcpTestPassword, tc.tool, tc.args)
@@ -101,7 +101,7 @@ func TestMCPEnvelope_PhraseRefCarriesNoNotice(t *testing.T) {
 	store.put("amber-falcon-naps", s1)
 
 	result := callMCPEnvelope(t, mcpTestPassword, "session_read", map[string]any{
-		"session_id": "amber-falcon-naps", "limit": 2,
+		"sessionId": "amber-falcon-naps", "limit": 2,
 	})
 	blocks := envelopeTextBlocks(t, result)
 	require.NotEmpty(t, blocks)
@@ -126,7 +126,7 @@ func TestMCPEnvelope_SendMessageInjectedOriginDeprecatedFlagged(t *testing.T) {
 	store.put("calm-otter-naps", target)
 
 	result := callMCPEnvelope(t, mcpTestPassword, "send_message", map[string]any{
-		"session_id":           "calm-otter-naps",
+		"destination":          "calm-otter-naps",
 		"message":              "hello",
 		"lsp_injected_session": origin,
 	})
@@ -223,7 +223,7 @@ func TestRealMCP_PhraseTargetedSendMessageAndAbort(t *testing.T) {
 
 	// send_message by phrase through the real envelope.
 	result := callMCPEnvelope(t, mcpTestPassword, "send_message", map[string]any{
-		"session_id":           "Amber-Falcon-Glides", // case-insensitive phrase form
+		"destination":          "Amber-Falcon-Glides", // case-insensitive phrase form
 		"message":              "phrase hello",
 		"lsp_injected_session": "amber-falcon-glides", // self-send: resolves, warns, still delivers
 	})
@@ -237,7 +237,7 @@ func TestRealMCP_PhraseTargetedSendMessageAndAbort(t *testing.T) {
 
 	// abort by phrase through the real envelope.
 	result2 := callMCPEnvelope(t, mcpTestPassword, "abort_session", map[string]any{
-		"session_id": "amber-falcon-glides",
+		"sessionId": "amber-falcon-glides",
 	})
 	blocks2 := envelopeTextBlocks(t, result2)
 	require.NotEmpty(t, blocks2)
@@ -291,22 +291,25 @@ func TestMCPEnvelope_BoardDeclaredSessionIDNotice(t *testing.T) {
 }
 
 // TestMCPEnvelope_BoardIdentityAliasStrippedAndResolved (r4/r5 review
-// TDD gate): the board manager identity reads the snake session_id
-// alias on camel ABSENCE (one-release policy) and boardWireBody
+// TDD gate): the board manager identity reads camelCase sessionId ONLY
+// (the one-release snake session_id alias is retired — a snake key is
+// ignored, degrading to empty attribution), and boardWireBody still
 // strips BOTH spellings from the platform wire — the identity-key
-// wire leak class this PR exists to kill. Mutation-verified unpinned
-// before this test.
+// wire leak class this PR exists to kill.
 func TestMCPEnvelope_BoardIdentityAliasStrippedAndResolved(t *testing.T) {
 	f := newFakeAgent()
 	s1 := f.newSession("board-alias")
 	withAgentServer(t, f.handler(t))
 
-	// Snake alias resolves as the caller identity when sessionId is absent
-	// (attribution-only resolution — ruling 2026-10-27 /
-	// tsk-copper-refectory-generates: identity never refuses the call).
+	// The retired snake alias is ignored (attribution-only resolution —
+	// ruling 2026-10-27 / tsk-copper-refectory-generates: identity never
+	// refuses the call).
 	sid := boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
 		map[string]any{"session_id": s1})
-	assert.Equal(t, s1, sid, "the snake identity alias resolves on camel absence")
+	assert.Empty(t, sid, "the snake identity spelling is ignored (camelCase-only catalog)")
+	sid = boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
+		map[string]any{"sessionId": s1})
+	assert.Equal(t, s1, sid, "the camelCase identity resolves")
 
 	// boardWireBody strips BOTH identity spellings + the injected stamp.
 	wire := boardWireBody(map[string]any{
@@ -321,15 +324,12 @@ func TestMCPEnvelope_BoardIdentityAliasStrippedAndResolved(t *testing.T) {
 	assert.Contains(t, string(got["name"]), "p-alias", "payload fields pass through")
 }
 
-// Presence policy on the identity alias: an explicitly-present camel
-// sessionId wins; the snake alias never overrides it; and a
-// present-but-MISTYPED sessionId DEGRADES TO EMPTY ATTRIBUTION
-// instead of consulting the alias (r5/r6 review corner: the presence
-// policy is absence-only, narrower than argStr's wrong-type case —
-// and post-repeal, ruling 2026-10-27 / tsk-copper-refectory-generates,
+// An explicitly-present camel sessionId wins over a stray snake key,
+// and a present-but-MISTYPED sessionId DEGRADES TO EMPTY ATTRIBUTION
+// (post-repeal, ruling 2026-10-27 / tsk-copper-refectory-generates,
 // identity resolution can never refuse the call).
 func TestBoardManagerIdentity_CamelPresenceWins(t *testing.T) {
-	t.Run("mistyped camel degrades to empty attribution, never consults the alias", func(t *testing.T) {
+	t.Run("mistyped camel degrades to empty attribution, never consults the snake key", func(t *testing.T) {
 		f := newFakeAgent()
 		s2 := f.newSession("board-snake")
 		withAgentServer(t, f.handler(t))
@@ -345,7 +345,7 @@ func TestBoardManagerIdentity_CamelPresenceWins(t *testing.T) {
 
 	sid := boardManagerSession(context.Background(), mcpTestPassword, "board_create_project",
 		map[string]any{"sessionId": s1, "session_id": s2})
-	assert.Equal(t, s1, sid, "present camel sessionId is authoritative; the alias never overrides")
+	assert.Equal(t, s1, sid, "present camel sessionId is authoritative; a snake key never overrides")
 }
 
 // TestMCPSendMessage_SameSessionEmbeddedOriginNoMismatchClause (r2 f1):

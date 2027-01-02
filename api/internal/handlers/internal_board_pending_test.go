@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -152,5 +153,72 @@ func TestInternalBoardPending_StoreErrorFailsClosed(t *testing.T) {
 	w := boardPendingRequest(r, "b7e9c337-0000-0000-0000-000000000000", "sekret")
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("store failure must 500, got %d", w.Code)
+	}
+}
+
+// fakeInternalBoardActivityStore adds the idle-activity half
+// (tsk-visioned-toybox-restricts).
+type fakeInternalBoardActivityStore struct {
+	fakeInternalBoardPendingStore
+	activity    *board.WorkspaceIdleActivity
+	activityErr error
+}
+
+func (f *fakeInternalBoardActivityStore) IdleActivityForWorkspace(context.Context, string) (*board.WorkspaceIdleActivity, error) {
+	return f.activity, f.activityErr
+}
+
+func setupInternalBoardActivityRouter(t *testing.T, store *fakeInternalBoardActivityStore) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	t.Setenv("LLMSAFESPACES_INTERNAL_TOKEN", "sekret")
+	h := NewInternalBoardPendingHandler(store)
+	r := gin.New()
+	r.GET("/api/v1/internal/workspaces/:workspaceID/board-pending", h.GetBoardPending)
+	return r
+}
+
+// TestInternalBoardPending_ActivityRidesBesideCounts pins the wire shape:
+// the counts stay flattened (the original contract every controller
+// decodes) and the activity answer rides as one nested member.
+func TestInternalBoardPending_ActivityRidesBesideCounts(t *testing.T) {
+	at := time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC)
+	r := setupInternalBoardActivityRouter(t, &fakeInternalBoardActivityStore{
+		fakeInternalBoardPendingStore: fakeInternalBoardPendingStore{counts: &board.WorkspacePendingWork{}},
+		activity: &board.WorkspaceIdleActivity{
+			LastActivityAt: &at, LastSessionFrameAt: &at, LiveClaims: 2, DeclaredWaits: 1,
+		},
+	})
+
+	w := boardPendingRequest(r, "091fa3f6-0000-0000-0000-000000000000", "sekret")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{
+		`"total":0`,
+		`"activity":{`,
+		`"lastActivityAt":"2026-12-29T07:30:00Z"`,
+		`"lastSessionFrameAt":"2026-12-29T07:30:00Z"`,
+		`"liveClaims":2`,
+		`"declaredWaits":1`,
+	} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("expected %s in body, got %s", want, w.Body.String())
+		}
+	}
+}
+
+// TestInternalBoardPending_ActivityFailureIs500 pins fail-toward-defer: an
+// unreadable activity source must not decode as "no activity" (which
+// would let the suspend proceed on a blind read).
+func TestInternalBoardPending_ActivityFailureIs500(t *testing.T) {
+	r := setupInternalBoardActivityRouter(t, &fakeInternalBoardActivityStore{
+		fakeInternalBoardPendingStore: fakeInternalBoardPendingStore{counts: &board.WorkspacePendingWork{}},
+		activityErr:                   errors.New("presence table unreachable"),
+	})
+
+	w := boardPendingRequest(r, "091fa3f6-0000-0000-0000-000000000000", "sekret")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
 	}
 }

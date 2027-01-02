@@ -43,7 +43,7 @@ const (
 	// AnnotationCustomResources marks a workspace whose
 	// spec.resources were set per-workspace by an owner/admin via
 	// PATCH /workspaces/:id/resources (explicit workspace limits, design
-	// NNNN_2026-12-27). Refresh compute keeps such resources instead of
+	// 0083_2026-12-27). Refresh compute keeps such resources instead of
 	// re-applying the instance defaults; a resize with resetToDefaults
 	// removes the marker. Value "true"; written and read by the API only.
 	AnnotationCustomResources = "llmsafespaces.dev/custom-resources"
@@ -662,10 +662,13 @@ const (
 	// PendingBoardWork carries the pending row counts in the condition
 	// Message; SourceUnavailable is the fail-toward-defer degradation
 	// (counts unknown); AgentSessionBusy means agentd reports a turn in
-	// flight.
+	// flight. BoardClaimsHeld means the board holds live claims or
+	// declared waits on the workspace outside the pending counts (paused
+	// rows — a parked board).
 	ReasonIdleSuspendDeferredByBoardWork   = "PendingBoardWork"
 	ReasonIdleSuspendSourceUnavailable     = "SourceUnavailable"
 	ReasonIdleSuspendDeferredBySessionBusy = "AgentSessionBusy"
+	ReasonIdleSuspendDeferredByBoardClaims = "BoardClaimsHeld"
 	// Design 0051 sidecar migration step 1: platform boot-phase outcomes
 	// (init-fs / bootstrap / materialize in the platform containers).
 	ReasonPlatformBootFailed = "PlatformBootFailed"

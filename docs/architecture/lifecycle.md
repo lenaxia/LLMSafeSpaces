@@ -199,11 +199,14 @@ When `autoSuspend.enabled: true` (default), the controller checks idleness on ev
 
 1. **Idle clock.** The clock starts at the `llmsafespaces.dev/last-activity-at` annotation (falling back to the deprecated `status.lastActivityAt`). A workspace with neither, such as one created over the API and driven only by the board, triggers or workflows, starts the clock at its `creationTimestamp`.
 2. **Not yet idle.** If `now - clockStart <= idleTimeoutSeconds` (≤0 means 86400), nothing happens. Any lingering `IdleSuspendDeferred` condition is cleared.
-3. **Past the timeout,** the controller checks for reasons to defer, in order:
+3. **Past the timeout,** the controller first asks the board endpoint (when `--api-service-url` is wired) for recent **agent activity**: the newest agentd-published session frame (`session_presence.last_frame_at` — assistant output and MCP/tool calls of every session on the pod, including the orchestrator's) and the newest heartbeat or progress of a live board claim. If that activity is younger than `idleTimeoutSeconds`, the workspace is not idle. This is a clock reset, not a deferral: no condition is recorded, any open deferral is cleared, and the max-age does not apply, so an orchestrator-only workspace stays up for as long as it keeps working. The idle timeout is the bound: once frames and heartbeats stop, the workspace suspends one timeout later.
+4. Otherwise the controller checks for reasons to defer, in order:
    - **Busy agent session.** `status.sessions` (mirrored from agentd `/v1/statusz` every 60s) reports a session `busy`. The mirror is trusted only while the statusz poll is succeeding (`statuszConsecutiveFailures == 0`). This covers long human turns and unattended board, workflow and trigger turns.
-   - **Pending board work** (when `--api-service-url` is wired): claimable `backlog` rows under an active epic, `in_progress` rows, and `in_review` rows holding a live reviewer claim, in non-archived, unpaused projects targeting the workspace (`pkg/board/pending_counts.go`). `failed` rows, unclaimed `in_review` rows, paused rows, epics and projects, and archived projects do not defer.
    - **Board answer unavailable.** The suspend is deferred (fail toward defer).
-4. **Deferral.** The cause is recorded on the `IdleSuspendDeferred` condition (reasons `AgentSessionBusy`, `PendingBoardWork`, `SourceUnavailable`) and in an edge-triggered Event. The condition's `lastTransitionTime` marks the start of the deferral. It is kept while the condition stays `True`, including when the cause changes.
+   - **Pending board work:** claimable `backlog` rows under an active epic, `in_progress` rows, and `in_review` rows holding a live reviewer claim, in non-archived, unpaused projects targeting the workspace (`pkg/board/pending_counts.go`). `failed` rows, unclaimed `in_review` rows, paused rows, epics and projects, and archived projects do not count here.
+   - **Board claims held** on a paused or parked board: `in_progress`/`in_review` rows with an unexpired lease, or claimed `in_progress` rows with a declared wait (`wait_on` set or `pending_input`), in any pause state, in non-archived projects (`pkg/board/idle_activity.go`).
+
+   The cause is recorded on the `IdleSuspendDeferred` condition (reasons `AgentSessionBusy`, `SourceUnavailable`, `PendingBoardWork`, `BoardClaimsHeld`) and in an edge-triggered Event. The condition's `lastTransitionTime` marks the start of the deferral. It is kept while the condition stays `True`, including when the cause changes.
 5. **Max-age.** A deferral older than `--idle-suspend-max-deferral` (Helm `controller.idleSuspendMaxDeferral`, default 24h) suspends anyway and emits an `IdleSuspendDeferralExpired` Event. The board resumes the workspace through `EnsureActive` when it next dispatches.
 6. Otherwise the workspace transitions to `Suspending`. There is no re-read of activity before the pod is deleted. The suspend path does not wait for busy sessions; the pod's termination grace (default 40s) bounds agentd's drain.
 
@@ -212,7 +215,8 @@ When `autoSuspend.enabled: true` (default), the controller checks idleness on ev
 - session reads and actions: history, get, abort and delete;
 - question and permission reads and replies;
 - web terminal input frames, at most once per 30s per connection;
-- path-based dev-preview requests (`/workspaces/:id/dev-preview/...`, behind auth and workspace access).
+- path-based dev-preview requests (`/workspaces/:id/dev-preview/...`, behind auth and workspace access);
+- the pod's authenticated `/internal/v1/automation/*` calls (agentd's board, trigger and workflow MCP tools). agentd's periodic telemetry routes (`board/presence`, `board/resource-pressure`, `board/generation-health`) are excluded.
 
 Resume paths (`ActivateWorkspace`, and `EnsureActive` on a Suspended or Failed workspace) also stamp the annotation. SSE streams, background polls and preview-origin host traffic do not record activity. Because of the batched flush, activity becomes visible to the controller up to ~60s late.
 

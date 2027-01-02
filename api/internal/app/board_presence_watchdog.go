@@ -97,6 +97,10 @@ type boardPresenceWatchdogConfig struct {
 // boardPresenceWatchdog is the loop owner.
 type boardPresenceWatchdog struct {
 	cfg boardPresenceWatchdogConfig
+	gap *presenceGapTracker // #2688: the presence-gap metric (observe-only)
+	// countLiveClaims is the presence-gap perimeter's read (seamed so
+	// the failure shape is testable without a DB); nil ⇒ the pool query.
+	countLiveClaims func(ctx context.Context) (map[string]int, error)
 }
 
 // newBoardPresenceWatchdog constructs the watchdog with the design
@@ -111,7 +115,7 @@ func newBoardPresenceWatchdog(pool *pgxpool.Pool, lease time.Duration) *boardPre
 		channelEscalation: board.ChannelDownEscalationDefault,
 		ceiling:           board.MidTurnCeilingDefault,
 		interval:          30 * time.Second,
-	}}
+	}, gap: newPresenceGapTracker()}
 }
 
 // warn/info are the nil-logger belt: the shipped-posture crash (kind
@@ -124,6 +128,13 @@ func (w *boardPresenceWatchdog) warn(msg string, args ...any) {
 		return
 	}
 	w.cfg.logger.Warn(msg, args...)
+}
+
+func (w *boardPresenceWatchdog) info(msg string, args ...any) {
+	if w == nil || w.cfg.logger == nil {
+		return
+	}
+	w.cfg.logger.Info(msg, args...)
 }
 
 // setLogger installs the app logger (the production wiring — the
@@ -178,6 +189,7 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 	rows, err := w.cfg.pool.Query(ctx, `
 		SELECT workspace_id::text, last_beat_at, agentd_instance FROM presence_channels`)
 	if err != nil {
+		boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageChannelRead).Inc()
 		w.warn("board presence watchdog: channel read failed (arm skipped this tick)",
 			"error", err.Error())
 		return
@@ -187,6 +199,7 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 		var ch presenceChannelRow
 		if err := rows.Scan(&ch.workspaceID, &ch.lastBeat, &ch.instance); err != nil {
 			rows.Close()
+			boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageChannelRead).Inc()
 			w.warn("board presence watchdog: channel row scan failed", "error", err.Error())
 			return
 		}
@@ -194,10 +207,12 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageChannelRead).Inc()
 		w.warn("board presence watchdog: channel read truncated", "error", err.Error())
 		return
 	}
 	now := time.Now()
+	w.observeGap(ctx, chans, now)
 	for _, ch := range chans {
 		age := now.Sub(ch.lastBeat)
 		if age <= w.cfg.channelStaleAfter {
@@ -207,6 +222,83 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 		w.freezeWorkspaceClaims(ctx, ch, age)
 		if age > w.cfg.channelEscalation {
 			w.escalateWorkspaceClaims(ctx, ch, beatKey, age)
+		}
+	}
+}
+
+// liveClaimsByWorkspaceSQL counts every live claim per workspace — the
+// presence-gap metric's perimeter. Deliberately wider than the arm's
+// inFlightClaimsSQL: paused and pending_input (escalated) claims are not
+// frozen by the arm, but they are still held claims on a workspace whose
+// agentd is not publishing, so the signal holds past the 2h escalation
+// instead of resolving the moment the owner question is filed.
+const liveClaimsByWorkspaceSQL = `
+	SELECT p.target_workspace_id::text, count(*) FROM tasks t
+	JOIN projects p ON p.id = t.project_id
+	WHERE p.target_workspace_id IS NOT NULL
+	  AND t.stage='in_progress' AND t.claim_token IS NOT NULL
+	GROUP BY 1`
+
+// liveClaimsByWorkspace runs liveClaimsByWorkspaceSQL (the default
+// countLiveClaims).
+func (w *boardPresenceWatchdog) liveClaimsByWorkspace(ctx context.Context) (map[string]int, error) {
+	rows, err := w.cfg.pool.Query(ctx, liveClaimsByWorkspaceSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	claims := map[string]int{}
+	for rows.Next() {
+		var ws string
+		var n int
+		if err := rows.Scan(&ws, &n); err != nil {
+			return nil, err
+		}
+		claims[ws] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// observeGap feeds the presence-gap tracker (#2688) and announces its
+// down edges. Observe-only: a failed count leaves the gauges at their
+// last values (retried next tick), ticks the observe-failure counter
+// (the metric's own blindness signal — a held down=0 may be a stale
+// "ok") and never touches the arm's writes.
+func (w *boardPresenceWatchdog) observeGap(ctx context.Context, chans []presenceChannelRow, now time.Time) {
+	if w.gap == nil {
+		return
+	}
+	count := w.countLiveClaims
+	if count == nil {
+		count = w.liveClaimsByWorkspace
+	}
+	claims, err := count(ctx)
+	if err != nil {
+		boardPresenceGapObserveFailuresCounter.WithLabelValues(presenceGapStageClaimCount).Inc()
+		w.warn("board presence watchdog: live-claim count failed (presence-gap metric not refreshed this tick)",
+			"error", err.Error())
+		return
+	}
+	obs := make([]presenceGapObservation, 0, len(chans))
+	for _, ch := range chans {
+		obs = append(obs, presenceGapObservation{workspaceID: ch.workspaceID, lastBeat: ch.lastBeat, liveClaims: claims[ch.workspaceID]})
+	}
+	for _, e := range w.gap.observe(now, w.cfg.channelStaleAfter, obs) {
+		switch {
+		case e.to == board.PresenceStateDown:
+			w.warn("board presence watchdog: presence gap — channel down with live claims (agentd is not publishing)",
+				"workspace", e.workspaceID, "live_claims", e.state.liveClaims,
+				"down_since", e.state.since.UTC().Format(time.RFC3339), "last_beat_age", e.state.lastBeatAge.Round(time.Second).String())
+		case e.from == board.PresenceStateDown:
+			nextState := e.to
+			if nextState == "" {
+				nextState = "untracked"
+			}
+			w.info("board presence watchdog: presence gap cleared",
+				"workspace", e.workspaceID, "now", nextState)
 		}
 	}
 }

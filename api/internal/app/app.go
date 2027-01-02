@@ -48,6 +48,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/passkey"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/policy"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/prompt"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/readinessbeat"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/role"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/secretsreconcile"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionalerts"
@@ -116,7 +117,8 @@ type App struct {
 	boardSubRedis         *redis.Client
 	boardGenerationStore  *board.GenerationStore
 	boardSessionHungStore *board.SessionHungStore
-	canarySvc             *canary.Service // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
+	canarySvc             *canary.Service     // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
+	readinessBeat         *readinessbeat.Beat // 2027-01-02 incident: CloudWatch readiness heartbeat; nil when the knob is off
 	invitationsHandler    *handlers.InvitationsHandler
 	emailService          *emailsvc.Service
 	emailHandler          *handlers.EmailHandler
@@ -628,9 +630,8 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		dekCache := secrets.NewRedisDEKCache(dekCacheClient, mk)
 
 		// Create pgxpool for secret stores (same DB, separate pool for pgx native queries).
-		pgxDSN := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			cfg.Database.Host, cfg.Database.Port, cfg.Database.User,
-			cfg.Database.Password, cfg.Database.Database, cfg.Database.SSLMode)
+		// No password in the DSN: newDBPoolConfig installs the dbcred
+		// hook that re-reads it for every new connection.
 		var pgxErr error
 		// Attach the same QueryTracer used by the *sql.DB pool so every
 		// query issued by the secrets/keys/credentials pgx-native code
@@ -638,9 +639,8 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// llmsafespaces_db_errors_total. Without this the secret-store
 		// queries are invisible to the operational dashboard.
 		var pgxCfg *pgxpool.Config
-		pgxCfg, pgxErr = pgxpool.ParseConfig(pgxDSN)
+		pgxCfg, pgxErr = newDBPoolConfig(cfg, log, "secrets")
 		if pgxErr == nil {
-			pgxCfg.ConnConfig.Tracer = database.NewQueryTracer()
 			secretsPool, pgxErr = pgxpool.NewWithConfig(context.Background(), pgxCfg)
 		}
 
@@ -1858,6 +1858,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			k8sClient.Clientset(), dbSvc, userTriggersHandler, userWorkflowsHandler, cfg.Kubernetes.Namespace,
 		)
 		podAutomationHandler.SetLogger(log)
+		if proxyHandler != nil {
+			podAutomationHandler.SetActivityRecorder(proxyHandler)
+		}
 		// The workspace self-refresh delegation (the agentd refresh_
 		// workspace tool's fire target): the concrete Service when the
 		// wiring holds, FAIL-CLOSED otherwise (the rename path's posture —
@@ -1878,12 +1881,8 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// secrets pool discipline (pgx-native, traced); the reconciler sweep
 	// starts in Run beside the workflow engine.
 	if cfg.Board.Enabled {
-		boardDSN := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-			cfg.Database.Host, cfg.Database.Port, cfg.Database.User,
-			cfg.Database.Password, cfg.Database.Database, cfg.Database.SSLMode)
-		boardCfg, boardErr := pgxpool.ParseConfig(boardDSN)
+		boardCfg, boardErr := newDBPoolConfig(cfg, log, "board")
 		if boardErr == nil {
-			boardCfg.ConnConfig.Tracer = database.NewQueryTracer()
 			// #2535: MaxConns was left at pgxpool's default
 			// (max(4, runtime.NumCPU())) — on a host with NumCPU < 8
 			// that is BELOW deliverLadderNudges'/dispatchQuietWakes'
@@ -2855,7 +2854,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		return nil, fmt.Errorf("canary service: %w", err)
 	}
 
+	readinessBeat, err := newReadinessBeat(cfg, log)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
 	return &App{
+		readinessBeat:         readinessBeat,
 		config:                cfg,
 		logger:                log,
 		router:                router,
@@ -3056,6 +3062,14 @@ func (a *App) Run() error {
 	// Nil unless the knob is on (nil-service gating); every replica may
 	// run it: probes are idempotent reads/absence-resolves on synthetic
 	// ids, and per-replica series expose replica-local network paths.
+	if a.readinessBeat != nil {
+		go a.readinessBeat.Run(a.ctx)
+		a.logger.Info("readiness heartbeat started",
+			"interval", a.config.ReadinessHeartbeat.Interval.String(),
+			"namespace", a.config.ReadinessHeartbeat.Namespace,
+			"cluster", a.config.ReadinessHeartbeat.Cluster)
+	}
+
 	if a.canarySvc != nil {
 		go a.canarySvc.Run(a.ctx)
 		a.logger.Info("canary probe service started",

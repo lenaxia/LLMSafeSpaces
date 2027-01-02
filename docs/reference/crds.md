@@ -84,7 +84,7 @@ A `Workspace` is the unit of lifecycle management. It owns a PVC and (when activ
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Enable auto-suspend. |
-| `idleTimeoutSeconds` | int64 | `86400` | Idle threshold (seconds). Min 1. |
+| `idleTimeoutSeconds` | int64 | `86400` | Idle threshold (seconds). Min 1. Activity counts from the user-proxy path (the `last-activity-at` annotation, which the pod's board/workflow tool calls also refresh), from agentd session frames, and from live board-claim heartbeats; each counts only while younger than this threshold. See [lifecycle](../architecture/lifecycle.md#auto-suspend). |
 
 #### WorkspacePackageSet
 
