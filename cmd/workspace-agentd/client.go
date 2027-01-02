@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -28,37 +27,13 @@ import (
 type OpenCodeClient struct {
 	password string
 	client   *http.Client
-
-	// v2Server is the server-generation pin (the 2.4.5 port, #2238):
-	// true = the opencode 2.x HttpApi, and every generation-dispatching
-	// surface the client serves (the SSE subscribe route, the live-turn
-	// registry fetch, resume/compact/statusz arms) picks its V2 arm. The
-	// zero value (unknown) is V1 — the mixed-fleet rollback posture,
-	// byte-identical V1 wire — mirroring the pkg/agent/opencode seam's
-	// WithServerGeneration shape. It is NEVER probed per call: the pin
-	// lands from the ONE boot-time /api/info body-read
-	// (pinServerGenerationWhenKnown — the supervisor's binary answers
-	// its generation before the DB routes leave the 503 window), or at
-	// construction when the caller already knows (tests). ATOMIC: the
-	// pin may land while consumer goroutines (the tracker's reconnect
-	// loop, the health poll) are mid-flight — they take V1 arms during
-	// the boot window and converge on the next arm read.
-	v2Server atomic.Bool
 }
 
-// withServerGeneration pins the server generation on the client (the
-// agentd twin of the opencode seam's WithServerGeneration). Callers:
-// the pod wiring (post-readiness, via pinServerGenerationWhenKnown's
-// latch), tests pinning either generation. Idempotent.
-func (c *OpenCodeClient) withServerGeneration(v2 bool) *OpenCodeClient {
-	c.v2Server.Store(v2)
-	return c
-}
-
-// serverGenerationV2 is the generation pin's race-free read — every
-// arm's dispatch goes through this, never the raw field.
+// serverGenerationV2 is the generation verdict every arm dispatches
+// on: a constant. opencode 1.x is unsupported — a 1.x binary is
+// refused at boot (server_generation.go).
 func (c *OpenCodeClient) serverGenerationV2() bool {
-	return c.v2Server.Load()
+	return true
 }
 
 func (c *OpenCodeClient) doRequest(ctx context.Context, path string) (*http.Response, error) {

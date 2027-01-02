@@ -50,18 +50,19 @@ func TestStageCredentials_CorrectHTTPVerbs(t *testing.T) {
 	err := c.StageCredentials(context.Background(), providers)
 	require.NoError(t, err)
 
-	// StageCredentials only pushes to auth store — no dispose call
+	// StageCredentials only pushes to the credential store — no
+	// reload call (the 2.x credential CRUD: one POST per provider).
 	require.Len(t, requests, 2)
-	assert.Equal(t, "PUT", requests[0].Method)
-	assert.Equal(t, "/auth/anthropic", requests[0].Path)
-	assert.Equal(t, "PUT", requests[1].Method)
-	assert.Equal(t, "/auth/openai", requests[1].Path)
+	assert.Equal(t, "POST", requests[0].Method)
+	assert.Equal(t, "/api/credential", requests[0].Path)
+	assert.Equal(t, "POST", requests[1].Method)
+	assert.Equal(t, "/api/credential", requests[1].Path)
 }
 
 func TestStageCredentials_AuthPayloadMatchesOpenCodeSchema(t *testing.T) {
 	var bodies []json.RawMessage
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPost {
 			body, _ := io.ReadAll(r.Body)
 			bodies = append(bodies, body)
 		}
@@ -79,16 +80,16 @@ func TestStageCredentials_AuthPayloadMatchesOpenCodeSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, bodies, 1)
 
-	// Validate against opencode's Auth.Info schema for type:"api"
-	var payload struct {
-		Type     string            `json:"type"`
-		Key      string            `json:"key"`
-		Metadata map[string]string `json:"metadata"`
-	}
+	// Validate against opencode 2.x's Credential.CreateInput schema
+	// (value = Credential.Key {type:"key", key, metadata?}).
+	var payload credentialCreateV2
 	require.NoError(t, json.Unmarshal(bodies[0], &payload))
-	assert.Equal(t, "api", payload.Type)
-	assert.Equal(t, "sk-ant-api03-xyz", payload.Key)
-	assert.Equal(t, "https://proxy.example.com/v1", payload.Metadata["baseURL"])
+	assert.Equal(t, "anthropic", payload.ID)
+	assert.Equal(t, "anthropic", payload.IntegrationID)
+	assert.True(t, payload.Activate)
+	assert.Equal(t, "key", payload.Value.Type)
+	assert.Equal(t, "sk-ant-api03-xyz", payload.Value.Key)
+	assert.Equal(t, "https://proxy.example.com/v1", payload.Value.Metadata["baseURL"])
 }
 
 func TestStageCredentials_ContentTypeJSON(t *testing.T) {
@@ -202,9 +203,12 @@ func TestDisposeInstance_404_StillError(t *testing.T) {
 // ============================================================
 
 func TestPushCredentials_ProviderIDWithSlash(t *testing.T) {
-	var receivedPath string
+	var receivedPath, receivedID string
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedPath = r.URL.Path
+		var body credentialCreateV2
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		receivedID = body.ID
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("true"))
 	})))
@@ -216,13 +220,17 @@ func TestPushCredentials_ProviderIDWithSlash(t *testing.T) {
 
 	err := c.PushCredentials(context.Background(), providers)
 	require.NoError(t, err)
-	assert.Equal(t, "/auth/custom-provider", receivedPath)
+	assert.Equal(t, "/api/credential", receivedPath)
+	assert.Equal(t, "custom-provider", receivedID, "the slug keys the credential entry unmangled")
 }
 
 func TestPushCredentials_ProviderIDWithSpecialChars(t *testing.T) {
-	var receivedPath string
+	var receivedPath, receivedID string
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedPath = r.URL.Path
+		var body credentialCreateV2
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		receivedID = body.ID
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("true"))
 	})))
@@ -234,7 +242,8 @@ func TestPushCredentials_ProviderIDWithSpecialChars(t *testing.T) {
 
 	err := c.PushCredentials(context.Background(), providers)
 	require.NoError(t, err)
-	assert.Equal(t, "/auth/openai", receivedPath)
+	assert.Equal(t, "/api/credential", receivedPath)
+	assert.Equal(t, "openai", receivedID, "the slug keys the credential entry unmangled")
 }
 
 // ============================================================
@@ -244,7 +253,7 @@ func TestPushCredentials_ProviderIDWithSpecialChars(t *testing.T) {
 func TestPushCredentials_EmptyBaseURL_OmitsMetadata(t *testing.T) {
 	var body []byte
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPost {
 			body, _ = io.ReadAll(r.Body)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -259,16 +268,19 @@ func TestPushCredentials_EmptyBaseURL_OmitsMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	// JSON should NOT contain "metadata" key when BaseURL is empty
-	var raw map[string]interface{}
+	var raw struct {
+		Value map[string]interface{} `json:"value"`
+	}
 	require.NoError(t, json.Unmarshal(body, &raw))
-	_, hasMetadata := raw["metadata"]
+	require.NotNil(t, raw.Value)
+	_, hasMetadata := raw.Value["metadata"]
 	assert.False(t, hasMetadata, "metadata must be omitted when baseURL is empty")
 }
 
 func TestPushCredentials_NonEmptyBaseURL_IncludesMetadata(t *testing.T) {
 	var body []byte
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPost {
 			body, _ = io.ReadAll(r.Body)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -282,9 +294,11 @@ func TestPushCredentials_NonEmptyBaseURL_IncludesMetadata(t *testing.T) {
 	err := c.StageCredentials(context.Background(), providers)
 	require.NoError(t, err)
 
-	var raw map[string]interface{}
+	var raw struct {
+		Value map[string]interface{} `json:"value"`
+	}
 	require.NoError(t, json.Unmarshal(body, &raw))
-	metadata, ok := raw["metadata"].(map[string]interface{})
+	metadata, ok := raw.Value["metadata"].(map[string]interface{})
 	require.True(t, ok, "metadata must be present when baseURL is set")
 	assert.Equal(t, "https://x.com", metadata["baseURL"])
 }
@@ -356,8 +370,10 @@ func TestStageCredentials_NilProviders_NoHTTPCalls(t *testing.T) {
 func TestPushCredentials_StopsAtFirstFailure(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		if r.URL.Path == "/auth/bad" {
+		var body credentialCreateV2
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		paths = append(paths, body.ID)
+		if body.ID == "bad" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -375,7 +391,7 @@ func TestPushCredentials_StopsAtFirstFailure(t *testing.T) {
 
 	err := c.PushCredentials(context.Background(), providers)
 	require.Error(t, err)
-	assert.Equal(t, []string{"/auth/good1", "/auth/bad"}, paths,
+	assert.Equal(t, []string{"good1", "bad"}, paths,
 		"should stop after first failure, not attempt good2")
 }
 
@@ -386,11 +402,10 @@ func TestPushCredentials_StopsAtFirstFailure(t *testing.T) {
 func TestPushCredentials_LargeAPIKey(t *testing.T) {
 	var receivedKey string
 	srv := httptest.NewServer(requireAuth(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
-			body, _ := io.ReadAll(r.Body)
-			var p struct{ Key string }
-			_ = json.Unmarshal(body, &p)
-			receivedKey = p.Key
+		if r.Method == http.MethodPost {
+			var p credentialCreateV2
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			receivedKey = p.Value.Key
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("true"))

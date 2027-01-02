@@ -47,18 +47,31 @@ func setupArchivedFilterEnv(t *testing.T) (string, string, string) {
 	return live1, live2, archived
 }
 
-// sessionIDs decodes the session_list raw array to its ids.
+// sessionIDs decodes the session_list raw 2.x page ({data, cursor}) to
+// its ids.
 func sessionIDs(t *testing.T, body string) []string {
 	t.Helper()
-	var elems []struct {
-		ID string `json:"id"`
+	var page struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(body), &elems))
-	ids := make([]string, 0, len(elems))
-	for _, e := range elems {
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	ids := make([]string, 0, len(page.Data))
+	for _, e := range page.Data {
 		ids = append(ids, e.ID)
 	}
 	return ids
+}
+
+// sessionListPageRows decodes the session_list raw 2.x page's rows.
+func sessionListPageRows(t *testing.T, body string) []map[string]any {
+	t.Helper()
+	var page struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	return page.Data
 }
 
 type metadataResult struct {

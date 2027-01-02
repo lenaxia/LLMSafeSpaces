@@ -4,7 +4,7 @@
 package handlers
 
 import (
-	"encoding/json"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,28 +25,26 @@ import (
 )
 
 // US-16.13's question round-trip, ported to the US-69.11 seams: the
-// pending-input lifecycle arrives through the usage bridge (the retired
-// tracker's dialect translation is gone), while the reply/reject POST
-// proxying is unchanged. The full request path stays wired together:
+// pending-input lifecycle arrives through the usage bridge, and the
+// reply/reject POST writes through the pod's agentd Act op. The full
+// request path stays wired together:
 //
 //	pod raises an ABI INPUT_REQUEST
 //	  → usageBridge.InputRequested → broker → user subscriber ("agent.question")
 //	POST /question/<id>/reply
-//	  → proxy forwards to pod with Basic Auth + correct path
+//	  → Act answerQuestion to the pod with Basic Auth
 //	pod resolves the input
 //	  → usageBridge.InputResolved → user subscriber ("agent.question.resolved")
 
-func newQuestionFlowEnv(t *testing.T, podHandler http.HandlerFunc) *testEnv {
+// newQuestionFlowEnv serves the pod's ABI surface from podHandler; the
+// live pending set holds pendingIDs.
+func newQuestionFlowEnv(t *testing.T, podHandler http.HandlerFunc, pendingIDs ...string) *testEnv {
 	t.Helper()
 	env := newTestEnvWithBackend(t, podHandler)
-	// #828 batch 3: the reply/reject routes ride the real adapter against
-	// the same pod stub (Basic Auth + dialect paths preserved).
-	env.handler.adapter = agentoc.NewAdapter(
-		env.handler.AdapterPasswordResolver(),
-		env.handler.AdapterPodIPResolver(),
-		nil,
-		agentoc.WithAdapterHTTPClient(env.handler.httpClient),
-	)
+	env.handler.adapter = &mockAdapter{listPendingFn: livePending(pendingIDs...)}
+	env.handler.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return env.backend.URL, "test-pw", nil
+	}
 	env.handler.userBroker = eventbroker.NewUserEventBroker()
 	env.handler.userBroker.RecordWorkspaceOwner("ws-1", "user-1")
 	t.Cleanup(stubUsageStream())
@@ -61,8 +59,7 @@ func TestE2E_QuestionFlow_FullRoundTrip(t *testing.T) {
 
 	var (
 		mu               sync.Mutex
-		replyPathHit     string
-		replyBody        string
+		actBody          string
 		replyContentType string
 	)
 
@@ -72,27 +69,19 @@ func TestE2E_QuestionFlow_FullRoundTrip(t *testing.T) {
 		assert.Equal(t, "opencode", user)
 		assert.Equal(t, "test-pw", pass)
 
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reply") {
+		if r.Method == http.MethodPost && r.URL.Path == abiActPath {
 			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
-			replyPathHit = r.URL.Path
-			replyBody = string(body)
+			actBody = string(body)
 			replyContentType = r.Header.Get("Content-Type")
 			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			writeJSONBody(w, map[string]any{})
 			return
 		}
-		// Default: echo method+path
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"method": r.Method,
-			"path":   r.URL.Path,
-		})
+		http.NotFound(w, r)
 	})
 
-	env := newQuestionFlowEnv(t, podBackend)
+	env := newQuestionFlowEnv(t, podBackend, "que_e2e")
 
 	// Question routes are not in the default proxy group; add them on the same router.
 	env.router.GET("/api/v1/workspaces/:id/question", env.handler.ListQuestions)
@@ -125,16 +114,13 @@ func TestE2E_QuestionFlow_FullRoundTrip(t *testing.T) {
 	env.router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code, "reply must succeed against the pod")
 
-	// 4. Verify the pod received the reply at the correct dialect-specific path.
+	// 4. Verify the pod received the answer through Act.
 	mu.Lock()
-	gotPath := replyPathHit
-	gotBody := replyBody
+	gotBody := actBody
 	gotCT := replyContentType
 	mu.Unlock()
-	assert.NotEmpty(t, gotPath, "pod must receive the reply POST")
-	assert.Contains(t, gotPath, "que_e2e", "path must include the question ID")
-	assert.Contains(t, gotPath, "/reply", "path must be the reply endpoint")
-	assert.JSONEq(t, replyPayload, gotBody, "reply body must reach the pod with the answers schema")
+	assert.JSONEq(t, `{"sessionId":"ses_1","answerQuestion":{"inputId":"que_e2e","optionIds":["A"]}}`, gotBody,
+		"the answer reaches the pod as an Act answerQuestion")
 	assert.Equal(t, "application/json", gotCT)
 
 	// 3.5 (#1365): the successful reply publishes the API-side resolved
@@ -159,33 +145,31 @@ func TestE2E_QuestionFlow_FullRoundTrip(t *testing.T) {
 }
 
 // TestE2E_QuestionFlow_RejectClearsQuestion mirrors the round-trip for
-// the reject branch: the reject POST reaches the pod at the
-// dialect-specific reject endpoint and the input resolves.
+// the reject branch: the reject reaches the pod as an Act
+// answerQuestion reply="reject" and the input resolves.
 func TestE2E_QuestionFlow_RejectClearsQuestion(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var (
-		mu           sync.Mutex
-		rejectPath   string
-		rejectMethod string
+		mu      sync.Mutex
+		actBody string
 	)
 	podBackend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := r.BasicAuth(); !ok {
 			t.Errorf("pod backend requires Basic Auth")
 		}
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reject") {
+		if r.Method == http.MethodPost && r.URL.Path == abiActPath {
+			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
-			rejectPath = r.URL.Path
-			rejectMethod = r.Method
+			actBody = string(body)
 			mu.Unlock()
-			w.WriteHeader(http.StatusOK)
+			writeJSONBody(w, map[string]any{})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"method": r.Method, "path": r.URL.Path})
+		http.NotFound(w, r)
 	})
 
-	env := newQuestionFlowEnv(t, podBackend)
+	env := newQuestionFlowEnv(t, podBackend, "que_rej")
 	env.router.POST("/api/v1/workspaces/:id/question/:requestID/reject", env.handler.QuestionReject)
 
 	userSub, _ := env.handler.userBroker.SubscribeUser("user-1")
@@ -206,13 +190,10 @@ func TestE2E_QuestionFlow_RejectClearsQuestion(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 
 	mu.Lock()
-	gotPath := rejectPath
-	gotMethod := rejectMethod
+	gotBody := actBody
 	mu.Unlock()
-	assert.NotEmpty(t, gotPath, "pod must receive the reject POST")
-	assert.Contains(t, gotPath, "que_rej")
-	assert.Contains(t, gotPath, "/reject")
-	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.JSONEq(t, `{"sessionId":"ses_1","answerQuestion":{"inputId":"que_rej","reply":"reject"}}`, gotBody,
+		"the reject reaches the pod as an Act answerQuestion reply=reject")
 
 	(&usageBridge{h: env.handler}).InputResolved("ws-1", "ses_rej", "que_rej")
 	resolvedEvt := recvWithTimeout(t, userSub, "agent.question.resolved")
@@ -249,31 +230,27 @@ func TestE2E_QuestionFlow_BadRequestIDReturns400(t *testing.T) {
 // suspended workspace never reaches the pod — the proxy must 503 before
 // forwarding.
 // TestE2E_PermissionReply_WireContract mirrors the question round-trip's
-// wire assertions for the permission branch: the real adapter posts the
-// {reply, message} schema with Basic Auth to the dialect path (#828
-// batch 3 r1: the message field must survive the adapter seam).
+// wire assertions for the permission branch: the Act answerQuestion
+// carries {reply, message} with Basic Auth (#828 batch 3 r1: the message
+// field must survive the write seam).
 func TestE2E_PermissionReply_WireContract(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	var gotPath, gotBody string
+	var gotBody string
 	var gotUser, gotPass string
 	podBackend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUser, gotPass, _ = r.BasicAuth()
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reply") {
+		if r.Method == http.MethodPost && r.URL.Path == abiActPath {
 			b, _ := io.ReadAll(r.Body)
-			gotPath, gotBody = r.URL.Path, string(b)
+			gotBody = string(b)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
+		writeJSONBody(w, map[string]any{})
 	})
 	env := newTestEnvWithBackend(t, podBackend)
-	env.handler.adapter = agentoc.NewAdapter(
-		env.handler.AdapterPasswordResolver(),
-		env.handler.AdapterPodIPResolver(),
-		nil,
-		agentoc.WithAdapterHTTPClient(env.handler.httpClient),
-	)
+	env.handler.adapter = &mockAdapter{listPendingFn: livePending("per_abc123")}
+	env.handler.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return env.backend.URL, "test-pw", nil
+	}
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", string(v1.WorkspacePhaseActive), "ws-1")
 	env.setupPasswordWithT(t, "ws-1", "test-pw")
 
@@ -286,9 +263,7 @@ func TestE2E_PermissionReply_WireContract(t *testing.T) {
 	env.router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, gotPath, "per_abc123", "path must include the permission ID")
-	assert.Contains(t, gotPath, "/reply")
-	assert.JSONEq(t, `{"reply":"always","message":"trusted tool"}`, gotBody,
+	assert.JSONEq(t, `{"sessionId":"ses_1","answerQuestion":{"inputId":"per_abc123","reply":"always","message":"trusted tool"}}`, gotBody,
 		"both fields reach the pod verbatim")
 	assert.Equal(t, "opencode", gotUser)
 	assert.Equal(t, "test-pw", gotPass)

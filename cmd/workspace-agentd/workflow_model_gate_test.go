@@ -266,17 +266,52 @@ type catalogStub struct {
 	catalog    string
 }
 
+// catalogAsV2ModelList renders a provider-grouped catalog fixture
+// ({connected, all: [{id, models: {key: {id, name}}}]}) as the 2.x GET
+// /api/model document ({data: [Model.Info]}) the gate probes: one row
+// per model, enabled iff its provider is connected.
+func catalogAsV2ModelList(t *testing.T, catalogJSON string) []byte {
+	t.Helper()
+	var grouped struct {
+		Connected []string `json:"connected"`
+		All       []struct {
+			ID     string `json:"id"`
+			Models map[string]struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"models"`
+		} `json:"all"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(catalogJSON), &grouped))
+	connected := map[string]bool{}
+	for _, p := range grouped.Connected {
+		connected[p] = true
+	}
+	rows := []map[string]any{}
+	for _, p := range grouped.All {
+		for key, m := range p.Models {
+			rows = append(rows, map[string]any{
+				"id": p.ID + "/" + key, "modelID": key, "providerID": p.ID,
+				"name": m.Name, "enabled": connected[p.ID],
+			})
+		}
+	}
+	out, err := json.Marshal(map[string]any{"data": rows})
+	require.NoError(t, err)
+	return out
+}
+
 func newCatalogStub(t *testing.T, catalogJSON string) *catalogStub {
 	t.Helper()
 	st := &catalogStub{catalog: catalogJSON}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/provider", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/model", func(w http.ResponseWriter, r *http.Request) {
 		st.probeCount++
 		if st.fail {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(st.catalog))
+		_, _ = w.Write(catalogAsV2ModelList(t, st.catalog))
 	})
 	st.srv = httptest.NewServer(mux)
 	t.Cleanup(st.srv.Close)
@@ -501,10 +536,10 @@ func TestPin_MS_ImageCatalogLeg_StampExtension(t *testing.T) {
 		// BEFORE the session create (no born-doomed session, no charter,
 		// the board spawner's branch point — the wait_reason surface).
 		// The dedupe harness IS the harness image here: it serves the
-		// live catalog (/provider — providerCatalog) AND the session
+		// live catalog (/api/model — providerCatalog) AND the session
 		// surface, one agent addr, exactly the production topology.
 		h := newDedupeHarness(t)
-		h.providerCatalog = `{"connected":["thekaocloud"],"all":[{"id":"thekaocloud","models":{"glm-5.3-flash":{"id":"glm-5.3-flash","name":"GLM 5.3 Flash"}}}]}`
+		h.providerCatalog = `{"data":[{"id":"thekaocloud/glm-5.3-flash","modelID":"glm-5.3-flash","providerID":"thekaocloud","name":"GLM 5.3 Flash","enabled":true}]}`
 		pointAgentAddrAt(t, h.srv.URL)
 		gate := gateEnv(t, nil, "pw-stamp-dispatch")
 

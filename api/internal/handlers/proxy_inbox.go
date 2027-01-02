@@ -446,16 +446,9 @@ func (h *ProxyHandler) DismissInboxRecord(c *gin.Context) {
 			return
 		}
 		// 4a r1: the live reject goes through Act too (S1 — the API
-		// makes zero mutating harness calls in the authority regime);
-		// D1's reply="reject" is exactly the dismiss vocabulary. The
-		// adapter path survives flag-off (D4).
-		if h.agentdTerminus.Load() {
-			if !h.actAnswerInput(c, workspaceID, sessionID, askID, map[string]any{"reply": "reject"}) {
-				return
-			}
-		} else if err := h.adapter.RejectInput(c.Request.Context(), "", workspaceID, askID); err != nil {
-			h.logger.Warn("inbox dismiss: live reject failed", "error", err, "workspace", workspaceID, "ask", askID)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "live ask reject failed"})
+		// makes zero mutating harness calls); D1's reply="reject" is
+		// exactly the dismiss vocabulary.
+		if !h.actAnswerInput(c, workspaceID, sessionID, askID, map[string]any{"reply": "reject"}) {
 			return
 		}
 	case askDead:

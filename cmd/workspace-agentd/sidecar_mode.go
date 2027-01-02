@@ -183,12 +183,9 @@ func runSidecarCommand(_ []string) int {
 
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
-	// #2238 production wiring: the ONE boot-time server-generation
-	// resolution — same discipline as main.go's (the pin lands from
-	// the bounded /api/info body-read once the supervisor's child
-	// answers; the latch feeds this client and every later seam
-	// construction). See server_generation.go.
-	go resolveServerGeneration(bgCtx, client, log, credentialSweepOnGenerationFlip(bgCtx, os.Getenv, password, log))
+	// The boot generation check — same as main.go's: a 1.x opencode
+	// is refused (server_generation.go).
+	go refuseUnsupportedServerGeneration(bgCtx, client, os.Getenv, log, os.Exit)
 
 	// #2534 follow-up: the sidecar twin of main.go's boot credential
 	// sweep (boot_credential_sweep.go) — async, bounded, non-fatal; a

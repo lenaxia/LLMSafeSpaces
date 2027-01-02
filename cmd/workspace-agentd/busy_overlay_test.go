@@ -29,33 +29,31 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
 
-// newBusyTruthTestClient serves one session per ID handed to it, with
-// the live registry route absent (404 — unreadable, so inert).
+// newBusyTruthTestClient serves one session per ID handed to it (the
+// 2.x wire: /api/* routes behind the {data} envelope), with the live
+// registry route absent (GET /api/session/active 404 — unreadable, so
+// inert).
 func newBusyTruthTestClient(t *testing.T, ids ...string) *OpenCodeClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/provider":
-			_ = json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			_ = json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			resp := make([]struct {
-				ID string `json:"id"`
-			}, 0, len(ids))
+		case "/api/provider":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "opencode"}}})
+		case "/api/model":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"modelID": "m", "providerID": "opencode"}}})
+		case "/api/session":
+			rows := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
-				resp = append(resp, struct {
-					ID string `json:"id"`
-				}{ID: id})
+				rows = append(rows, map[string]string{"id": id})
 			}
-			_ = json.NewEncoder(w).Encode(resp)
-		case "/session/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+		case "/api/session/active":
 			// No readable live registry: these tests pin the tracker ∥
 			// authority overlay on its own. An empty readable registry
 			// would be the registry CEILING's input (busy_source.go).
 			http.NotFound(w, r)
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]string{})
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(server.Close)

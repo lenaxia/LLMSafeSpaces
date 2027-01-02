@@ -205,7 +205,6 @@ func TestSweeperE2E_PhaseChangeTransitionSweeps(t *testing.T) {
 	stub.rows[rowKey("ob-tr", 5)] = "admitted"
 	stub.muxx.Unlock()
 	handler, svc, rdb := newSweeperEnv(t, "ws-swp70tr", stub.server.URL)
-	handler.SetAgentdTerminus(true)
 	// No Start() here (its Run loop would confound the periodic path);
 	// wire the probe exactly as Start does — the Start wiring has its
 	// own test below.
@@ -238,7 +237,6 @@ func TestSweeperE2E_NoTransitionNoSweep(t *testing.T) {
 	stub.rows[rowKey("ob-nt", 5)] = "admitted"
 	stub.muxx.Unlock()
 	handler, svc, rdb := newSweeperEnv(t, "ws-swp70nt", stub.server.URL)
-	handler.SetAgentdTerminus(true)
 
 	seedParked(t, svc, "ws-swp70nt", "ses-1", "ob-nt", 5, "context deadline exceeded")
 	handler.SetPriorPhaseForTest("ws-swp70nt", "Active") // no transition
@@ -259,7 +257,6 @@ func TestSweeperE2E_StartWiresProbeAndRunSweeps(t *testing.T) {
 	stub.rows[rowKey("ob-run", 5)] = "admitted"
 	stub.muxx.Unlock()
 	handler, svc, rdb := newSweeperEnv(t, "ws-swp70run", stub.server.URL)
-	handler.SetAgentdTerminus(true)
 
 	seedParked(t, svc, "ws-swp70run", "ses-1", "ob-run", 5, "context deadline exceeded")
 	handler.SetPriorPhaseForTest("ws-swp70run", "Active") // no transition: only the periodic pass can recover
@@ -295,7 +292,6 @@ func TestSweeperFaultLeg_RolloverAdmitsViaPlusOne(t *testing.T) {
 	stub.rows[rowKey("ob-leg6", 3)] = "admitted" // the ambiguous in-flight row
 	stub.muxx.Unlock()
 	handler, svc, rdb := newSweeperEnv(t, "ws-leg6", stub.server.URL)
-	handler.SetAgentdTerminus(true)
 	svc.SetLedgerProbe(handler.outboxLedgerProbe)
 
 	seedParked(t, svc, "ws-leg6", "ses-1", "ob-leg6", 2, "delivery unverifiable: agent unreachable")
@@ -317,7 +313,6 @@ func TestSweeperE2E_SeedTransitionArmedBeforeWatcher(t *testing.T) {
 	stub.rows[rowKey("ob-seed", 5)] = "admitted"
 	stub.muxx.Unlock()
 	handler, svc, rdb := newSweeperEnv(t, "ws-swp70seed", stub.server.URL)
-	handler.SetAgentdTerminus(true)
 
 	old := outbox.ParkedSweepInterval
 	outbox.ParkedSweepInterval = time.Hour // kill the periodic path
@@ -341,7 +336,6 @@ func TestSweeperE2E_SeedTransitionArmedBeforeWatcher(t *testing.T) {
 // entry stays parked for the periodic pass / next transition.
 func TestSweeperE2E_TransitionProbeFailureIsIndeterminate(t *testing.T) {
 	handler, svc, rdb := newSweeperEnv(t, "ws-swp70dead", "http://127.0.0.1:1") // unreachable pod
-	handler.SetAgentdTerminus(true)
 	svc.SetLedgerProbe(handler.outboxLedgerProbe)
 
 	seedParked(t, svc, "ws-swp70dead", "ses-1", "ob-dead", 5, "context deadline exceeded")

@@ -12,8 +12,8 @@ package main
 //     default would silently break "never mis-fires mid-turn": a
 //     transient registry outage would read as "no live turns" and the
 //     reconcile could settle live turns.
-//   - a successful read maps per-session: busy verdicts floor their
-//     seed, everything else (idle/absent/unknown shapes) does not.
+//   - a successful read maps per-session: presence on the active map
+//     floors its seed, absence does not.
 
 import (
 	"context"
@@ -26,8 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// liveBusyRegistryServer serves the store-reader surface with a
-// scriptable /session/status (failMode toggles a 500).
+// liveBusyRegistryServer serves the store-reader surface (2.x wire)
+// with a scriptable GET /api/session/active (failMode toggles a 500).
 type liveBusyRegistryServer struct {
 	srv       *httptest.Server
 	registry  atomic.Value // string body
@@ -43,9 +43,9 @@ func newLiveBusyRegistryServer(t *testing.T, sessionID, registryBody string) *li
 	h.sessionID = sessionID
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/session":
-			_, _ = w.Write([]byte(`[{"id":"` + sessionID + `","title":"t","status":"idle"}]`))
-		case "/session/status":
+		case "/api/session":
+			_, _ = w.Write([]byte(`{"data":[{"id":"` + sessionID + `","title":"t"}],"cursor":{"previous":null,"next":null}}`))
+		case "/api/session/active":
 			h.regCalls.Add(1)
 			if h.failReg.Load() {
 				w.WriteHeader(http.StatusInternalServerError)
@@ -56,7 +56,7 @@ func newLiveBusyRegistryServer(t *testing.T, sessionID, registryBody string) *li
 			_, _ = w.Write([]byte(body))
 		default:
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		}
 	}))
 	t.Cleanup(h.srv.Close)
@@ -67,10 +67,11 @@ func newLiveBusyRegistryServer(t *testing.T, sessionID, registryBody string) *li
 }
 
 func TestSessionStates_LiveBusyRegistryFailureIsConservative(t *testing.T) {
-	h := newLiveBusyRegistryServer(t, "ses_1", `{}`)
+	h := newLiveBusyRegistryServer(t, "ses_1", `{"data":{}}`)
 	h.failReg.Store(true)
 
-	r := opencodeStoreReader{client: &OpenCodeClient{password: "pw", client: h.srv.Client()}}
+	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err, "a registry outage must not fail the store read (the settle retries next pass)")
 	require.Len(t, seeds, 1)
@@ -80,21 +81,23 @@ func TestSessionStates_LiveBusyRegistryFailureIsConservative(t *testing.T) {
 }
 
 func TestSessionStates_LiveBusyPerSessionMapping(t *testing.T) {
-	h := newLiveBusyRegistryServer(t, "ses_1", `{"ses_1":{"type":"busy"},"ses_other":{"type":"idle"}}`)
+	h := newLiveBusyRegistryServer(t, "ses_1", `{"data":{"ses_1":{"type":"running"}}}`)
 
-	r := opencodeStoreReader{client: &OpenCodeClient{password: "pw", client: h.srv.Client()}}
+	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)
 	require.Len(t, seeds, 1)
-	assert.True(t, seeds["ses_1"].LiveBusy, "a busy registry verdict floors the seed (the live-turn hold)")
+	assert.True(t, seeds["ses_1"].LiveBusy, "presence on the active map floors the seed (the live-turn hold)")
 }
 
 func TestSessionStates_LiveBusyAbsentOrNonBusyIsFalse(t *testing.T) {
 	// The session is ABSENT from an otherwise healthy registry — the
 	// post-abort shape (wire-proven: the registry clears at the abort).
-	h := newLiveBusyRegistryServer(t, "ses_1", `{}`)
+	h := newLiveBusyRegistryServer(t, "ses_1", `{"data":{}}`)
 
-	r := opencodeStoreReader{client: &OpenCodeClient{password: "pw", client: h.srv.Client()}}
+	client := &OpenCodeClient{password: "pw", client: h.srv.Client()}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
 	seeds, err := r.SessionStates(context.Background())
 	require.NoError(t, err)
 	assert.False(t, seeds["ses_1"].LiveBusy,

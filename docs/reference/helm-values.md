@@ -29,8 +29,6 @@ The Gin API service. Stateless, horizontally scalable.
 |---|---|---|---|
 | `api.enabled` | bool | `true` | Deploy the API service. |
 | `api.replicaCount` | int | `2` | Number of API replicas. Stateless — no sticky sessions required. Bump to scale. |
-| `api.opencodeV2Delivery` | bool | `true` | Renders `OPENCODE_V2_DELIVERY` ("1"/"0") — V2 inboard delivery (design 0052). An `api.extraEnv` entry of the same name wins. |
-| `api.agentdStateAuthority` | bool | `true` | Renders `AGENTD_STATE_AUTHORITY` ("1"/"0") — the agentd session-state authority (design 0055). Requires `api.opencodeV2Delivery`; the render fails otherwise. |
 | `api.image.repository` | string | `ghcr.io/lenaxia/llmsafespaces/api` | API image repository. |
 | `api.image.tag` | string | `""` | Image tag. Falls back to `Chart.AppVersion`. **Pin to immutable `sha-<7char>` or `ts-<unix>` tags in production** — moving tags (`dev`, `latest`) interact poorly with kubelet image caching. |
 | `api.image.digest` | string | `""` | Immutable digest pin (#476). When set, takes precedence over `tag` — image reference becomes `repository@digest`. Avoids GHCR tag-GC issues (#454); makes the ref content-addressable. Format: `sha256:<64 hex>`. |

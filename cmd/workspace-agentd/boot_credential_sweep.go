@@ -96,9 +96,10 @@ type bootCredentialSweeper interface {
 }
 
 type bootCredentialSweepConfig struct {
-	// isV2 reports the process generation latch (agentdServerGeneration).
+	// isV2 reports the server generation (a constant 2.x in production;
+	// 1.x is refused at boot — server_generation.go).
 	isV2 func() bool
-	// sweeper is built once the latch reads 2.x.
+	// sweeper is built once isV2 reads 2.x.
 	sweeper                      func() bootCredentialSweeper
 	bound, retry, attemptTimeout time.Duration
 	lg                           *zap.Logger
@@ -188,12 +189,11 @@ func startBootCredentialSweep(ctx context.Context, getenv func(string) string, p
 		return done
 	}
 	cfg := bootCredentialSweepConfig{
-		isV2: agentdServerGeneration.Load,
+		isV2: func() bool { return true },
 		sweeper: func() bootCredentialSweeper {
 			// getAgentAddr: the local opencode (localhost:AgentPort in
 			// production; the seam tests point at a real binary).
-			return opencode.NewClient(getAgentAddr(), password, lg,
-				opencode.WithServerGeneration(true))
+			return opencode.NewClient(getAgentAddr(), password, lg)
 		},
 		bound:          bootCredentialSweepBound,
 		retry:          bootCredentialSweepRetry,
@@ -205,13 +205,6 @@ func startBootCredentialSweep(ctx context.Context, getenv func(string) string, p
 		runBootCredentialSweep(ctx, cfg)
 	}()
 	return done
-}
-
-// credentialSweepOnGenerationFlip is the onFlip hook main.go and the
-// sidecar hand resolveServerGeneration (#2569): a V1 mis-latch that later
-// flips to 2.x re-runs the boot sweep, whose own bound expired NotV2.
-func credentialSweepOnGenerationFlip(ctx context.Context, getenv func(string) string, password string, lg *zap.Logger) func() {
-	return func() { _ = startBootCredentialSweep(ctx, getenv, password, lg) }
 }
 
 // waitBootCredentialSweep waits for the sweep at most d.

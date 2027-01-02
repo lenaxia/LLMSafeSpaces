@@ -9,7 +9,6 @@ package chart_test
 //     BOTH halves of the workspace event bus — controller flag AND the API
 //     env (the TALOS half-arm is no longer expressible);
 //   - board.presenceV2=false reaches workspace pods via the controller;
-//   - the delivery-regime flags are first-class chart values;
 //   - the chart defaults both live deploys override are fixed, and the
 //     dead keys are gone.
 
@@ -115,43 +114,6 @@ func TestPresenceV2_DefaultRendersNoControllerFlag(t *testing.T) {
 	for _, a := range findControllerArgs(t, helmTemplate(t, "")) {
 		assert.NotContains(t, a, "--board-presence-v2", "default ON: no flag (the controller default is ON)")
 	}
-}
-
-// --- First-class delivery-regime flags (§6 #3) ---
-
-func TestDeliveryRegime_DefaultsOn(t *testing.T) {
-	env := apiEnv(t, apiDeployment(t, helmTemplate(t, "")))
-	assert.Equal(t, "1", env["OPENCODE_V2_DELIVERY"])
-	assert.Equal(t, "1", env["AGENTD_STATE_AUTHORITY"])
-}
-
-func TestDeliveryRegime_ExplicitFalseHonored(t *testing.T) {
-	env := apiEnv(t, apiDeployment(t, helmTemplate(t, "api:\n  opencodeV2Delivery: false\n  agentdStateAuthority: false\n")))
-	assert.Equal(t, "0", env["OPENCODE_V2_DELIVERY"])
-	assert.Equal(t, "0", env["AGENTD_STATE_AUTHORITY"])
-}
-
-// The API refuses to boot on authority-on/V2-off (ValidateDeliveryFlags);
-// the chart refuses to render it.
-func TestDeliveryRegime_AuthorityWithoutV2FailsRender(t *testing.T) {
-	err := helmTemplateErr(t, "api:\n  opencodeV2Delivery: false\n  agentdStateAuthority: true\n")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.agentdStateAuthority requires api.opencodeV2Delivery")
-}
-
-// Both live deploys still carry the hand-injected extraEnv block; it must
-// not render a duplicate env name (the extraEnv entry wins, as before).
-func TestDeliveryRegime_ExtraEnvOverrideNoDuplicate(t *testing.T) {
-	docs := helmTemplate(t, `api:
-  extraEnv:
-    - name: OPENCODE_V2_DELIVERY
-      value: "1"
-    - name: AGENTD_STATE_AUTHORITY
-      value: "1"
-`)
-	env := apiEnvEntries(t, docs) // fails on duplicates
-	assert.Equal(t, "1", env["OPENCODE_V2_DELIVERY"]["value"])
-	assert.Equal(t, "1", env["AGENTD_STATE_AUTHORITY"]["value"])
 }
 
 // --- Chart defaults (§5.1 / §6 #9) ---

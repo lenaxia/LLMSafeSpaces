@@ -247,14 +247,16 @@ func TestRefreshOnceNilGateRecorderNoPanic(t *testing.T) {
 
 // ---- helpers ----
 
-// fakeHealthServer returns an httptest.Server answering /global/health.
-// The handler func receives the call index (0-based) and returns healthy + version.
+// fakeHealthServer returns an httptest.Server answering GET /api/info
+// (the 2.x health route). The handler func receives the call index
+// (0-based) and returns healthy + version; an unhealthy answer is the
+// 2.x shape — a decodable ServerInfo with no version.
 func fakeHealthServer(t *testing.T, fn func(call int) (bool, string)) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
 	n := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/global/health" {
+		if r.URL.Path != "/api/info" {
 			http.NotFound(w, r)
 			return
 		}
@@ -263,11 +265,13 @@ func fakeHealthServer(t *testing.T, fn func(call int) (bool, string)) *httptest.
 		n++
 		mu.Unlock()
 		h, v := fn(idx)
+		if !h {
+			v = ""
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
-			Healthy bool   `json:"healthy"`
 			Version string `json:"version"`
-		}{Healthy: h, Version: v})
+		}{Version: v})
 	}))
 	t.Cleanup(srv.Close)
 	return srv

@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-// fakeOpencodeHarness is an opencode stand-in whose message leg PARKS
+// fakeOpencodeHarness is an opencode 2.x stand-in whose prompt leg PARKS
 // until released — the "first turn still running" shape.
 type fakeOpencodeHarness struct {
 	srv *httptest.Server
@@ -40,6 +40,7 @@ type fakeOpencodeHarness struct {
 	release        chan struct{} // closed (idempotently) to let the message leg finish
 	messageDone    chan struct{} // closed when the message handler returns
 	status         int           // the message leg's response status (200 or 500)
+	anchor         string        // the accepted prompt's inbox id (the turn-await's anchor)
 }
 
 func newFakeOpencodeHarness(t *testing.T) *fakeOpencodeHarness {
@@ -51,17 +52,20 @@ func newFakeOpencodeHarness(t *testing.T) *fakeOpencodeHarness {
 		status:         http.StatusOK,
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /agent", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/agent", func(w http.ResponseWriter, _ *http.Request) {
 		// A8 pre-validation source: the parked fake serves opencode's
 		// registry (build — the specs these tests dispatch name it).
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `[{"name":"build"}]`)
+		fmt.Fprint(w, `{"data":[{"id":"build"}]}`)
 	})
-	mux.HandleFunc("POST /session", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"id":"ses_worker_1"}`)
+		fmt.Fprint(w, `{"data":{"id":"ses_worker_1","title":"","time":{"created":1}}}`)
 	})
-	mux.HandleFunc("POST /session/ses_worker_1/message", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/session/ses_worker_1/agent", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/session/ses_worker_1/prompt", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.messageCalls++
 		first := h.messageCalls == 1
@@ -78,7 +82,29 @@ func newFakeOpencodeHarness(t *testing.T) *fakeOpencodeHarness {
 			fmt.Fprint(w, `{"error":"boom"}`)
 			return
 		}
-		fmt.Fprint(w, `{"info":{"id":"msg_1","sessionID":"ses_worker_1"},"parts":[{"type":"text","text":"ok"}]}`)
+		var body struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		anchor := body.ID
+		if anchor == "" {
+			anchor = "msg_u_1"
+		}
+		h.mu.Lock()
+		h.anchor = anchor
+		h.mu.Unlock()
+		fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":"ses_worker_1","type":"user","time":{"created":1}}}`, anchor)
+	})
+	mux.HandleFunc("GET /api/session/ses_worker_1/message", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		anchor := h.anchor
+		h.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if anchor == "" {
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"id":"msg_1","type":"assistant","time":{"created":2,"completed":3},"content":[{"type":"text","text":"ok"}],"finish":"stop"},{"id":%q,"type":"user","time":{"created":1}}]}`, anchor)
 	})
 	h.srv = httptest.NewServer(mux)
 	// Deadlock guard (review round 1; registration order fixed round 2):

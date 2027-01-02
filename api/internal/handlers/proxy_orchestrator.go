@@ -21,7 +21,6 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/orchestrator"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -50,13 +49,7 @@ func (h *ProxyHandler) Orchestrator() *orchestrator.Service { return h.orch }
 // workspace must be running (the converge pass only visits Active
 // workspaces; replace=fresh needs a reachable harness).
 func (h *ProxyHandler) provisionOrchestratorSession(ctx context.Context, workspaceID string) (string, error) {
-	var s *session.Session
-	var err error
-	if h.agentdTerminus.Load() {
-		s, err = h.actCreateSession(ctx, workspaceID, orchestratorSessionTitle)
-	} else {
-		s, err = h.adapter.CreateSession(ctx, "", workspaceID, orchestratorSessionTitle)
-	}
+	s, err := h.actCreateSession(ctx, workspaceID, orchestratorSessionTitle)
 	if err != nil {
 		return "", err
 	}

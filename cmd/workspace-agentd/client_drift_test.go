@@ -31,7 +31,7 @@ var leg10DriftBodies = []struct {
 	body string
 }{
 	{"invalid_json", `{"id":"ses_x","ti`},
-	{"trailing_garbage", `[{"id":"ses_x"}]garbage-bytes`},
+	{"trailing_garbage", `{"data":[{"id":"ses_x"}]}garbage-bytes`},
 	{"empty_body", ``},
 	{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
 }
@@ -54,7 +54,7 @@ func TestOpenCodeClient_ListSessions_WireDriftCorruption(t *testing.T) {
 	}
 }
 
-// The title fetch is display enrichment: drift on /session/{id} must
+// The title fetch is display enrichment: drift on /api/session/{id} must
 // degrade to an empty title WITHOUT failing the listing — and the
 // decode failure must be LOGGED (Rule 3), never silently swallowed
 // (the observer makes the un-swallow load-bearing: reverting to
@@ -64,8 +64,8 @@ func TestOpenCodeClient_FetchSessionTitle_DriftStaysBestEffort(t *testing.T) {
 
 	var titleFetches atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session" {
-			_, _ = w.Write([]byte(`[{"id":"ses_1","title":"","time":{"created":1,"updated":2}}]`))
+		if r.URL.Path == "/api/session" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_1","title":"","time":{"created":1,"updated":2}}]}`))
 			return
 		}
 		titleFetches.Add(1)
@@ -89,7 +89,7 @@ func TestOpenCodeClient_FetchSessionTitle_DriftStaysBestEffort(t *testing.T) {
 
 	driftLogged := false
 	for _, e := range logs.All() {
-		if e.Message == "fetchSessionTitle: decode failed" {
+		if e.Message == "fetchSessionTitleV2: decode failed" {
 			driftLogged = true
 		}
 	}
@@ -112,21 +112,21 @@ func leg10DriftErrPins(t *testing.T) map[string]struct {
 		call func(c *OpenCodeClient) error
 	}{
 		"IsHealthy": {
-			body: `{"healthy":true,"version":"1.18.15"}garbage`,
+			body: `{"version":"2.4.5"}garbage`,
 			call: func(c *OpenCodeClient) error {
 				_, _, err := c.IsHealthy(ctx)
 				return err
 			},
 		},
 		"ConnectedProviders": {
-			body: `{"connected":["opencode"]}garbage`,
+			body: `{"data":[{"id":"opencode"}]}garbage`,
 			call: func(c *OpenCodeClient) error {
 				_, err := c.ConnectedProviders(ctx)
 				return err
 			},
 		},
 		"ConfiguredProviderCount": {
-			body: `{"providers":[{},{}]}garbage`,
+			body: `{"data":[{"modelID":"m1","providerID":"p1"},{"modelID":"m2","providerID":"p2"}]}garbage`,
 			call: func(c *OpenCodeClient) error {
 				_, err := c.ConfiguredProviderCount(ctx)
 				return err
@@ -163,7 +163,7 @@ func TestOpenCodeClient_WireDriftCorruption_r2(t *testing.T) {
 // never silently swallowed.
 func TestOpenCodeClient_FailOpenDisplayValues_LogDrift(t *testing.T) {
 	observed, logs := observer.New(zapcore.DebugLevel)
-	catalog := `{"providers":[{"id":"p1","models":{"m1":{"id":"m1","limit":{"context":1000}}}}]}garbage`
+	catalog := `{"data":[{"modelID":"m1","providerID":"p1","limit":{"context":1000}}]}garbage`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -184,7 +184,7 @@ func TestOpenCodeClient_FailOpenDisplayValues_LogDrift(t *testing.T) {
 
 	driftLogged := 0
 	for _, e := range logs.All() {
-		if e.Message == "ModelContextLimit: decode failed" || e.Message == "fetchSessionPromptTokens: decode failed" {
+		if e.Message == "modelContextLimitV2: catalog read failed" || e.Message == "fetchSessionPromptTokens: decode failed" {
 			driftLogged++
 		}
 	}

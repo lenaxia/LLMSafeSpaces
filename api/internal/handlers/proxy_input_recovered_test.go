@@ -206,8 +206,7 @@ func newRecoveredRig(t *testing.T, keepLive bool, asks ...*abiv1.InputRequest) *
 	t.Cleanup(r.srv.Close)
 
 	r.env = newInputActEnv(t, inputActOpts{
-		terminus: true,
-		podURL:   r.srv.URL,
+		podURL: r.srv.URL,
 		listFn: func(ctx context.Context, _, _, _ string) ([]session.InputRequest, error) {
 			// The API's view of the harness registry.
 			var out []session.InputRequest
