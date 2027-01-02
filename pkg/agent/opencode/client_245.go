@@ -518,6 +518,9 @@ func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 // path: DELETE + POST again — the 2.x CRUD has no value-update route
 // (PATCH /api/credential/{id} is label-only), so delete-and-recreate
 // is the overwrite translation.
+// credentialAttemptTimeout bounds one credential-stage attempt.
+const credentialAttemptTimeout = 5 * time.Second
+
 func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error {
 	value := credentialValueV2{Type: "key", Key: p.APIKey}
 	if p.BaseURL != "" {
@@ -534,7 +537,12 @@ func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error
 		return fmt.Errorf("marshal credential payload for %s: %w", p.Slug, err)
 	}
 	return c.retryWithBackoff(ctx, 3, 1*time.Second, func(attempt int) error {
-		cerr := c.CreateCredentialV2(ctx, body)
+		// Per-attempt bound (the 1.x arm's 5s): a stalled credential
+		// route must not hold the stager for the client's full timeout
+		// on every attempt (TestApplyBatch_AnchorSurvivesStalledStageCredentials).
+		reqCtx, cancel := context.WithTimeout(ctx, credentialAttemptTimeout)
+		defer cancel()
+		cerr := c.CreateCredentialV2(reqCtx, body)
 		if cerr == nil {
 			return nil
 		}
@@ -543,10 +551,10 @@ func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error
 			// The replace path: remove the stale entry, recreate with
 			// the fresh key. Both calls carry the same 4xx-fail-fast
 			// classification as the create.
-			if derr := c.DeleteCredentialV2(ctx, p.Slug); derr != nil {
+			if derr := c.DeleteCredentialV2(reqCtx, p.Slug); derr != nil {
 				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, derr), p.Slug, attempt)
 			}
-			if rerr := c.CreateCredentialV2(ctx, body); rerr != nil {
+			if rerr := c.CreateCredentialV2(reqCtx, body); rerr != nil {
 				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, rerr), p.Slug, attempt)
 			}
 			return nil
