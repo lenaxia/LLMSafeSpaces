@@ -516,3 +516,30 @@ func TestBoardAutomation_EpicWrapUpReviewBinds(t *testing.T) {
 		assert.False(t, *mgr.lastEpicInput.WrapUpReview)
 	})
 }
+
+// TestBoardAutomation_ResumeRerunBinding: the pod seam's resume twin
+// carries rerun to the service; omitted is false; malformed is a 400.
+func TestBoardAutomation_ResumeRerunBinding(t *testing.T) {
+	path := "/internal/v1/automation/board/tasks/tsk-cccc3333/resume"
+	cases := []struct {
+		name  string
+		body  string
+		code  int
+		rerun bool
+		calls int
+	}{
+		{"rerun true", `{"workspaceID":"ws-1","rerun":true}`, http.StatusOK, true, 1},
+		{"rerun omitted", `{"workspaceID":"ws-1"}`, http.StatusOK, false, 1},
+		{"malformed rerun", `{"workspaceID":"ws-1","rerun":"yes"}`, http.StatusBadRequest, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newFakeBoardManager()
+			r := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr)
+			w := doBoard(t, r, http.MethodPost, path, tc.body)
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			assert.Equal(t, tc.calls, mgr.calls["resume_task"])
+			assert.Equal(t, tc.rerun, mgr.lastResumeOpts.Rerun)
+		})
+	}
+}

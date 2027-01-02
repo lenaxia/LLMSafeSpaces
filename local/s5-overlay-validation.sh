@@ -175,7 +175,10 @@ docker build --network host \
   -f runtimes/pi/Dockerfile -t "$REG/llmsafespaces/pi:ci" runtimes/pi
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=s5ovl \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
-docker build --network host \
+# github_token secret: authenticates mise's GitHub API calls (shared CI
+# NAT egress exhausts the unauthenticated quota); empty/unset GITHUB_TOKEN
+# builds unauthenticated, as before. Never an ARG/ENV — secret mount only.
+docker build --network host --secret id=github_token,env=GITHUB_TOKEN \
   -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
 for img in agentd opencode pi controller runtime-base; do
   docker push "$REG/llmsafespaces/$img:ci" >/dev/null

@@ -1594,6 +1594,16 @@ func (c *Client) BoardManagerTaskAction(ctx context.Context, saToken, workspaceI
 		fmt.Sprintf("/internal/v1/automation/board/tasks/%s/%s", taskID, verb), json.RawMessage(`{}`))
 }
 
+// BoardResumeTask is the task resume verb with its wire body (the
+// requestId and the explicit rerun lever past the merged-PR hold).
+func (c *Client) BoardResumeTask(ctx context.Context, saToken, workspaceID, sessionID, taskID string, body json.RawMessage) (*AutomationResponse, error) {
+	if err := validateBoardRef(taskID); err != nil {
+		return nil, err
+	}
+	return c.boardManagerPost(ctx, saToken, workspaceID, sessionID,
+		fmt.Sprintf("/internal/v1/automation/board/tasks/%s/resume", taskID), body)
+}
+
 // BoardRearmTask is the attempts-exhaustion re-pool (#1832 WS3).
 func (c *Client) BoardRearmTask(ctx context.Context, saToken, workspaceID, sessionID, taskID string, body json.RawMessage) (*AutomationResponse, error) {
 	if err := validateBoardRef(taskID); err != nil {

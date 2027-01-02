@@ -132,6 +132,11 @@ lanes the pod can actually afford (section 5).
   project; the `backpressure` line of `board_health` has the numbers.
 - Use `board_pause_story` / `board_resume_story`, `board_epic_pause`, or
   `board_project_pause` / `board_project_resume` to hold work deliberately.
+  If a resume refuses with already_merged (409), the story's recorded PR has already
+  merged and the story stays paused. Close it as done. If it refuses with
+  merge_state_unknown (409), the board could not check the recorded PR:
+  look at the PR yourself, then close the story as done if it merged.
+  Pass `rerun: true` only when you mean to redo the work.
 - `board_health` shows leases, cooldowns, waits, escalations and slots in
   one read. Use it instead of reading every story.
 
