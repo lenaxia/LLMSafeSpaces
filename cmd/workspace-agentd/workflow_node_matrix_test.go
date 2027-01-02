@@ -164,11 +164,9 @@ func TestWorkflowExecute_HTTPNodeOutputContract(t *testing.T) {
 	})
 
 	t.Run("dead host: script_failed with the dial error in detail", func(t *testing.T) {
-		// Bind then close: a port that is provably listening-nowhere —
-		// the deterministic dead host.
-		dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-		deadURL := dead.URL
-		dead.Close()
+		// A bound, never-listening port: provably listening-nowhere for
+		// the whole subtest — the deterministic dead host.
+		deadURL := "http://" + refusedTCPAddr(t)
 
 		body := fmt.Sprintf(`{"nodeId":"h1","nodeType":"http","spec":{"method":"GET","url":%q}}`, deadURL)
 		code, w := executeNodeJSON(t, body)

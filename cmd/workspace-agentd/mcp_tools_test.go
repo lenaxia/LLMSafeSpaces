@@ -1199,7 +1199,7 @@ func TestMCPCompact_OmittedID_NoBusy(t *testing.T) {
 
 	_, err := mcpCompact(context.Background(), mcpTestPassword, "", "")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "session_id")
+	assert.Contains(t, err.Error(), "sessionId")
 }
 
 func TestMCPCompact_OmittedID_AmbiguousBusy(t *testing.T) {
@@ -1239,8 +1239,8 @@ func TestCallMCPTool_RenameSession(t *testing.T) {
 	f := newFakeAgent()
 	withAgentServer(t, f.handler(t))
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "rename_session", map[string]any{
-		"session_id": "ses_9",
-		"title":      "T",
+		"sessionId": "ses_9",
+		"title":     "T",
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, "renamed")
@@ -1277,7 +1277,7 @@ func TestCallMCPTool_SessionMetadata(t *testing.T) {
 
 	// all_sessions:true — the dispatch-plumbing pin stays scope-stable
 	// under the #1627 default (bare args would error by design).
-	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{"all_sessions": true})
+	out, err := callMCPTool(context.Background(), mcpTestPassword, "session_metadata", map[string]any{"allSessions": true})
 	require.NoError(t, err)
 	assert.Contains(t, out, "ws-dispatch")
 }
@@ -1288,7 +1288,7 @@ func TestCallMCPTool_Compact(t *testing.T) {
 	withAgentServer(t, f.handler(t))
 
 	out, err := callMCPTool(context.Background(), mcpTestPassword, "compact", map[string]any{
-		"session_id": s1,
+		"sessionId": s1,
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, "compacted")
@@ -1333,7 +1333,7 @@ func TestMCPHandler_ToolsList_IncludesNewTools(t *testing.T) {
 func TestMCPHandler_ToolsCallDuplicateKeyRefused(t *testing.T) {
 	// RAW body (not json.Marshal of a map — Go maps cannot express a
 	// duplicated key): the exact silent-collapse shape.
-	body := []byte(`{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":"ses_A","session_id":"ses_B","message":"hi"}}}`)
+	body := []byte(`{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"send_message","arguments":{"destination":"ses_A","destination":"ses_B","message":"hi"}}}`)
 	w := httptest.NewRecorder()
 	mcpHandler(mcpTestPassword)(w, mcpAuthedRequest(body))
 
@@ -1346,7 +1346,7 @@ func TestMCPHandler_ToolsCallDuplicateKeyRefused(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotNil(t, resp.Error, "a duplicated-key tools/call must be refused, not dispatched")
 	assert.Equal(t, -32602, resp.Error.Code)
-	assert.Contains(t, resp.Error.Message, "$.params.arguments.session_id", "the refusal names the duplicated path")
+	assert.Contains(t, resp.Error.Message, "$.params.arguments.destination", "the refusal names the duplicated path")
 	assert.Contains(t, resp.Error.Message, "re-emit the call with each key exactly once")
 }
 
@@ -1400,7 +1400,7 @@ func TestMCPHandler_DuplicateKeyRefusalScopedAndCleanPasses(t *testing.T) {
 	// error — but never the duplicate-key refusal).
 	params, _ := json.Marshal(map[string]any{
 		"name":      "send_message",
-		"arguments": map[string]any{"session_id": "ses_A", "message": "hi"},
+		"arguments": map[string]any{"destination": "ses_A", "message": "hi"},
 	})
 	clean, _ := json.Marshal(mcpRequest{JSONRPC: "2.0", ID: 33, Method: "tools/call", Params: params})
 	w2 := httptest.NewRecorder()
@@ -1415,7 +1415,7 @@ func TestMCPHandler_DuplicateKeyRefusalScopedAndCleanPasses(t *testing.T) {
 // scanner branch below it remains as parser-divergence defense).
 // Whatever layer catches it: refused, never dispatched.
 func TestMCPHandler_ToolsCallTrailingGarbageDuplicateKeyRefused(t *testing.T) {
-	body := []byte(`{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":"ses_A","session_id":"ses_B","message":"hi"}}} junk`)
+	body := []byte(`{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"send_message","arguments":{"destination":"ses_A","destination":"ses_B","message":"hi"}}} junk`)
 	w := httptest.NewRecorder()
 	mcpHandler(mcpTestPassword)(w, mcpAuthedRequest(body))
 
@@ -1446,7 +1446,7 @@ func TestMCPHandler_ToolsCallTrailingGarbageDuplicateKeyRefused(t *testing.T) {
 // dispatches.
 func TestMCPHandler_ToolsCallBodyLimitRefused(t *testing.T) {
 	pad := strings.Repeat("x", 1<<20) // > the 1MiB cap
-	body := []byte(`{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":"ses_A","message":"` + pad + `"}}}`)
+	body := []byte(`{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"send_message","arguments":{"destination":"ses_A","message":"` + pad + `"}}}`)
 	w := httptest.NewRecorder()
 	mcpHandler(mcpTestPassword)(w, mcpAuthedRequest(body))
 
@@ -2310,7 +2310,9 @@ func TestMCPSendMessage_CleanDestinationNeverMangled(t *testing.T) {
 	assert.Empty(t, f.msgArrived)
 }
 
-func TestMCPSendMessage_LegacySessionIdAliasDelivers_HandlerLevel(t *testing.T) {
+// The retired session_id spelling of destination no longer delivers:
+// it is ignored and the call refuses (camelCase-only catalog).
+func TestMCPSendMessage_LegacySessionIdAliasRefused_HandlerLevel(t *testing.T) {
 	f := newFakeAgent()
 	target := f.newSession("target")
 	caller := f.newSession("caller")
@@ -2320,7 +2322,7 @@ func TestMCPSendMessage_LegacySessionIdAliasDelivers_HandlerLevel(t *testing.T) 
 		Params: marshalParams(t, map[string]any{
 			"name": "send_message",
 			"arguments": map[string]any{
-				"session_id":           target, // legacy spelling of destination
+				"session_id":           target, // retired spelling of destination
 				"message":              "alias hi",
 				"lsp_injected_session": caller,
 			},
@@ -2339,8 +2341,8 @@ func TestMCPSendMessage_LegacySessionIdAliasDelivers_HandlerLevel(t *testing.T) 
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotEmpty(t, resp.Result.Content)
-	assert.NotContains(t, resp.Result.Content[0].Text, "Error:", "legacy alias resolves and delivers")
-	require.Eventually(t, func() bool { return len(f.sentFor(target)) == 1 }, 5*time.Second, 50*time.Millisecond)
+	assert.Contains(t, resp.Result.Content[0].Text, "destination", "the retired alias is ignored: the refusal names destination")
+	assert.Empty(t, f.sentFor(target), "nothing delivers through the retired alias")
 }
 
 // --- structuredContent twin (#1849 best-practices pass, MCP 2026-07-28) --
@@ -2393,19 +2395,18 @@ func marshalParams(t *testing.T, m map[string]any) json.RawMessage {
 
 // --- argStr/argBool presence semantics + empty-destination precedence --
 
-// The legacy snake alias resolves ONLY when the camel key is absent
-// (presence semantics, r2 review finding 2): an explicitly-empty
-// camel value is authoritative and must refuse — never silently fall
-// through to the alias (the silent-precedence class).
+// camelCase-only catalog (the one-release snake_case fallback is
+// retired): a snake_case key is IGNORED — it reads as absent, so a
+// required argument refuses with its own camelCase "…is required".
 func TestArgStrPresenceSemantics(t *testing.T) {
-	// camel present + empty -> authoritative empty, no fallback
+	// camel present + empty -> authoritative empty
 	assert.Equal(t, "", argStr(map[string]any{"sessionId": "", "session_id": "ses-real"}, "sessionId"))
 	// camel present + valued -> wins
 	assert.Equal(t, "ses-a", argStr(map[string]any{"sessionId": "ses-a", "session_id": "ses-b"}, "sessionId"))
-	// camel absent -> alias resolves
-	assert.Equal(t, "ses-b", argStr(map[string]any{"session_id": "ses-b"}, "sessionId"))
-	// camel present with WRONG TYPE -> falls through to the alias
-	assert.Equal(t, "ses-b", argStr(map[string]any{"sessionId": 42, "session_id": "ses-b"}, "sessionId"))
+	// snake only -> ignored
+	assert.Equal(t, "", argStr(map[string]any{"session_id": "ses-b"}, "sessionId"))
+	// camel present with WRONG TYPE -> "", never the snake key
+	assert.Equal(t, "", argStr(map[string]any{"sessionId": 42, "session_id": "ses-b"}, "sessionId"))
 	// neither -> ""
 	assert.Equal(t, "", argStr(map[string]any{}, "sessionId"))
 }
@@ -2413,12 +2414,31 @@ func TestArgStrPresenceSemantics(t *testing.T) {
 func TestArgBoolPresenceSemantics(t *testing.T) {
 	v, ok := argBool(map[string]any{"includeArchived": false, "include_archived": true}, "includeArchived")
 	assert.True(t, ok)
-	assert.False(t, v, "explicit camel false wins over the alias")
-	v, ok = argBool(map[string]any{"include_archived": true}, "includeArchived")
-	assert.True(t, ok)
-	assert.True(t, v, "alias resolves on camel absence")
+	assert.False(t, v, "explicit camel false wins")
+	_, ok = argBool(map[string]any{"include_archived": true}, "includeArchived")
+	assert.False(t, ok, "a snake-only key is ignored (reads as absent)")
 	_, ok = argBool(map[string]any{}, "includeArchived")
 	assert.False(t, ok)
+	_, ok = argSlice(map[string]any{"session_ids": []any{"ses-1"}}, "sessionIds")
+	assert.False(t, ok, "argSlice ignores snake keys too")
+}
+
+// TestMCPCatalog_SnakeCaseArgRefusedAsRequired: dispatch-level pin of
+// the camelCase-only catalog — a model replaying a retired snake_case
+// spelling gets the required-argument refusal naming the camelCase key
+// (never a silent resolution).
+func TestMCPCatalog_SnakeCaseArgRefusedAsRequired(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("snake")
+	withAgentServer(t, f.handler(t))
+	_, err := callMCPTool(context.Background(), mcpTestPassword, "session_read", map[string]any{"session_id": s1})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sessionId is required")
+	_, err = callMCPTool(context.Background(), mcpTestPassword, "send_message", map[string]any{
+		"session_id": s1, "message": "hi", "lsp_injected_session": s1,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "destination")
 }
 
 // Handler level: {"destination":"", "session_id":X} refuses — the
@@ -2733,7 +2753,7 @@ func TestMCPHandler_SendMessageFullStack(t *testing.T) {
 	params, _ := json.Marshal(map[string]any{
 		"name": "send_message",
 		"arguments": map[string]any{
-			"session_id":           s1,
+			"destination":          s1,
 			"message":              "pivot to the fallback design",
 			"lsp_injected_session": caller, // the plugin's injection, as it arrives on the wire
 		},
@@ -2803,7 +2823,7 @@ func TestMCPHandler_AbortSessionFullStack(t *testing.T) {
 
 	params, _ := json.Marshal(map[string]any{
 		"name":      "abort_session",
-		"arguments": map[string]any{"session_id": s1},
+		"arguments": map[string]any{"sessionId": s1},
 	})
 	req := mcpRequest{JSONRPC: "2.0", ID: 12, Method: "tools/call", Params: params}
 	body, _ := json.Marshal(req)

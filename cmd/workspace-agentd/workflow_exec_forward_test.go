@@ -13,7 +13,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,12 +108,7 @@ func TestWorkflowExecute_ScriptForwardMapsFailureLoudly(t *testing.T) {
 // terminal script_env_unavailable naming the control socket — the
 // #1878 silent-delivered class, closed.
 func TestWorkflowExecute_ScriptForwardTransportFailureLoud(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := refusedTCPAddr(t)
 	fwd := (&controlClient{addr: addr, timeout: 500 * time.Millisecond, version: controlProtocolVersion}).ScriptExec
 
 	body := `{"nodeId":"s1","nodeType":"script","spec":{"language":"python","handler":"def handler(input):\n    return {}"},"input":{}}`

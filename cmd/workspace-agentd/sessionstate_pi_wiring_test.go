@@ -730,14 +730,11 @@ func TestPiNotifierWakeDelivers(t *testing.T) {
 func TestPiAuthorityDegradedGateTyped503(t *testing.T) {
 	withTestLogger(t)
 	// A seam pointed at a DEAD bridge: every store read fails.
-	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	dead.Close() // unreachable from here on
+	deadURL := "http://" + refusedTCPAddr(t) // unreachable from here on
 
 	t.Setenv("AGENTD_HARNESS", "pi")
 	old := agentAddrAtomic.Load().(string)
-	agentAddrAtomic.Store(dead.URL)
+	agentAddrAtomic.Store(deadURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", filepath.Join(t.TempDir(), "platform"))
 
