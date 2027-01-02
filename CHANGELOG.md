@@ -53,6 +53,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Ops change, for the cluster side to apply: route the lines to Loki as `{app="agentd", stream="tool-net"}` (a Vector `route` transform plus a second `loki` sink), pin 30-day retention with `retention_stream`, and add a Loki ingress CiliumNetworkPolicy. Access stays admin-only (cluster-admin port-forward).
   - Docs: `docs/operator/tool-network-audit.md` (fields, limits, the exact ops diff, and the incident-response procedure with the LogQL to trace a DNS/GuardDuty finding to a session).
   - Tests: `pkg/agentd/toolnet` (per tool type: host extracted, with query, body, header and prompt absent; 50 shell-parse cases; dedupe, rate limit, and failing/blocking/panicking sinks) and `cmd/workspace-agentd/tool_net_audit_test.go` (through the real opencode and pi parsers and the authority; a stuck or broken sink leaves the fanout at full speed; after a real slow-consumer drop the audit resubscribes, counts the drop, and keeps auditing). MCP shell tools are parsed under every naming form, including opencode's `<server>_bash`.
+
+### Fixed
+
+- Canceling a workflow run is now final (coverage audit L1). The run status
+  write had no state guard, so a run canceled through
+  `POST /runs/:runId/cancel` while its last node was executing was then
+  overwritten to `succeeded` (or `failed`) by the reconciler. The reverse
+  race was also possible: a cancel that read `running` overwrote a success
+  that committed just after the read. Terminal statuses (`succeeded`,
+  `failed`, `canceled`, `timed_out`) are now absorbing: the store refuses
+  any status write to a terminal run, and the first terminal outcome stands.
+  The cancel API answers 409 when it loses that race. A run canceled mid-run
+  no longer marks its trigger fire `delivered`/`failed`, resets the trigger's
+  failure count, or counts toward its auto-disable threshold.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added
@@ -245,6 +260,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reddens the pins 20/20. A run counts RED only when the pins asserted;
   a mutant that fails to build fails the matrix instead
   (`scripts/model_stamp_order_mutation_matrix_script_test.go`).
+- **Tests: three `cmd/workspace-agentd` flakes on slow self-hosted runners** (tsk-rainy-cliff-masks). Test-only changes.
+  - `TestSuperviseOpencode_OpenCodeOverlayMatch_SpawnsOverlayNotPath` gave the supervisor 10s to shut down, but its shutdown waits up to 10s for the writeback flush (`shutdownFlushWait`). On a busy disk the test failed, and its cleanup then called `cmd.Wait()` a second time while the shutdown goroutine was still waiting, which is a data race. The new `startSupervisorProcess` helper makes one goroutine the only caller of `Wait`. Every other wait reads its done channel and fails as soon as the supervisor exits, with a 90s bound only as a hang guard. `TestSuperviseOpencode_BothOverlaysVerified_SupervisorServes` uses the same helper.
+  - `TestMCPCompact_PiHarness_FastCommandsKeepProbeBudget` failed with `TempDir RemoveAll cleanup: directory not empty`. The budget check itself was never at risk (80ms budget, answer held for at least 400ms). The cause was that `piSeamFixture` never stopped the fake pi children it spawned, so a child still booting or answering wrote into the fixture while the temp dir was being removed. The fixture now shuts down the policy's children before the temp dir is removed. This applies to every seam test that uses the fixture.
+  - `TestProcVitalsGatherer_RefusedAfterBootGraceIsHung` and 30 other tests dialed a port they had just freed (a closed `net.Listen` listener, a closed `httptest` server, or an unbound `freeTCPPort`) and expected the dial to be refused. Under `go test ./...` another process can take the freed port in between. The new `refusedTCPAddr` helper keeps the port bound by a socket that never listens, so connections are always refused and nothing else can bind it. It also checks that the dial is refused.
+  - Found during the sweep's stress runs (1 failure in 200): `TestWatchdogRespawnBootWindow_NeverKills_RealSubprocess` sent exactly ten ticks and expected ten failures. On a slow runner the 40ms boot probe can time out before the fake's one healthy answer is served. That answer then lands on a later tick and resets the count, so ten ticks give nine failures. The test now keeps ticking until ten failures are recorded. Every extra tick still falls inside the frozen boot grace.
+  - Also found by the stress runs: the sidecar integration harness (`newSidecarIntegrationHarness`) let `buildSidecarDeps` start the upload-staging sweeper with a background context whenever `/sandbox-runtime` exists, which it does in a dev workspace but not on a CI runner. The leaked goroutine's 10-minute tick read the clock seam while a later `manualClock` test swapped it, which `-race` reports in long runs. The harness now points the staging path at a directory that doesn't exist, the same condition a CI runner has, so the sweeper never starts.
 
 - **An answered question came back after every restart, and then could
   not be dismissed** (tsk-granite-diagram-loses). The owner's "Board
@@ -485,6 +506,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and telling it to stop (the story was re-queued). New TLA+ model
   `StaleLeaseReap.tla` with the counterexample regression
   `NEG_ReapAfterHeartbeat`.
+- **Board, adopting an orphaned project now fully releases dead claims and
+  refuses a live reviewer claim** (tsk-solvent-hammer-upholds, code dive
+  2026-12-31). AdoptProject's force-clear of expired claims only cleared
+  the token and assignee, so the backlog row kept its lease, typed wait
+  (an event-wait could outlive its claim), persona provenance, nudge
+  ladder and attempts flag, and `stage_entered_at` was not stamped. Its
+  live-claim guard only checked in_progress, so a live in_review reviewer
+  claim was adopted past instead of refused (design 0078 §C2 refuses any
+  unexpired claim). Now:
+  - the guard refuses unexpired claims on in_progress AND in_review;
+  - an expired in_progress claim returns to backlog with every claim
+    column cleared and `stage_entered_at` stamped; an expired in_review
+    claim clears in place (the row stays in_review, unclaimed, with
+    `implementer_session` kept for the bounce); a pending_input row is a
+    human wait and carries through untouched;
+  - every claim-clearing UPDATE in `pkg/board` (25 sites) now uses one of
+    three named fragments in `pkg/board/claim_release.go`:
+    `claimReleaseSQL` (both identities cleared),
+    `claimReleaseKeepImplementerSQL` (review affinity kept) and
+    `claimEndSQL` (identity kept: forward exits to in_review/done). The
+    file documents which variant applies where. Sites that missed the
+    typed wait or nudge ladder (the throttle requeue, the RC done write,
+    salvage, rearm) now clear them too; every mint resets them anyway;
+  - `TestScan_ClaimClearsUseReleaseFragments` fails on any raw
+    `claim_token=NULL` / `lease_expires_at=NULL` outside
+    `claim_release.go`.
 - **Refresh compute never shrinks a workspace** (tsk-level-keystone-wiggles).
   Refresh compute re-applied the instance resource defaults to every workspace
   without the `llmsafespaces.dev/custom-resources` marker, so a workspace sized
@@ -658,6 +705,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   released without a strike. A reviewer without a wait is reaped as before.
   `SprintBoard.tla` models the reviewer event-wait and adds the must-fail
   `NEG_ReviewerEventWaitReaped`.
+
+### Removed
+- **API, the unwired auth/validation middleware in `api/internal/middleware`**
+  (tsk-arctic-cipher-notices). `middleware.AuthMiddleware`, `AuthConfig`,
+  `DefaultAuthConfig`, `AuthorizationMiddleware`, `RequirePermissions`,
+  `ValidationMiddleware`, `ValidateRequest`, `ValidationConfig` and their
+  helpers had no production callers. The router authenticates through the
+  auth service's `AuthMiddleware()` and authorizes through `AdminGuard`, the
+  org guards and `WorkspaceAccessMiddleware`. The deleted copy had its own
+  skip-path list and a permission model that nothing enforced, and the
+  package README told contributors to use it. The README now documents the
+  live stack, and the repolint deleted-symbols gate fails if any of these
+  names comes back. The org permission matrix test, which exercises the live
+  guards, moves to `tests/org_permission_matrix_test.go`.
 
 ### Added
 

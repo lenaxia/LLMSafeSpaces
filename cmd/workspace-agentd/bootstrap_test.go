@@ -139,14 +139,11 @@ func TestRunBootstrapCommand_NetworkError_Degrades(t *testing.T) {
 	outPath := filepath.Join(dir, "secrets.json")
 	tokenPath := writeBootstrapToken(t, dir)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	srv.Close() // close immediately → network error
+	deadURL := "http://" + refusedTCPAddr(t) // refused → network error
 
 	code := runBootstrap([]string{
 		"--workspace-id", "ws-net",
-		"--api-url", srv.URL,
+		"--api-url", deadURL,
 		"--token-file", tokenPath,
 		"--out", outPath,
 	})
@@ -486,13 +483,12 @@ func TestRunBootstrapCommand_EmptyBatchWriteFailure_IsLoud(t *testing.T) {
 
 	// API down (closed port) so bootstrap takes the degrade path that
 	// calls writeEmptySecrets; the blocker makes that write fail.
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	closedURL := "http://" + refusedTCPAddr(t)
 
 	var stderr bytes.Buffer
 	code := runBootstrapCommand([]string{
 		"--workspace-id", "ws",
-		"--api-url", closed.URL,
+		"--api-url", closedURL,
 		"--token-file", token,
 		"--out", out,
 	}, io.Discard, &stderr)

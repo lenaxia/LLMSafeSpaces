@@ -6,9 +6,9 @@ This document provides detailed technical specifications for all middleware comp
 
 1. [Core Middlewares](#core-middlewares)
    - [Authentication](#authentication-middleware)
-   - [Authorization](#authorization-middleware)
+   - [Authorization Guards](#authorization-guards)
    - [Rate Limiting](#rate-limiting-middleware)
-   - [Request Validation](#request-validation-middleware)
+   - [Request Validation](#request-validation)
    - [Error Handling](#error-handling-middleware)
    - [Logging](#logging-middleware)
 
@@ -32,52 +32,60 @@ This document provides detailed technical specifications for all middleware comp
 ## Core Middlewares
 
 ### Authentication Middleware
-**File**: `auth.go`  
-**Purpose**: Handles API key/token authentication and user context propagation  
-**Key Features**:
-- Multiple token sources (Header, Cookie, Query param)
-- Role-based path exemptions
-- Contextual logging with user ID
-- Token validation via AuthService interface
+**File**: `api/internal/services/auth/auth.go` (not this package)
+**Purpose**: Authenticates the caller and populates the request context
 
-**Configuration** (`AuthConfig` struct):
+Authentication is a method on the auth service, reached through
+`interfaces.AuthService` (`api/internal/interfaces/interfaces.go`). This
+package has no authentication middleware of its own: the old
+package-level `middleware.AuthMiddleware` / `AuthConfig` copy was never
+wired into the router and has been deleted (the repolint deleted-symbols
+gate stops it from coming back).
+
+- `services.GetAuth().AuthMiddleware()`: the required-auth gate. It reads
+  a Bearer token from `Authorization` or the session cookie
+  (`cfg.Auth.CookieName`, default `lsp_session`) and validates it as a JWT or
+  an API key. On success it sets `userID`, `sessionID`, `userRole`,
+  `jwt_signing_key_index` (and `jwt_signing_key` / `jwt_exp_unix` when
+  available). It aborts with 401 if the token is missing, invalid or
+  revoked, or the user is suspended or deleted, and with 503 if the user
+  row cannot be read (fail closed).
+- `services.GetAuth().OptionalAuthMiddleware()`: the same token handling,
+  but it never aborts. Context keys are set only for a valid, non-suspended
+  caller. Handlers behind it must handle a missing `userID` themselves.
+
+There are no skip paths. Public routes are simply mounted on groups that
+do not use the middleware.
+
+**Usage** (see `api/internal/server/router.go`):
 ```go
-type AuthConfig struct {
-  HeaderName       string   // Authorization header name
-  QueryParamName   string   // URL query parameter name
-  CookieName       string   // Cookie name
-  TokenType        string   // Expected token prefix (e.g., "Bearer")
-  SkipPaths        []string // Paths to exclude
-  SkipPathPrefixes []string // Path prefixes to exclude
-}
+g := router.Group("/api/v1/workspaces")
+g.Use(services.GetAuth().AuthMiddleware())
 ```
+
+### Authorization Guards
+Authorization is a set of route guards. Each one runs **after**
+`AuthMiddleware()` and reads the context keys it set. There is no
+permission-string model (`RequirePermissions` / `AuthorizationMiddleware`
+were never enforced and have been deleted).
+
+| Guard | File | Check | Denial |
+|-------|------|-------|--------|
+| `AdminGuard()` | `admin_guard.go` | platform admin (`userRole == "admin"`) | 404, which hides that the route exists |
+| `OrgMemberGuard(store)` | `org_guard.go` | caller is a member of org `:id` | 401 / 403 |
+| `OrgAdminGuard(store)` | `org_guard.go` | caller is an admin of org `:id` | 401 / 403 |
+| `FeatureGuard(reader, feature)` | `feature_guard.go` | org `:id`'s plan includes `feature` (must follow an org guard) | 402 |
+| `WorkspaceAccessMiddleware(svc)` | `workspace_access.go` | ownership of workspace `:id` (design 0041); stores the resolved metadata in the request context | 401 / 403 / 404 |
 
 **Usage**:
 ```go
-router.Use(middleware.AuthMiddleware(authService, logger, middleware.AuthConfig{
-  TokenType: "APIKey",
-  SkipPaths: []string{"/public"},
-}))
-```
+admin := router.Group("/api/v1/admin/usage")
+admin.Use(services.GetAuth().AuthMiddleware())
+admin.Use(middleware.AdminGuard())
 
-### Authorization Middleware
-**File**: `auth.go`  
-**Purpose**: Implements RBAC and resource-based access control  
-**Key Features**:
-- Permission/role requirements
-- Resource ownership checks
-- Integration with AuthService interface
-
-**Methods**:
-- `RequirePermissions(perms ...string)`
-- `RequireRoles(roles ...string)`
-
-**Usage**:
-```go
-router.GET("/admin", 
-  middleware.RequirePermissions("admin:read"),
-  adminHandler,
-)
+orgAdmin := router.Group("/api/v1/orgs/:id")
+orgAdmin.Use(services.GetAuth().AuthMiddleware())
+orgAdmin.Use(middleware.OrgAdminGuard(orgsHandler))
 ```
 
 ### Rate Limiting Middleware
@@ -106,27 +114,11 @@ type RateLimitConfig struct {
 - `X-RateLimit-Remaining`
 - `X-RateLimit-Reset`
 
-### Request Validation Middleware
-**File**: `validation.go`  
-**Purpose**: Validates request bodies against struct definitions  
-**Features**:
-- Automatic JSON validation
-- Custom validation rules
-- Sensitive data masking
-- Multi-source validation (body, query, params)
-
-**Validation Tags**:
-```go
-type Request struct {
-  Email    string `json:"email" validate:"required,email"`
-  Password string `json:"password" validate:"required,min=8"`
-}
-```
-
-**Custom Validators**:
-- `nohtml` - Disallow HTML tags
-- `iso8601` - Validate datetime format
-- `alphanum_space` - Only allow alphanumeric + spaces
+### Request Validation
+There is no validation middleware. Handlers bind and validate request
+bodies themselves with `c.ShouldBindJSON(&req)` and gin's `binding:` struct
+tags, and report failures through `bindingErrorResponse` /
+`bindingErrorMessage` (`api/internal/handlers/binding_errors.go`).
 
 ### Error Handling Middleware
 **File**: `error_handler.go`  
@@ -304,10 +296,10 @@ type RecoveryConfig struct {
 2. Security Headers
 3. Tracing/Request ID
 4. Logging
-5. Auth
-6. Rate Limiting
-7. Validation
-8. Business Logic
+5. Auth (`services.GetAuth().AuthMiddleware()`, per route group)
+6. Authorization guards (`AdminGuard`, org guards, `WorkspaceAccessMiddleware`)
+7. Rate Limiting
+8. Business Logic (handler-side binding/validation)
 
 **Example Chain**:
 ```go
@@ -316,9 +308,9 @@ router.Use(
   middleware.SecurityMiddleware(logger),
   middleware.TracingMiddleware(logger),
   middleware.LoggingMiddleware(logger),
-  middleware.AuthMiddleware(authService, logger),
-  middleware.RateLimitMiddleware(limiter, logger, config),
 )
+api := router.Group("/api/v1/...")
+api.Use(services.GetAuth().AuthMiddleware())
 ```
 
 ---
@@ -329,9 +321,9 @@ router.Use(
 graph TD
     A[Request ID] --> B[Logging]
     B --> C[Auth]
-    C --> D[Rate Limiting]
-    D --> E[Validation]
-    E --> F[Business Logic]
+    C --> G2[Authorization Guards]
+    G2 --> D[Rate Limiting]
+    D --> F[Business Logic]
     G[Error Handler] --> H[Recovery]
     I[Metrics] --> J[Monitoring]
     K[Tracing] --> L[Observability]
