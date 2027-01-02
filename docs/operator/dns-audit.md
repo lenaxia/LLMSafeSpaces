@@ -133,7 +133,7 @@ Rollback, in reverse order: set `dnsAudit.enabled: false` (DNS no longer goes th
 
 ## Verify
 
-In CI, the kind + Cilium sandbox e2e (`scripts/workspace-egress-sandbox-e2e.sh`, workflow `workspace-egress-sandbox-e2e.yml`) installs Cilium with the shipped `cilium-hubble-export.values.yaml`, applies the chart's egress NetworkPolicy with the audit CNP, and requires (1) a query and a REFUSED rebind answer from a workspace pod in the node's export file, stamped `k8s:llmsafespaces.dev/workspace=<id>`, and (2) every internal target still closed with the audit CNP on (it widens nothing). The CloudWatch leg needs the real account, so on a live cluster:
+In CI, the kind + Cilium sandbox e2e (`scripts/workspace-egress-sandbox-e2e.sh`, workflow `workspace-egress-sandbox-e2e.yml`) installs Cilium with the shipped `cilium-hubble-export.values.yaml`, applies the chart's egress NetworkPolicy with the audit CNP, and requires (1) a query and a REFUSED rebind answer (the synthetic `169.254.169.254.<nonce>.rebind.invalid`, refused for its decimal address spelling) from a workspace pod in the node's export file, stamped `k8s:llmsafespaces.dev/workspace=<id>`, and (2) every internal target still closed with the audit CNP on (it widens nothing). The CloudWatch leg needs the real account, so on a live cluster:
 
 After the ops change reconciles, and after every Cilium or Vector upgrade, run this as a platform admin with a cluster-admin context and the admin AWS role:
 
@@ -155,6 +155,16 @@ The kind-based CI cannot run this check: it uses kindnet, not Cilium. CI runs:
 - the pipeline's VRL unit tests through the real `vector` binary
 - label parity with the controller (`controller/internal/workspace/dns_audit_labels_test.go`)
 - hermetic tests of both scripts (`hack/dns-audit/*_test.go`)
+
+## No real rebind names in runnable code
+
+GuardDuty flagged PROD nodes looking up a real wildcard-DNS rebind name. So `repolint` (`pkg/repolint/rebind_names.go`, run in pre-commit and CI) fails when a name under any zone in `workspaceDNS.rebindZones` (or `nip.io`, `sslip.io`, `xip.io`) appears in `.github/`, `hack/`, `scripts/`, `docs/runbooks/`, `deploy/`, or any test file (`*_test.go`, `*.test.*`, `testdata/`). Bare zone names are fine; names are not. Use the reserved `.invalid` TLD (`169.254.169.254.rebind.invalid`): the workspace resolver refuses the decimal spelling in every zone, and `.invalid` never resolves anywhere.
+
+The one exemption is `scripts/workspace-egress-sandbox-e2e.sh`, which must show the real zones are REFUSED by the in-cluster resolver. The same check pins that it stays confined:
+- it creates its own kind cluster and refuses to run unless the kubectl context is `kind-<cluster>`;
+- only workflows invoke it, never another script;
+- every job that runs it uses a literal GitHub-hosted `ubuntu-NN.NN` runner, never self-hosted, ARC, or an expression;
+- those jobs have no deployment environment, no cloud credentials and no kubeconfig secret.
 
 ## Limitations
 

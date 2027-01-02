@@ -12,7 +12,7 @@ The DNS log shows what users browse. Use it only for this investigation, and rec
 
 From the GuardDuty console or `aws guardduty get-findings`, take:
 
-- **name:** `service.action.dnsRequestAction.domain` (e.g. `169.254.169.254.nip.io`, `manhwahub.to`)
+- **name:** `service.action.dnsRequestAction.domain` (e.g. an IMDS rebind name, `169.254.169.254` written under a wildcard-DNS zone such as nip.io, or `manhwahub.to`). Don't resolve the name to check it, from a workstation or the cluster: that is itself a lookup GuardDuty flags. Trace it through the audit log. Repo rule: no real wildcard-DNS name appears in a runbook, script, workflow or test (`repolint` "rebind names"); examples use the reserved `.invalid` TLD.
 - **time:** `service.eventFirstSeen`, plus `eventLastSeen` and `count` if it repeated
 - **node:** `resource.instanceDetails.instanceId`. A pod on that node, or CoreDNS on that node, made the query.
 
@@ -95,6 +95,6 @@ Set the time range to the window from step 2. Session ids in agentd and opencode
 ## 5. Act and record
 
 - **Accidental** (an agent following a link, a dependency's telemetry host): note it and close the finding with the workspace and session ids.
-- **Probe or abuse** (IMDS rebind names like `169.254.169.254.nip.io`, repeated internal-range names, C&C domains): suspend the workspace (admin API), keep the PVC, and follow the abuse process with the owner from step 3.
+- **Probe or abuse** (IMDS rebind names, i.e. `169.254.169.254` or another internal address under a wildcard-DNS zone, repeated internal-range names, C&C domains): suspend the workspace (admin API), keep the PVC, and follow the abuse process with the owner from step 3.
 - Record in the incident: finding id, name, time, workspace id, pod, owner, session id, the tool call, and the action taken.
 - If step 2 found nothing and the audit was on, check the pipeline with `hack/dns-audit/e2e-verify.sh` ([Verify](../operator/dns-audit.md#verify)). A silent pipeline also raises the `llmsafespaces-workspace-dns-audit-silent` alarm.

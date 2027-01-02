@@ -95,6 +95,10 @@ nodes:
 EOF
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 kind create cluster --name "$CLUSTER" --config "$WORK/kind.yaml" --wait 0s
+# Prod guard (pkg/repolint rebind_names.go): this script queries real
+# wildcard-DNS rebind names to prove the resolver REFUSES them, so it
+# must only ever talk to the kind cluster it just created.
+[[ "$(kubectl config current-context)" == "kind-${CLUSTER}" ]] || die "kubectl context is not kind-${CLUSTER}; refusing to probe"
 
 log "installing Cilium $CILIUM_VERSION (kubeProxyReplacement=true, as in prod)"
 helm repo add cilium https://helm.cilium.io >/dev/null 2>&1 || true
@@ -382,21 +386,25 @@ done
 log "DNS audit: exporter + audit CNP"
 kubectl apply -f "$WORK/mode-audit.yaml"
 NONCE="dns-audit-e2e-$(date +%s)-$RANDOM"
+# Synthetic rebind name (reserved .invalid TLD, never resolvable): the
+# resolver refuses the decimal 169.254.169.254 spelling in every zone, so
+# the REFUSED answer is logged without a real wildcard-DNS name.
+REBIND_SYNTH="169.254.169.254.${NONCE}.rebind.invalid"
 CILIUM_WS="$(kubectl -n kube-system get pods -l k8s-app=cilium --field-selector "spec.nodeName=${WORKER}" -o jsonpath='{.items[0].metadata.name}')"
 export_grep() { kubectl -n kube-system exec "$CILIUM_WS" -c cilium-agent -- sh -c "grep -h '$1' /var/run/cilium/hubble/events*.log 2>/dev/null" || true; }
 got_q="" got_r=""
 for _ in $(seq 1 30); do
   dns_status "$NONCE.example.com" >/dev/null
-  dns_status 169.254.169.254.nip.io >/dev/null
+  dns_status "$REBIND_SYNTH" >/dev/null
   got_q="$(export_grep "$NONCE" | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | head -n 1)"
-  got_r="$(export_grep '169.254.169.254.nip.io' | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | grep -E '"rcode": ?5' | head -n 1)"
+  got_r="$(export_grep "$REBIND_SYNTH" | grep -F 'k8s:llmsafespaces.dev/workspace=ws' | grep -E '"rcode": ?5' | head -n 1)"
   [[ -n "$got_q" && -n "$got_r" ]] && break
   sleep 2
 done
 [[ -n "$got_q" ]] && log "  ok   audit: $NONCE.example.com exported with workspace ws" \
   || FAILS+=("audit: no Hubble export line for $NONCE.example.com with k8s:llmsafespaces.dev/workspace=ws on ${CILIUM_WS}")
-[[ -n "$got_r" ]] && log "  ok   audit: REFUSED 169.254.169.254.nip.io answer exported with workspace ws" \
-  || FAILS+=("audit: no REFUSED (rcode 5) export line for 169.254.169.254.nip.io with workspace ws")
+[[ -n "$got_r" ]] && log "  ok   audit: REFUSED $REBIND_SYNTH answer exported with workspace ws" \
+  || FAILS+=("audit: no REFUSED (rcode 5) export line for $REBIND_SYNTH with workspace ws")
 kubectl delete -f "$WORK/mode-audit.yaml" --wait=true
 sleep 5
 # The widening check: run_mode applies the same file (the chart's egress

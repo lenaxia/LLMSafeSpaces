@@ -147,7 +147,7 @@ tests:
       - insert_at: dns_audit
         type: log
         log_fields:
-          message: '{"flow":{"time":"2027-01-02T20:41:07.123456789Z","verdict":"FORWARDED","IP":{"source":"10.42.7.19","destination":"10.42.4.229","ipVersion":"IPv4"},"l4":{"UDP":{"source_port":41234,"destination_port":53}},"source":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:io.kubernetes.pod.namespace=llmsafespaces","k8s:llmsafespaces.dev/owner-user=u-123","k8s:llmsafespaces.dev/tenant=u-123","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"destination":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"REQUEST","dns":{"query":"169.254.169.254.nip.io.","qtypes":["A"]}},"is_reply":false},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","time":"2027-01-02T20:41:07.123456789Z"}'
+          message: '{"flow":{"time":"2027-01-02T20:41:07.123456789Z","verdict":"FORWARDED","IP":{"source":"10.42.7.19","destination":"10.42.4.229","ipVersion":"IPv4"},"l4":{"UDP":{"source_port":41234,"destination_port":53}},"source":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:io.kubernetes.pod.namespace=llmsafespaces","k8s:llmsafespaces.dev/owner-user=u-123","k8s:llmsafespaces.dev/tenant=u-123","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"destination":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"REQUEST","dns":{"query":"169.254.169.254.rebind.invalid.","qtypes":["A"]}},"is_reply":false},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","time":"2027-01-02T20:41:07.123456789Z"}'
     outputs:
       - extract_from: dns_audit
         conditions:
@@ -159,7 +159,7 @@ tests:
               assert_eq!(.pod, "6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2")
               assert_eq!(.pod_ip, "10.42.7.19")
               assert_eq!(.resolver, "kube-system/coredns-5d8f7c9b6-abcde")
-              assert_eq!(.qname, "169.254.169.254.nip.io.")
+              assert_eq!(.qname, "169.254.169.254.rebind.invalid.")
               assert_eq!(.qtypes, ["A"])
               assert_eq!(.node, "ip-10-42-7-5.us-west-2.compute.internal")
               assert_eq!(.stream, "ip-10-42-7-5.us-west-2.compute.internal")
@@ -171,7 +171,7 @@ tests:
       - insert_at: dns_audit
         type: log
         log_fields:
-          message: '{"flow":{"time":"2027-01-02T20:41:07.125Z","verdict":"FORWARDED","IP":{"source":"10.42.4.229","destination":"10.42.7.19","ipVersion":"IPv4"},"source":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"destination":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"RESPONSE","dns":{"query":"169.254.169.254.nip.io.","ips":["169.254.169.254"],"ttl":3600,"rcode":0,"qtypes":["A"],"rrtypes":["A"]}},"is_reply":true}}'
+          message: '{"flow":{"time":"2027-01-02T20:41:07.125Z","verdict":"FORWARDED","IP":{"source":"10.42.4.229","destination":"10.42.7.19","ipVersion":"IPv4"},"source":{"namespace":"kube-system","labels":["k8s:io.kubernetes.pod.namespace=kube-system","k8s:k8s-app=kube-dns"],"pod_name":"coredns-5d8f7c9b6-abcde"},"destination":{"namespace":"llmsafespaces","labels":["k8s:app=llmsafespaces","k8s:component=workspace","k8s:llmsafespaces.dev/workspace=6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b"],"pod_name":"6f1c2b7e-0d4a-4a52-9b8e-3f0c1d2e4a5b-8c1d2"},"node_name":"ip-10-42-7-5.us-west-2.compute.internal","l7":{"type":"RESPONSE","dns":{"query":"169.254.169.254.rebind.invalid.","ips":["169.254.169.254"],"ttl":3600,"rcode":0,"qtypes":["A"],"rrtypes":["A"]}},"is_reply":true}}'
     outputs:
       - extract_from: dns_audit
         conditions:

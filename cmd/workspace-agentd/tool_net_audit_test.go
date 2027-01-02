@@ -145,7 +145,7 @@ func TestToolNetAudit_Opencode(t *testing.T) {
 	a.Ingest(ocToolPart("call_f", "webfetch", "completed", fetchIn))
 	a.Ingest(ocToolPart("call_f", "webfetch", "completed", fetchIn)) // re-delivered
 	a.Ingest(ocToolPart("call_b", "bash", "error", map[string]any{
-		"command":     `curl -sS -H "Authorization: Bearer SECRETHEADER" -d 'SECRETBODY' "http://169.254.169.254.nip.io/private/x?token=SECRETQUERY"`, // gitleaks:allow — a planted fake header the redaction test asserts is absent
+		"command":     `curl -sS -H "Authorization: Bearer SECRETHEADER" -d 'SECRETBODY' "http://169.254.169.254.rebind.invalid/private/x?token=SECRETQUERY"`, // gitleaks:allow — a planted fake header the redaction test asserts is absent
 		"description": "SECRETPROMPT",
 	}))
 	a.Ingest(ocToolPart("call_m", "fetch_fetch", "completed", map[string]any{"url": "https://docs.example.com/private/"}))
@@ -177,7 +177,7 @@ func TestToolNetAudit_Opencode(t *testing.T) {
 
 	b := byTool["bash"]
 	require.NotNil(t, b)
-	assert.Equal(t, "169.254.169.254.nip.io", b["host"])
+	assert.Equal(t, "169.254.169.254.rebind.invalid", b["host"])
 	assert.Equal(t, "error", b["result"])
 	assert.Equal(t, "shell", b["kind"])
 

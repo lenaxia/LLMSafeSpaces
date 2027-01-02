@@ -155,6 +155,7 @@ func main() {
 	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
 	failures += runMergeConflictMarkers(root)
+	failures += runRebindNames(root)
 	failures += runChangelogDuplicateHeadings(root)
 	failures += runChangelogDuplicateHeaders(root)
 	failures += runHarnessBehaviorCoverage(root)
@@ -541,6 +542,25 @@ func runMergeConflictMarkers(root string) int {
 		return 1
 	}
 	fmt.Println("ok    no unresolved merge-conflict markers in the shared ledgers")
+	return 0
+}
+
+// runRebindNames fails when a wildcard-DNS rebind name (a name under any
+// workspaceDNS.rebindZones zone) appears in a workflow, script, runbook,
+// deploy file or test, or when the one exempt kind-only e2e could reach
+// prod (thread 149 hard rule after the GuardDuty PROD rebind lookups).
+// See pkg/repolint/rebind_names.go.
+func runRebindNames(root string) int {
+	rep, err := repolint.RebindNamesCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  rebind-names check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  rebind-names check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    " + strings.TrimPrefix(rep.String(), "ok: "))
 	return 0
 }
 
