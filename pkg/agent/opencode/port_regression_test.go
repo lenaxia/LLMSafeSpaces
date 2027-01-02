@@ -87,8 +87,6 @@ var portRoutes = []portRoute{
 		wireChanged: "request {id: per_…, action, resources[], save[], source} — permission→action, patterns→resources, always→save; global list at /api/permission/request"},
 	{v1Method: "POST", v1Path: "/permission/{id}/reply", v2Method: "POST", v2Path: "/api/session/{sessionID}/permission/{requestID}/reply",
 		wireChanged: "reply key renamed decision (once|always|reject — values identical)"},
-	{v1Method: "GET", v1Path: "/provider", v2Method: "GET", v2Path: "/api/provider",
-		wireChanged: "{location, data:[Provider.Info]} (the 1.19.5 route merge, completed)"},
 	{v1Method: "PATCH", v1Path: "/global/config", v2Method: "PATCH", v2Path: "/api/experimental/config",
 		wireChanged: "read side GET /api/config (normalized documents); the write route is experimental"},
 	{v1Method: "GET", v1Path: "/global/health", v2Method: "GET", v2Path: "/api/info",
