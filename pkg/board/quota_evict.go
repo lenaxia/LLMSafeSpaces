@@ -94,9 +94,7 @@ func (s *Service) evictQuotaSurplusOnce(ctx context.Context, tx pgx.Tx, workspac
 	var id string
 	err = tx.QueryRow(ctx, `
 		UPDATE tasks SET
-			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
-			wait_on=NULL, wait_reason=NULL,
+			`+claimReleaseKeepImplementerSQL+`,
 			stage='backlog', stage_entered_at=now()
 		WHERE id=$1 AND stage IN ('in_progress','in_review')
 		  AND claim_token IS NOT NULL AND assignee_session=$2
