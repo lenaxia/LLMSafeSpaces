@@ -2611,6 +2611,9 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		"LLMSafeSpacesLowAvailability",
 		"LLMSafeSpacesHighLatency",
 		"LLMSafeSpacesHighAuthFailures",
+		// 2027-01-02 incident: API not ready / DB credential rotation.
+		"LLMSafeSpacesAPINotReady",
+		"LLMSafeSpacesDBAuthFailures",
 		"LLMSafeSpacesSSEBrokerDroppingEvents",
 		"LLMSafeSpacesReconciliationErrors",
 		"LLMSafeSpacesWorkspaceFailures",

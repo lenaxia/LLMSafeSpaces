@@ -88,6 +88,24 @@ api:
     # Workspace classes to probe — runtime-environment names. At least
     # one is REQUIRED when enabled.
     classes: []
+  # 2027-01-02 incident (the API was not ready for 72 minutes after an
+  # RDS credential rotation and nothing alerted): the readiness heartbeat.
+  # Every replica probes its own /readyz each interval and publishes
+  # ApiReady (1/0) + DbAuthFailures (28P01 count) to CloudWatch under
+  # <namespace> with dimension Cluster=<cluster>. Pair it with a
+  # CloudWatch alarm on Maximum(ApiReady) < 1 that treats MISSING data
+  # as breaching (docs/runbooks/db-credential-rotation.md): it
+  # then also fires when the pod, node or cluster is gone. Needs
+  # cloudwatch:PutMetricData (conditioned on the namespace) on the api
+  # ServiceAccount's IRSA role. region and cluster are REQUIRED when
+  # enabled (the API refuses to boot without them).
+  readinessHeartbeat:
+    enabled: false
+    namespace: LLMSafeSpaces/API
+    region: ""
+    cluster: ""
+    # Go duration. The alarm's period assumes 60s.
+    interval: 60s
   # #1019 C: pod termination grace. Must cover a worst-case in-flight
   # outbox delivery (10m delivery + verify margin) so rolling deploys
   # never SIGKILL a delivering worker — that leaves the session's

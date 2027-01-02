@@ -2296,6 +2296,7 @@ The API service is configured via `api/config/config.yaml` with environment vari
 | `database` | `host` | `postgres` | — | PostgreSQL host |
 | `database` | `port` | `5432` | — | PostgreSQL port |
 | `database` | `password` | (empty) | `LLMSAFESPACES_DATABASE_PASSWORD` | PostgreSQL password |
+| `database` | `passwordFile` | (empty) | `LLMSAFESPACES_DATABASE_PASSWORD_FILE` | File holding the PostgreSQL password, re-read for every new connection (a rotated credential is used without a restart); `password` is then only the fallback. The chart sets it. |
 | `database` | `maxOpenConns` | `25` | — | Max open connections |
 | `redis` | `host` | `redis` | — | Redis host |
 | `redis` | `port` | `6379` | — | Redis port |

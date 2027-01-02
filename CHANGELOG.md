@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The API survives a DB credential rotation without a restart, and an API outage now pages the owner** (tsk-tangible-lumber-snorts; P0 incident 2027-01-02, API down 07:41-08:53 PT). The RDS master secret rotated at 03:12 PT. The API had read the password from env once at startup, so once its pooled connections aged out every new connection failed with SQLSTATE 28P01, `/readyz` failed, and nothing alerted for 72 minutes.
+  - The chart mounts `postgres-password` as a read-only projected volume (`/var/run/secrets/llmsafespaces/db`, a directory mount so the kubelet refreshes it) and sets `LLMSAFESPACES_DATABASE_PASSWORD_FILE`. The env var stays as the fallback for dev/local.
+  - All three DB pools (the `*sql.DB` behind `/readyz` and the secrets and board pgxpools) read the password from the file for every new connection (`api/internal/services/database/dbcred`). The DSNs no longer contain the password.
+  - On 28P01 the API re-reads the file and retries once after a bounded backoff (500 ms, capped at 5 s). It logs `database authentication failed` at ERROR with `sqlstate=28P01` (never the password) and counts `llmsafespaces_db_auth_failures_total{sqlstate}`.
+  - New readiness heartbeat (`api.readinessHeartbeat`, off by default): each replica publishes `LLMSafeSpaces/API ApiReady` (its own `/readyz`) and `DbAuthFailures` to CloudWatch every minute. The aws-cdk alarm treats missing data as breaching, so it also fires when the cluster is down, and it reaches the owner via the GuardDuty alerts topic within 5 minutes.
+  - New PrometheusRules `LLMSafeSpacesAPINotReady` (0 available api replicas) and `LLMSafeSpacesDBAuthFailures`.
+  - Runbook `docs/runbooks/db-credential-rotation.md` (what happens on a rotation, how to verify, the rollout-restart fallback, and the exact ops-prod and aws-cdk diffs). Incident notes: `worklogs/NNNN_2027-01-02_db-credential-rotation-incident.md`.
+  - Tests: `dbcred` unit tests over a fake Postgres wire server; `TestIntegrationDBCredentialRotation` (real Postgres: ALTER the password, rewrite the file, new connections succeed with no restart; CI Board suite (PG) job); chart render and promtool tests.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.

@@ -659,6 +659,17 @@ jobs:
           go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000072' ./api/migrations/ | tee /tmp/mig72.log
           grep -q -- '--- PASS: TestMigration000072_DeletesInertSettingRowsOnly' /tmp/mig72.log
 
+      - name: The DB credential rotation pin (2027-01-02 RDS rotation incident — ALTER the role's password, rewrite the mounted file, new connections succeed with no restart)
+        # `//go:build integration` + the testharness skip without a PG
+        # server, so it rides this job's postgres (the #2411 pattern). A
+        # skip would still print ok, so the step demands the PASS line.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run '^TestIntegrationDBCredentialRotation$' ./api/internal/services/database/ | tee /tmp/dbcred.log
+          grep -q -- '--- PASS: TestIntegrationDBCredentialRotation' /tmp/dbcred.log
+
       - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
         # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched
         # seed row holding a superseded default; "untouched" is

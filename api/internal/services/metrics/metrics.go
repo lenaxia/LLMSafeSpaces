@@ -345,6 +345,17 @@ var (
 		},
 		[]string{"operation", "error_type"},
 	)
+	// 2027-01-02 incident (RDS master-secret rotation): a connection
+	// refused for a stale password was visible only as /readyz failing.
+	// This counter makes the auth failure itself alertable
+	// (LLMSafeSpacesDBAuthFailures, prometheus-rules.yaml).
+	dbAuthFailuresTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llmsafespaces_db_auth_failures_total",
+			Help: "Database connection attempts refused for authentication, by SQLSTATE (28P01 = wrong password)",
+		},
+		[]string{"sqlstate"},
+	)
 	dbPoolActiveConns = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "llmsafespaces_db_pool_active_connections",
@@ -420,6 +431,10 @@ func RecordDBQueryDuration(operation string, d time.Duration) {
 
 func RecordDBError(operation, errorType string) {
 	dbErrorsTotal.WithLabelValues(operation, errorType).Inc()
+}
+
+func RecordDBAuthFailure(sqlstate string) {
+	dbAuthFailuresTotal.WithLabelValues(sqlstate).Inc()
 }
 
 func RecordDBPoolStats(active, idle, max int) {
