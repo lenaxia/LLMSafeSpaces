@@ -298,11 +298,8 @@ func TestSecretsResync_PlatformUnreachable_ConvergedFalseExpectedRevNoError(t *t
 // endpoint itself unreachable degrades the same way as a failed pull.
 func TestSecretsResync_TransportFailure_ConvergedFalseNoError(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_SECRETS_ENV_PATH", filepath.Join(t.TempDir(), "secrets-env"))
-	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "shutdown", http.StatusInternalServerError)
-	}))
-	dead.Close() // immediately unreachable
-	old := setResyncBaseURLForTest(dead.URL)
+	deadURL := "http://" + refusedTCPAddr(t) // immediately unreachable
+	old := setResyncBaseURLForTest(deadURL)
 	t.Cleanup(func() { setResyncBaseURLForTest(old) })
 
 	out, err := callResyncTool(t, map[string]any{})

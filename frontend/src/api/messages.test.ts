@@ -224,7 +224,7 @@ describe("transformHistory", () => {
     expect(result).toHaveLength(1);
     expect(result[0]!.id).toBe("msg_zero");
     expect(result[0]!.error).toEqual({
-      code: "provider_error",
+      code: "empty_completion", // design 0081 §3B
       message: "generation produced no content (empty assistant turn)",
     });
   });

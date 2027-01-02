@@ -62,6 +62,8 @@ const builtinImplementerCore = "You are the implementer for this story: do the w
 const builtinReviewerCore = "Verify EACH acceptance criterion against execution evidence — run the checks, read the artifacts, never trust the worker's summary alone. " +
 	"Record ONE verdict via board_record_verdict: approve (requires the story's evidence URL and ALL criteria met — the Done guard applies) " +
 	"or fail with findings [{severity blocker|major|minor, pointer, criterionIndex}] — every finding carries a pointer. " +
+	"A response with applied=false means the transition was REFUSED and the story did NOT move: follow its notice/nextStep " +
+	"(unmet criteria: flag the verified ones via setCriteriaMet with your claim token, then approve again; or fail). " +
 	"Never merge, never push. No drive-by fixes: bounce with findings instead."
 
 // Domain flavor: appended to the matching core. One or two sentences

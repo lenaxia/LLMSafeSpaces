@@ -25,13 +25,16 @@ package workflows
 //  2. EXACTLY-ONCE: a run with node retries, and a re-driven run,
 //     update the SAME fire row once — no duplicate terminal write, no
 //     clobber of the first terminal outcome by a re-drive that lands a
-//     different one (the run row itself may flip; the fire row may not).
+//     different one (neither row may flip: both are terminal-absorbing, audit L1).
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -270,14 +273,11 @@ func TestReconciler_FireTerminal_ReDrivenRun_NoDoubleWrite(t *testing.T) {
 		store.mu.Unlock()
 		runEngine(t, rec, store)
 
-		// The run row reflects the LATEST attempt (its own semantics);
-		// the fire row does not — the first terminal outcome stands.
-		wantRun := types.RunStatusFailed
-		if secondDriveSucceeds {
-			wantRun = types.RunStatusSucceeded
-		}
-		if got := store.statuses["run-redrive"]; got != wantRun {
-			t.Fatalf("re-drive: run status got %q, want %q", got, wantRun)
+		// The run row is terminal-absorbing too (audit L1: the store's
+		// guarded status UPDATE): the first terminal outcome stands on
+		// BOTH rows — a re-drive cannot flip failed to succeeded.
+		if got := store.statuses["run-redrive"]; got != types.RunStatusFailed {
+			t.Fatalf("re-drive: run status got %q, want %q (terminal is absorbing)", got, types.RunStatusFailed)
 		}
 		if got := store.fireStatuses[fireID]; got != "failed" {
 			t.Fatalf("a re-driven run must not flip the fire's terminal status, got %q (clobbered)", got)
@@ -348,5 +348,228 @@ func TestReconciler_FireTerminal_StormWiring_RunFailureFailsTheFire(t *testing.T
 	}
 	if action.Code != types.RunErrorCodeNodeFailed {
 		t.Fatalf("actionResult.code: got %q, want node_failed", action.Code)
+	}
+}
+
+// Audit L1: the cancel API writes `canceled` to the run row while the
+// reconciler is mid-run (cross-replica, so the in-memory isCanceled check
+// never sees it). When the last node then finishes, the success write is
+// refused by the store's terminal guard — the run must stay canceled and
+// the success side effects (delivered fire mirror, trigger failure reset)
+// must not run. Likewise a node failure after the cancel must not count
+// against the trigger's auto-disable breaker.
+func TestReconciler_CanceledMidRun_OutcomeNotRecorded(t *testing.T) {
+	const trigID = "trig-cancel-midrun"
+	for _, nodeFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nodeFails=%v", nodeFails), func(t *testing.T) {
+			store := newMockStore()
+			store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 100}
+			store.triggerFail[trigID] = 2
+			agentd := newMockAgentd()
+			if nodeFails {
+				agentd.errors["end"] = fmt.Errorf("late failure")
+			} else {
+				agentd.outputs["start"] = json.RawMessage(`{"x":1}`)
+				agentd.outputs["end"] = json.RawMessage(`{"result":"done"}`)
+			}
+			rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			rec.canceledRuns = make(map[string]struct{})
+
+			fireID := "fire-cancel-midrun"
+			run := store.addRun("run-cancel-midrun", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), trigID)
+			run.TriggerFireID = &fireID
+			// The cancel API's write, committed while the run is executing.
+			store.statuses[run.ID] = types.RunStatusCanceled
+
+			runEngine(t, rec, store)
+
+			if got := store.statuses[run.ID]; got != types.RunStatusCanceled {
+				t.Fatalf("run status: got %q, want canceled — a cancel must not be overwritten by the run's late outcome", got)
+			}
+			if got, ok := store.fireStatuses[fireID]; ok {
+				t.Fatalf("the reconciler must not mirror a late outcome onto the fire of a canceled run, got %q", got)
+			}
+			if got := store.triggerFail[trigID]; got != 2 {
+				t.Fatalf("trigger failure count: got %d, want 2 — a canceled run neither resets nor increments the breaker", got)
+			}
+		})
+	}
+}
+
+// Audit L4: a run recovered by the orphaned-run sweep is a platform
+// failure — its fire is mirrored failed (the audit row goes terminal) but
+// the trigger's auto-disable breaker is not charged.
+func TestReconciler_OrphanSweep_MirrorsFireWithoutAccounting(t *testing.T) {
+	const trigID = "trig-orphan"
+	store := newMockStore()
+	store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 1}
+	fireID := "fire-orphan"
+	tid := trigID
+	store.staleRuns = []*wf.WorkflowRunRow{{ID: "run-orphan", Status: types.RunStatusRunning, TriggerID: &tid, TriggerFireID: &fireID}}
+	rec := &Reconciler{Store: store, AgentdClient: newMockAgentd(), Activator: &mockActivator{}, Logger: noopLogger{}}
+	rec.canceledRuns = make(map[string]struct{})
+
+	rec.claimAndDispatch(context.Background(), noopLogger{}, make(chan struct{}, 1))
+
+	if got := store.statuses["run-orphan"]; got != types.RunStatusFailed {
+		t.Fatalf("run status: got %q, want failed", got)
+	}
+	if got := store.fireStatuses[fireID]; got != types.TriggerFireFailed {
+		t.Fatalf("fire status: got %q, want failed — the orphan's fire must go terminal", got)
+	}
+	if !strings.Contains(string(store.fireActions[fireID]), types.RunErrorCodeAPIRestart) {
+		t.Fatalf("fire action must carry the api_restart cause, got %s", store.fireActions[fireID])
+	}
+	if got := store.triggerFail[trigID]; got != 0 {
+		t.Fatalf("an orphaned run is the platform's failure, not the trigger's: failures=%d", got)
+	}
+	if store.disabled[trigID] != 0 {
+		t.Fatal("the sweep must not trip the trigger's auto-disable")
+	}
+}
+
+// revokingAgentd simulates the lease being revoked while the first node runs
+// (the cancel API's write, or a sibling's sweep), then holds the node open
+// long enough for several heartbeats before returning success.
+type revokingAgentd struct {
+	store    *mockStore
+	runID    string
+	revokeTo string
+	hold     time.Duration
+	mu       sync.Mutex
+	calls    []string
+}
+
+func (a *revokingAgentd) Execute(_ context.Context, _, _ string, req *NodeExecRequest) (*NodeExecResponse, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, req.NodeID)
+	first := len(a.calls) == 1
+	a.mu.Unlock()
+	if first {
+		a.store.mu.Lock()
+		a.store.statuses[a.runID] = a.revokeTo
+		a.store.mu.Unlock()
+		time.Sleep(a.hold)
+	}
+	return &NodeExecResponse{Output: json.RawMessage(`{"ok":true}`)}, nil
+}
+
+// Audit L4 review r0: the heartbeat's lease-revoked reaction is what stops
+// the DRIVING replica after a cross-replica cancel or a sibling's sweep —
+// the node loop must stop at the next node boundary.
+func TestReconciler_HeartbeatStopsRunWhenLeaseRevoked(t *testing.T) {
+	for _, revokeTo := range []string{types.RunStatusCanceled, types.RunStatusFailed} {
+		t.Run(revokeTo, func(t *testing.T) {
+			store := newMockStore()
+			run := store.addRun("run-lease", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), "")
+			agentd := &revokingAgentd{store: store, runID: run.ID, revokeTo: revokeTo, hold: 200 * time.Millisecond}
+			rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{},
+				RunHeartbeatInterval: 10 * time.Millisecond}
+			rec.canceledRuns = make(map[string]struct{})
+
+			runEngine(t, rec, store)
+
+			agentd.mu.Lock()
+			defer agentd.mu.Unlock()
+			if len(agentd.calls) != 1 {
+				t.Fatalf("node dispatches after the lease was revoked: %v — the run must stop at the next node boundary", agentd.calls)
+			}
+			if got := store.statuses[run.ID]; got == types.RunStatusSucceeded {
+				t.Fatalf("a revoked run must not be recorded succeeded, got %q", got)
+			}
+			if rec.isCanceled(run.ID) {
+				t.Fatal("the in-process cancel mark must not outlive the run")
+			}
+		})
+	}
+}
+
+// flakyHeartbeatStore fails the first failBeats heartbeats with a transient
+// store error (reporting alive=false alongside it, so a regression that reads
+// the verdict on the error path is caught too), then delegates to the mock.
+type flakyHeartbeatStore struct {
+	*mockStore
+	failBeats int
+	hbMu      sync.Mutex
+	beats     int
+}
+
+func (s *flakyHeartbeatStore) HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	s.hbMu.Lock()
+	s.beats++
+	n := s.beats
+	s.hbMu.Unlock()
+	if n <= s.failBeats {
+		return false, errors.New("transient: connection reset by peer")
+	}
+	return s.mockStore.HeartbeatWorkflowRun(ctx, runID)
+}
+
+func (s *flakyHeartbeatStore) beatCount() int {
+	s.hbMu.Lock()
+	defer s.hbMu.Unlock()
+	return s.beats
+}
+
+// beatGatedAgentd holds the first node open until the store has served more
+// than failBeats heartbeats — every injected error, plus at least one
+// recovered beat, lands while the run is live — then succeeds.
+type beatGatedAgentd struct {
+	store *flakyHeartbeatStore
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *beatGatedAgentd) Execute(_ context.Context, _, _ string, req *NodeExecRequest) (*NodeExecResponse, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, req.NodeID)
+	first := len(a.calls) == 1
+	a.mu.Unlock()
+	if first {
+		deadline := time.Now().Add(2 * time.Second)
+		for a.store.beatCount() <= a.store.failBeats && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	return &NodeExecResponse{Output: json.RawMessage(`{"ok":true}`)}, nil
+}
+
+// Audit L4 review r1: a heartbeat that ERRORS is not a death verdict. A
+// transient store failure while the run is live must be logged and
+// tolerated — only a definitive !alive stops the run. Conflating the two
+// branches (error → Cancel) would cancel live runs on any DB blip.
+func TestReconciler_HeartbeatErrorDoesNotStopRun(t *testing.T) {
+	inner := newMockStore()
+	run := inner.addRun("run-flaky-hb", "wf-1", "ws-1", linearSpec(), json.RawMessage(`{}`), "")
+	store := &flakyHeartbeatStore{mockStore: inner, failBeats: 3}
+	agentd := &beatGatedAgentd{store: store}
+	rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{},
+		RunHeartbeatInterval: 5 * time.Millisecond}
+	rec.canceledRuns = make(map[string]struct{})
+
+	ctx := context.Background()
+	runs, _ := inner.ClaimQueuedRuns(ctx, 10)
+	if len(runs) != 1 {
+		t.Fatalf("claimed %d runs, want 1", len(runs))
+	}
+	rec.executeRun(ctx, noopLogger{}, runs[0])
+
+	agentd.mu.Lock()
+	defer agentd.mu.Unlock()
+	if want := []string{"start", "end"}; !reflect.DeepEqual(agentd.calls, want) {
+		t.Fatalf("dispatched %v, want %v — a transient heartbeat error must not stop the run", agentd.calls, want)
+	}
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	if got := inner.statuses[run.ID]; got != types.RunStatusSucceeded {
+		t.Fatalf("run status %q, want %q — heartbeat errors are not a death verdict", got, types.RunStatusSucceeded)
+	}
+	if rec.isCanceled(run.ID) {
+		t.Fatal("a heartbeat error must not leave an in-process cancel mark")
+	}
+	// Vacuity guard: every injected error and at least one recovered beat
+	// must have landed while the run was live.
+	if got := store.beatCount(); got <= store.failBeats {
+		t.Fatalf("only %d heartbeats observed; the test needs > %d (all injected errors plus a recovery) during the live run", got, store.failBeats)
 	}
 }

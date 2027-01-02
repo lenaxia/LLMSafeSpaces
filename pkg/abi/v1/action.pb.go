@@ -31,6 +31,118 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// InterruptReason says who asked and why — recorded on the interrupt
+// ledger so the turn's outcome is stamped aborted vs aborted_system.
+type InterruptReason int32
+
+const (
+	InterruptReason_INTERRUPT_REASON_UNSPECIFIED InterruptReason = 0
+	InterruptReason_INTERRUPT_REASON_USER        InterruptReason = 1
+	// agentd's own lost-input reaper only; refused from any client.
+	InterruptReason_INTERRUPT_REASON_SYSTEM_STUCK_INPUT InterruptReason = 2
+	InterruptReason_INTERRUPT_REASON_SYSTEM_RESTART     InterruptReason = 3
+	InterruptReason_INTERRUPT_REASON_ADMIN              InterruptReason = 4
+)
+
+// Enum value maps for InterruptReason.
+var (
+	InterruptReason_name = map[int32]string{
+		0: "INTERRUPT_REASON_UNSPECIFIED",
+		1: "INTERRUPT_REASON_USER",
+		2: "INTERRUPT_REASON_SYSTEM_STUCK_INPUT",
+		3: "INTERRUPT_REASON_SYSTEM_RESTART",
+		4: "INTERRUPT_REASON_ADMIN",
+	}
+	InterruptReason_value = map[string]int32{
+		"INTERRUPT_REASON_UNSPECIFIED":        0,
+		"INTERRUPT_REASON_USER":               1,
+		"INTERRUPT_REASON_SYSTEM_STUCK_INPUT": 2,
+		"INTERRUPT_REASON_SYSTEM_RESTART":     3,
+		"INTERRUPT_REASON_ADMIN":              4,
+	}
+)
+
+func (x InterruptReason) Enum() *InterruptReason {
+	p := new(InterruptReason)
+	*p = x
+	return p
+}
+
+func (x InterruptReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InterruptReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_llmsafespaces_abi_v1_action_proto_enumTypes[0].Descriptor()
+}
+
+func (InterruptReason) Type() protoreflect.EnumType {
+	return &file_llmsafespaces_abi_v1_action_proto_enumTypes[0]
+}
+
+func (x InterruptReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InterruptReason.Descriptor instead.
+func (InterruptReason) EnumDescriptor() ([]byte, []int) {
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{0}
+}
+
+// InterruptOutcome is what an executed interrupt did.
+type InterruptOutcome int32
+
+const (
+	InterruptOutcome_INTERRUPT_OUTCOME_UNSPECIFIED InterruptOutcome = 0
+	// The harness aborted the turn (the cooperative abort completed).
+	InterruptOutcome_INTERRUPT_OUTCOME_ABORTED InterruptOutcome = 1
+	// The harness process serving the session was killed: it did not
+	// complete the abort within the escalation bound, or force was set.
+	// The transcript survives; the next send starts a fresh process.
+	InterruptOutcome_INTERRUPT_OUTCOME_KILLED InterruptOutcome = 2
+)
+
+// Enum value maps for InterruptOutcome.
+var (
+	InterruptOutcome_name = map[int32]string{
+		0: "INTERRUPT_OUTCOME_UNSPECIFIED",
+		1: "INTERRUPT_OUTCOME_ABORTED",
+		2: "INTERRUPT_OUTCOME_KILLED",
+	}
+	InterruptOutcome_value = map[string]int32{
+		"INTERRUPT_OUTCOME_UNSPECIFIED": 0,
+		"INTERRUPT_OUTCOME_ABORTED":     1,
+		"INTERRUPT_OUTCOME_KILLED":      2,
+	}
+)
+
+func (x InterruptOutcome) Enum() *InterruptOutcome {
+	p := new(InterruptOutcome)
+	*p = x
+	return p
+}
+
+func (x InterruptOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InterruptOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_llmsafespaces_abi_v1_action_proto_enumTypes[1].Descriptor()
+}
+
+func (InterruptOutcome) Type() protoreflect.EnumType {
+	return &file_llmsafespaces_abi_v1_action_proto_enumTypes[1]
+}
+
+func (x InterruptOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InterruptOutcome.Descriptor instead.
+func (InterruptOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{1}
+}
+
 type ActionRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -236,8 +348,30 @@ func (*ActionRequest_RenameSession) isActionRequest_Action() {}
 // InterruptAction aborts the in-flight turn. Non-destructive (I7): it
 // mutates turn projection state only and NEVER entry states — admitted
 // rows survive an interrupt and drain after it.
+//
+// Design 0081 §3A (server-authoritative abort): the authority checks the
+// optional precondition ATOMICALLY with the interrupt and refuses it
+// (FailedPrecondition, detail InterruptRefusal) when the requester's view
+// is stale. An empty InterruptAction keeps the legacy unconditional
+// semantics (reason UNSPECIFIED ≡ a user stop without a precondition).
 type InterruptAction struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Reason InterruptReason        `protobuf:"varint,1,opt,name=reason,proto3,enum=llmsafespaces.abi.v1.InterruptReason" json:"reason,omitempty"`
+	// if_turn_seq: the session turn the requester saw in flight
+	// (SessionSnapshot.turn_seq). The interrupt executes only while that
+	// SAME turn is in flight — a stop aimed at a turn that already ended
+	// never kills the next one.
+	IfTurnSeq *int64 `protobuf:"varint,2,opt,name=if_turn_seq,json=ifTurnSeq,proto3,oneof" json:"if_turn_seq,omitempty"`
+	// if_revision: the session revision the requester observed
+	// (SessionSnapshot.revision). Required for SYSTEM_STUCK_INPUT, which
+	// executes only when nothing touched the session since.
+	IfRevision *uint64 `protobuf:"varint,3,opt,name=if_revision,json=ifRevision,proto3,oneof" json:"if_revision,omitempty"`
+	// force skips the cooperative abort: the harness process serving the
+	// session is killed at once (where the harness has a per-session
+	// process — pi; opencode serves every session from one process and
+	// answers force with its normal abort). The session's persisted
+	// transcript survives and the next send attaches a fresh process.
+	Force         bool `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -270,6 +404,34 @@ func (x *InterruptAction) ProtoReflect() protoreflect.Message {
 // Deprecated: Use InterruptAction.ProtoReflect.Descriptor instead.
 func (*InterruptAction) Descriptor() ([]byte, []int) {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *InterruptAction) GetReason() InterruptReason {
+	if x != nil {
+		return x.Reason
+	}
+	return InterruptReason_INTERRUPT_REASON_UNSPECIFIED
+}
+
+func (x *InterruptAction) GetIfTurnSeq() int64 {
+	if x != nil && x.IfTurnSeq != nil {
+		return *x.IfTurnSeq
+	}
+	return 0
+}
+
+func (x *InterruptAction) GetIfRevision() uint64 {
+	if x != nil && x.IfRevision != nil {
+		return *x.IfRevision
+	}
+	return 0
+}
+
+func (x *InterruptAction) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
 }
 
 type SwitchModelAction struct {
@@ -881,7 +1043,16 @@ func (*ActionResult_DeleteSession) isActionResult_Result() {}
 func (*ActionResult_RenameSession) isActionResult_Result() {}
 
 type InterruptResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// latched: the stop was accepted while a turn was still being admitted;
+	// nothing was aborted yet — that turn is aborted as soon as it goes live
+	// (tsk-spatial-coach-picnics). False means the interrupt was executed.
+	Latched bool `protobuf:"varint,1,opt,name=latched,proto3" json:"latched,omitempty"`
+	// outcome says what an executed stop did (tsk-ember-pelican-supports):
+	// the harness aborted the turn, or the harness process did not complete
+	// the abort in time (or force was set) and was killed. Unset on a
+	// latched stop.
+	Outcome       InterruptOutcome `protobuf:"varint,2,opt,name=outcome,proto3,enum=llmsafespaces.abi.v1.InterruptOutcome" json:"outcome,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -914,6 +1085,20 @@ func (x *InterruptResult) ProtoReflect() protoreflect.Message {
 // Deprecated: Use InterruptResult.ProtoReflect.Descriptor instead.
 func (*InterruptResult) Descriptor() ([]byte, []int) {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *InterruptResult) GetLatched() bool {
+	if x != nil {
+		return x.Latched
+	}
+	return false
+}
+
+func (x *InterruptResult) GetOutcome() InterruptOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return InterruptOutcome_INTERRUPT_OUTCOME_UNSPECIFIED
 }
 
 type SwitchModelResult struct {
@@ -1265,8 +1450,15 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\x0edelete_session\x18\t \x01(\v2).llmsafespaces.abi.v1.DeleteSessionActionH\x00R\rdeleteSession\x12R\n" +
 	"\x0erename_session\x18\n" +
 	" \x01(\v2).llmsafespaces.abi.v1.RenameSessionActionH\x00R\rrenameSessionB\b\n" +
-	"\x06action\"\x11\n" +
-	"\x0fInterruptAction\"I\n" +
+	"\x06action\"\xd1\x01\n" +
+	"\x0fInterruptAction\x12=\n" +
+	"\x06reason\x18\x01 \x01(\x0e2%.llmsafespaces.abi.v1.InterruptReasonR\x06reason\x12#\n" +
+	"\vif_turn_seq\x18\x02 \x01(\x03H\x00R\tifTurnSeq\x88\x01\x01\x12$\n" +
+	"\vif_revision\x18\x03 \x01(\x04H\x01R\n" +
+	"ifRevision\x88\x01\x01\x12\x14\n" +
+	"\x05force\x18\x04 \x01(\bR\x05forceB\x0e\n" +
+	"\f_if_turn_seqB\x0e\n" +
+	"\f_if_revision\"I\n" +
 	"\x11SwitchModelAction\x124\n" +
 	"\x05model\x18\x01 \x01(\v2\x1e.llmsafespaces.abi.v1.ModelRefR\x05model\".\n" +
 	"\x11SwitchAgentAction\x12\x19\n" +
@@ -1309,8 +1501,10 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"\n" +
 	"effect_seq\x18\a \x01(\x04H\x01R\teffectSeq\x88\x01\x01B\b\n" +
 	"\x06resultB\r\n" +
-	"\v_effect_seq\"\x11\n" +
-	"\x0fInterruptResult\"I\n" +
+	"\v_effect_seq\"m\n" +
+	"\x0fInterruptResult\x12\x18\n" +
+	"\alatched\x18\x01 \x01(\bR\alatched\x12@\n" +
+	"\aoutcome\x18\x02 \x01(\x0e2&.llmsafespaces.abi.v1.InterruptOutcomeR\aoutcome\"I\n" +
 	"\x11SwitchModelResult\x124\n" +
 	"\x05model\x18\x01 \x01(\v2\x1e.llmsafespaces.abi.v1.ModelRefR\x05model\".\n" +
 	"\x11SwitchAgentResult\x12\x19\n" +
@@ -1324,7 +1518,17 @@ const file_llmsafespaces_abi_v1_action_proto_rawDesc = "" +
 	"SendResult\x127\n" +
 	"\amessage\x18\x01 \x01(\v2\x1d.llmsafespaces.abi.v1.MessageR\amessage\"\x15\n" +
 	"\x13DeleteSessionResult\"\x15\n" +
-	"\x13RenameSessionResultB1Z/github.com/lenaxia/llmsafespaces/pkg/abi/v1;abib\x06proto3"
+	"\x13RenameSessionResult*\xb8\x01\n" +
+	"\x0fInterruptReason\x12 \n" +
+	"\x1cINTERRUPT_REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15INTERRUPT_REASON_USER\x10\x01\x12'\n" +
+	"#INTERRUPT_REASON_SYSTEM_STUCK_INPUT\x10\x02\x12#\n" +
+	"\x1fINTERRUPT_REASON_SYSTEM_RESTART\x10\x03\x12\x1a\n" +
+	"\x16INTERRUPT_REASON_ADMIN\x10\x04*r\n" +
+	"\x10InterruptOutcome\x12!\n" +
+	"\x1dINTERRUPT_OUTCOME_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19INTERRUPT_OUTCOME_ABORTED\x10\x01\x12\x1c\n" +
+	"\x18INTERRUPT_OUTCOME_KILLED\x10\x02B1Z/github.com/lenaxia/llmsafespaces/pkg/abi/v1;abib\x06proto3"
 
 var (
 	file_llmsafespaces_abi_v1_action_proto_rawDescOnce sync.Once
@@ -1338,61 +1542,66 @@ func file_llmsafespaces_abi_v1_action_proto_rawDescGZIP() []byte {
 	return file_llmsafespaces_abi_v1_action_proto_rawDescData
 }
 
+var file_llmsafespaces_abi_v1_action_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_llmsafespaces_abi_v1_action_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_llmsafespaces_abi_v1_action_proto_goTypes = []any{
-	(*ActionRequest)(nil),       // 0: llmsafespaces.abi.v1.ActionRequest
-	(*InterruptAction)(nil),     // 1: llmsafespaces.abi.v1.InterruptAction
-	(*SwitchModelAction)(nil),   // 2: llmsafespaces.abi.v1.SwitchModelAction
-	(*SwitchAgentAction)(nil),   // 3: llmsafespaces.abi.v1.SwitchAgentAction
-	(*AnswerInputAction)(nil),   // 4: llmsafespaces.abi.v1.AnswerInputAction
-	(*CompactAction)(nil),       // 5: llmsafespaces.abi.v1.CompactAction
-	(*CreateSessionAction)(nil), // 6: llmsafespaces.abi.v1.CreateSessionAction
-	(*SendAction)(nil),          // 7: llmsafespaces.abi.v1.SendAction
-	(*DeleteSessionAction)(nil), // 8: llmsafespaces.abi.v1.DeleteSessionAction
-	(*RenameSessionAction)(nil), // 9: llmsafespaces.abi.v1.RenameSessionAction
-	(*ActionResult)(nil),        // 10: llmsafespaces.abi.v1.ActionResult
-	(*InterruptResult)(nil),     // 11: llmsafespaces.abi.v1.InterruptResult
-	(*SwitchModelResult)(nil),   // 12: llmsafespaces.abi.v1.SwitchModelResult
-	(*SwitchAgentResult)(nil),   // 13: llmsafespaces.abi.v1.SwitchAgentResult
-	(*AnswerInputResult)(nil),   // 14: llmsafespaces.abi.v1.AnswerInputResult
-	(*CompactResult)(nil),       // 15: llmsafespaces.abi.v1.CompactResult
-	(*CreateSessionResult)(nil), // 16: llmsafespaces.abi.v1.CreateSessionResult
-	(*SendResult)(nil),          // 17: llmsafespaces.abi.v1.SendResult
-	(*DeleteSessionResult)(nil), // 18: llmsafespaces.abi.v1.DeleteSessionResult
-	(*RenameSessionResult)(nil), // 19: llmsafespaces.abi.v1.RenameSessionResult
-	(*ModelRef)(nil),            // 20: llmsafespaces.abi.v1.ModelRef
-	(*Session)(nil),             // 21: llmsafespaces.abi.v1.Session
-	(*Message)(nil),             // 22: llmsafespaces.abi.v1.Message
+	(InterruptReason)(0),        // 0: llmsafespaces.abi.v1.InterruptReason
+	(InterruptOutcome)(0),       // 1: llmsafespaces.abi.v1.InterruptOutcome
+	(*ActionRequest)(nil),       // 2: llmsafespaces.abi.v1.ActionRequest
+	(*InterruptAction)(nil),     // 3: llmsafespaces.abi.v1.InterruptAction
+	(*SwitchModelAction)(nil),   // 4: llmsafespaces.abi.v1.SwitchModelAction
+	(*SwitchAgentAction)(nil),   // 5: llmsafespaces.abi.v1.SwitchAgentAction
+	(*AnswerInputAction)(nil),   // 6: llmsafespaces.abi.v1.AnswerInputAction
+	(*CompactAction)(nil),       // 7: llmsafespaces.abi.v1.CompactAction
+	(*CreateSessionAction)(nil), // 8: llmsafespaces.abi.v1.CreateSessionAction
+	(*SendAction)(nil),          // 9: llmsafespaces.abi.v1.SendAction
+	(*DeleteSessionAction)(nil), // 10: llmsafespaces.abi.v1.DeleteSessionAction
+	(*RenameSessionAction)(nil), // 11: llmsafespaces.abi.v1.RenameSessionAction
+	(*ActionResult)(nil),        // 12: llmsafespaces.abi.v1.ActionResult
+	(*InterruptResult)(nil),     // 13: llmsafespaces.abi.v1.InterruptResult
+	(*SwitchModelResult)(nil),   // 14: llmsafespaces.abi.v1.SwitchModelResult
+	(*SwitchAgentResult)(nil),   // 15: llmsafespaces.abi.v1.SwitchAgentResult
+	(*AnswerInputResult)(nil),   // 16: llmsafespaces.abi.v1.AnswerInputResult
+	(*CompactResult)(nil),       // 17: llmsafespaces.abi.v1.CompactResult
+	(*CreateSessionResult)(nil), // 18: llmsafespaces.abi.v1.CreateSessionResult
+	(*SendResult)(nil),          // 19: llmsafespaces.abi.v1.SendResult
+	(*DeleteSessionResult)(nil), // 20: llmsafespaces.abi.v1.DeleteSessionResult
+	(*RenameSessionResult)(nil), // 21: llmsafespaces.abi.v1.RenameSessionResult
+	(*ModelRef)(nil),            // 22: llmsafespaces.abi.v1.ModelRef
+	(*Session)(nil),             // 23: llmsafespaces.abi.v1.Session
+	(*Message)(nil),             // 24: llmsafespaces.abi.v1.Message
 }
 var file_llmsafespaces_abi_v1_action_proto_depIdxs = []int32{
-	1,  // 0: llmsafespaces.abi.v1.ActionRequest.interrupt:type_name -> llmsafespaces.abi.v1.InterruptAction
-	2,  // 1: llmsafespaces.abi.v1.ActionRequest.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelAction
-	3,  // 2: llmsafespaces.abi.v1.ActionRequest.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentAction
-	4,  // 3: llmsafespaces.abi.v1.ActionRequest.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputAction
-	5,  // 4: llmsafespaces.abi.v1.ActionRequest.compact:type_name -> llmsafespaces.abi.v1.CompactAction
-	6,  // 5: llmsafespaces.abi.v1.ActionRequest.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionAction
-	7,  // 6: llmsafespaces.abi.v1.ActionRequest.send:type_name -> llmsafespaces.abi.v1.SendAction
-	8,  // 7: llmsafespaces.abi.v1.ActionRequest.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionAction
-	9,  // 8: llmsafespaces.abi.v1.ActionRequest.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionAction
-	20, // 9: llmsafespaces.abi.v1.SwitchModelAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	20, // 10: llmsafespaces.abi.v1.SendAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	11, // 11: llmsafespaces.abi.v1.ActionResult.interrupt:type_name -> llmsafespaces.abi.v1.InterruptResult
-	12, // 12: llmsafespaces.abi.v1.ActionResult.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelResult
-	13, // 13: llmsafespaces.abi.v1.ActionResult.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentResult
-	14, // 14: llmsafespaces.abi.v1.ActionResult.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputResult
-	15, // 15: llmsafespaces.abi.v1.ActionResult.compact:type_name -> llmsafespaces.abi.v1.CompactResult
-	16, // 16: llmsafespaces.abi.v1.ActionResult.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionResult
-	17, // 17: llmsafespaces.abi.v1.ActionResult.send:type_name -> llmsafespaces.abi.v1.SendResult
-	18, // 18: llmsafespaces.abi.v1.ActionResult.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionResult
-	19, // 19: llmsafespaces.abi.v1.ActionResult.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionResult
-	20, // 20: llmsafespaces.abi.v1.SwitchModelResult.model:type_name -> llmsafespaces.abi.v1.ModelRef
-	21, // 21: llmsafespaces.abi.v1.CreateSessionResult.session:type_name -> llmsafespaces.abi.v1.Session
-	22, // 22: llmsafespaces.abi.v1.SendResult.message:type_name -> llmsafespaces.abi.v1.Message
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	3,  // 0: llmsafespaces.abi.v1.ActionRequest.interrupt:type_name -> llmsafespaces.abi.v1.InterruptAction
+	4,  // 1: llmsafespaces.abi.v1.ActionRequest.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelAction
+	5,  // 2: llmsafespaces.abi.v1.ActionRequest.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentAction
+	6,  // 3: llmsafespaces.abi.v1.ActionRequest.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputAction
+	7,  // 4: llmsafespaces.abi.v1.ActionRequest.compact:type_name -> llmsafespaces.abi.v1.CompactAction
+	8,  // 5: llmsafespaces.abi.v1.ActionRequest.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionAction
+	9,  // 6: llmsafespaces.abi.v1.ActionRequest.send:type_name -> llmsafespaces.abi.v1.SendAction
+	10, // 7: llmsafespaces.abi.v1.ActionRequest.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionAction
+	11, // 8: llmsafespaces.abi.v1.ActionRequest.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionAction
+	0,  // 9: llmsafespaces.abi.v1.InterruptAction.reason:type_name -> llmsafespaces.abi.v1.InterruptReason
+	22, // 10: llmsafespaces.abi.v1.SwitchModelAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	22, // 11: llmsafespaces.abi.v1.SendAction.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	13, // 12: llmsafespaces.abi.v1.ActionResult.interrupt:type_name -> llmsafespaces.abi.v1.InterruptResult
+	14, // 13: llmsafespaces.abi.v1.ActionResult.switch_model:type_name -> llmsafespaces.abi.v1.SwitchModelResult
+	15, // 14: llmsafespaces.abi.v1.ActionResult.switch_agent:type_name -> llmsafespaces.abi.v1.SwitchAgentResult
+	16, // 15: llmsafespaces.abi.v1.ActionResult.answer_question:type_name -> llmsafespaces.abi.v1.AnswerInputResult
+	17, // 16: llmsafespaces.abi.v1.ActionResult.compact:type_name -> llmsafespaces.abi.v1.CompactResult
+	18, // 17: llmsafespaces.abi.v1.ActionResult.create_session:type_name -> llmsafespaces.abi.v1.CreateSessionResult
+	19, // 18: llmsafespaces.abi.v1.ActionResult.send:type_name -> llmsafespaces.abi.v1.SendResult
+	20, // 19: llmsafespaces.abi.v1.ActionResult.delete_session:type_name -> llmsafespaces.abi.v1.DeleteSessionResult
+	21, // 20: llmsafespaces.abi.v1.ActionResult.rename_session:type_name -> llmsafespaces.abi.v1.RenameSessionResult
+	1,  // 21: llmsafespaces.abi.v1.InterruptResult.outcome:type_name -> llmsafespaces.abi.v1.InterruptOutcome
+	22, // 22: llmsafespaces.abi.v1.SwitchModelResult.model:type_name -> llmsafespaces.abi.v1.ModelRef
+	23, // 23: llmsafespaces.abi.v1.CreateSessionResult.session:type_name -> llmsafespaces.abi.v1.Session
+	24, // 24: llmsafespaces.abi.v1.SendResult.message:type_name -> llmsafespaces.abi.v1.Message
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_llmsafespaces_abi_v1_action_proto_init() }
@@ -1412,6 +1621,7 @@ func file_llmsafespaces_abi_v1_action_proto_init() {
 		(*ActionRequest_DeleteSession)(nil),
 		(*ActionRequest_RenameSession)(nil),
 	}
+	file_llmsafespaces_abi_v1_action_proto_msgTypes[1].OneofWrappers = []any{}
 	file_llmsafespaces_abi_v1_action_proto_msgTypes[4].OneofWrappers = []any{}
 	file_llmsafespaces_abi_v1_action_proto_msgTypes[10].OneofWrappers = []any{
 		(*ActionResult_Interrupt)(nil),
@@ -1429,13 +1639,14 @@ func file_llmsafespaces_abi_v1_action_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_llmsafespaces_abi_v1_action_proto_rawDesc), len(file_llmsafespaces_abi_v1_action_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      2,
 			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_llmsafespaces_abi_v1_action_proto_goTypes,
 		DependencyIndexes: file_llmsafespaces_abi_v1_action_proto_depIdxs,
+		EnumInfos:         file_llmsafespaces_abi_v1_action_proto_enumTypes,
 		MessageInfos:      file_llmsafespaces_abi_v1_action_proto_msgTypes,
 	}.Build()
 	File_llmsafespaces_abi_v1_action_proto = out.File

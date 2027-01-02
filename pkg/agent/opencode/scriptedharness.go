@@ -37,8 +37,8 @@ import (
 )
 
 // ScriptedTurn is one scripted prompt outcome in the harness-agnostic
-// contract vocabulary (the same five fields every in-tree scripted
-// double accepts; each adapter translates it into its own wire):
+// contract vocabulary (the same fields every in-tree scripted double
+// accepts; each adapter translates it into its own wire):
 //
 //	Text        settled — the assistant's reply text (a text part rides the
 //	             response and the transcript).
@@ -52,12 +52,31 @@ import (
 //	             message and the content must survive.
 //	PartialText the partial arm's emitted content (scriptedPartialText
 //	             when empty).
+//	Tool        the tool-call arm (the meta-action suite's edit-execution
+//	             leg): the assistant's turn carries ONE tool part —
+//	             IsError discriminates the apply arm from the typed
+//	             part-level failure arm (MA-1, docs/harness-behavior-
+//	             contract.md §2.11). The flat 1.18.10+ state shape rides
+//	             (input/output/error INSIDE state).
 type ScriptedTurn struct {
 	Text        string
 	Verbatim    string
 	ZeroPart    bool
 	Partial     bool
 	PartialText string
+	Tool        *ScriptedToolCall
+}
+
+// ScriptedToolCall is one scripted tool call. opencode's V1 wire: the
+// message part is {"type":"tool","callID":…,"tool":"<name>","state":{
+// status,input,output,error,time}} — the flat 1.18.10+ state shape the
+// adapter decodes (translate.go's flat-shape arm). IsError renders the
+// status "error" with the verbatim harness message under state.error.
+type ScriptedToolCall struct {
+	Name    string // the tool name (e.g. "edit")
+	Args    string // the arguments JSON object text (e.g. {"path":…, "oldString":…})
+	Result  string // the output text (the joined content the renderer shows)
+	IsError bool   // true = the typed part-level failure arm (TOOL_STATUS_ERROR)
 }
 
 // scriptedPartialText is the DEFAULT partial content a Partial turn
@@ -70,6 +89,34 @@ func (t ScriptedTurn) partialText() string {
 		return t.PartialText
 	}
 	return scriptedPartialText
+}
+
+// wirePart renders the tool call as one V1 flat-state tool part (the
+// 1.18.10+ shape: status/input/output/error live INSIDE state). The
+// callID is deterministic per attempt so the suite can key its
+// assertions; time.start/end ride epoch-millis like the real wire.
+func (t *ScriptedToolCall) wirePart(n int) string {
+	args := "{}"
+	if t.Args != "" {
+		args = t.Args
+	}
+	state := map[string]any{
+		"status": "completed",
+		"input":  json.RawMessage(args),
+		"output": t.Result,
+		"time":   map[string]int64{"start": 1700000000000, "end": 1700000000001},
+	}
+	if t.IsError {
+		state["status"] = "error"
+		state["error"] = t.Result
+	}
+	obj, _ := json.Marshal(map[string]any{
+		"type":   "tool",
+		"callID": "call_scripted_" + strconv.Itoa(n),
+		"tool":   t.Name,
+		"state":  state,
+	})
+	return string(obj)
 }
 
 // scriptedHarnessPassword is the basic-auth password the harness
@@ -86,6 +133,14 @@ type ScriptedHarness struct {
 	script   func(attempt int) ScriptedTurn
 	attempts atomic.Int32
 	bodies   []string
+
+	// The scripted ask registry (the pending-input surface): the question
+	// and permission lists the production ListPending polls (GET /question
+	// + GET /permission, the V1 dialect). nil = the endpoint is not
+	// implemented on this scripted pod — the documented authoritative-empty
+	// 404, never a fake quiet over armed entries.
+	pendingQuestions   []string
+	pendingPermissions []string
 }
 
 // NewScriptedHarness boots the fake at the V1 dialect. sessionID is the
@@ -103,6 +158,25 @@ func (h *ScriptedHarness) ArmTurns(script func(attempt int) ScriptedTurn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.script = script
+}
+
+// ArmPendingAsks scripts the harness's pending-input registry: the
+// question and permission lists the production ListPending consults
+// (GET /question + GET /permission, the V1 dialect paths). Each entry
+// is the wire JSON the Dialect's question/permission request parsers
+// consume — an ask carries its own sessionID (the pod's registry is
+// global; the consult filters by session). Arming nil/empty clears the
+// side's registry: the ask RESOLVED (the answer routed through the
+// harness's own ask flow — the callback leg the pending-input coupling
+// reads). The endpoints answer 404 only while a side has never been
+// armed (the "endpoint not implemented" authoritative empty the adapter
+// contract names); once armed, a cleared registry answers an EMPTY list
+// — a resolved ask, never a not-implemented pod.
+func (h *ScriptedHarness) ArmPendingAsks(questions, permissions []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pendingQuestions = questions
+	h.pendingPermissions = permissions
 }
 
 // MessageBodies returns every POST /session/:id/message body in order
@@ -166,6 +240,24 @@ func (h *ScriptedHarness) serve(w http.ResponseWriter, r *http.Request) {
 			turn = script(n)
 		}
 		writeJSONWire(w, http.StatusOK, h.messageWire(n, turn))
+	case r.Method == http.MethodGet && r.URL.Path == "/question":
+		h.mu.Lock()
+		armed, asks := h.pendingQuestions != nil, h.pendingQuestions
+		h.mu.Unlock()
+		if !armed {
+			writeJSONWire(w, http.StatusNotFound, `{"name":"RouteNotFound","data":{"message":"not found"}}`)
+			return
+		}
+		writeJSONWire(w, http.StatusOK, "["+strings.Join(asks, ",")+"]")
+	case r.Method == http.MethodGet && r.URL.Path == "/permission":
+		h.mu.Lock()
+		armed, asks := h.pendingPermissions != nil, h.pendingPermissions
+		h.mu.Unlock()
+		if !armed {
+			writeJSONWire(w, http.StatusNotFound, `{"name":"RouteNotFound","data":{"message":"not found"}}`)
+			return
+		}
+		writeJSONWire(w, http.StatusOK, "["+strings.Join(asks, ",")+"]")
 	case r.Method == http.MethodGet && r.URL.Path == "/session/"+h.session+"/message":
 		// The V1 store shape: a BARE array (the sync response message is
 		// the same shape the store walks carry).
@@ -197,6 +289,8 @@ func (h *ScriptedHarness) messageWire(n int, turn ScriptedTurn) string {
 		w += `"parts":[],`
 	case turn.Partial:
 		w += `"parts":[{"type":"text","text":"` + jsonEscapeWire(turn.partialText()) + `"}],`
+	case turn.Tool != nil:
+		w += `"parts":[` + turn.Tool.wirePart(n) + `],`
 	case turn.Text != "":
 		w += `"parts":[{"type":"text","text":"` + jsonEscapeWire(turn.Text) + `"}],`
 	default:

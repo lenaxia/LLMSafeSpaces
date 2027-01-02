@@ -72,7 +72,8 @@ func runWithFakes(t *testing.T, body string) string {
 }
 
 // Pin (a): the drill pre-step must hand helm EXACTLY the drill-shape
-// flags (relay on, namespaced scope, the local router image) — the
+// flags (relay on, cluster scope — the production posture since
+// tsk-inky-finch-masks — the local router image) — the
 // owner's drill flips only the relay flag, so the workflow must put the
 // release into the valid shape first — and wait out both rollouts.
 // EXECUTABLE: a mid-continuation comment or broken backslash silently
@@ -82,7 +83,6 @@ func TestUS72DrillPreStep_ExecutableFlagSet(t *testing.T) {
 	for _, want := range []string{
 		"--reuse-values",
 		"relayOnlyKeyDelivery.enabled=true",
-		"rbac.scope=namespace",
 		"controller.inferenceRelay.router.image.repository=llmsafespaces/relay-router",
 		"controller.inferenceRelay.router.image.tag=ci", // $IMAGE_TAG from the step env (set to ci by the harness)
 		"--wait",
@@ -90,6 +90,9 @@ func TestUS72DrillPreStep_ExecutableFlagSet(t *testing.T) {
 		if !strings.Contains(argv, want) {
 			t.Errorf("pre-step helm must receive %q — a continuation break silently drops it (captured argv: %s)", want, argv)
 		}
+	}
+	if strings.Contains(argv, "rbac.scope=namespace") {
+		t.Errorf("pre-step must keep the install's cluster scope (--reuse-values) — the drill/sweep evidence is for the production rbac.scope=cluster posture (captured argv: %s)", argv)
 	}
 	for _, rollout := range []string{
 		"rollout status deployment/llmsafespaces-controller",
@@ -142,9 +145,13 @@ func TestUS72Drill_RouterImageBuildStep(t *testing.T) {
 
 // Pin (d): the hard regression gate — EVERY cluster-scope consumer
 // install must carry the relay-OFF pin in the same command context (the
-// #1534 flip made relay-on the chart default, and the chart refuses
-// relay-on + rbac.scope=cluster at render; a silently dropped pin
-// reintroduces the identical next-run install failure undetected).
+// #1534 flip made relay-on the chart default). The chart no longer
+// refuses relay-on + rbac.scope=cluster (tsk-inky-finch-masks: the
+// controller's Secret access is namespaced under relay-only), but these
+// consumers neither build nor kind-load the llm-relay router image, so
+// a relay-on install would wedge on the router rollout / startup guard;
+// the nightly drill-shape step is the one site that turns relay-only on
+// under cluster scope, with the local router image.
 // Table-driven over all seven sites: occurrences of the cluster-scope
 // set must EQUAL occurrences of the relay pin — no site may keep a
 // cluster install without its pin, and no orphan pins may hide a
@@ -179,7 +186,7 @@ func TestUS72ClusterScopeConsumers_CarryRelayOffPin(t *testing.T) {
 				t.Fatalf("%s no longer carries a cluster-scope install (%q absent) — update this pin table if the site's shape changed", s.file, s.cluster)
 			}
 			if relayN < clusterN {
-				t.Fatalf("%s has %d cluster-scope install(s) but only %d relay-off pin(s) — the US-72.5 flip made relay-on the default and the chart REFUSES relay-on + cluster scope at render: the next install of this site fails (runbook 'Known interactions' remedy: pin relayOnlyKeyDelivery.enabled=false at every cluster-scope install)",
+				t.Fatalf("%s has %d cluster-scope install(s) but only %d relay-off pin(s) — the US-72.5 flip made relay-on the default and this site does not deploy the llm-relay router image: the next install of this site wedges on the relay plane (pin relayOnlyKeyDelivery.enabled=false at every cluster-scope consumer that does not run the relay drill)",
 					s.file, clusterN, relayN)
 			}
 			if s.file == "../values-cluster.yaml" {

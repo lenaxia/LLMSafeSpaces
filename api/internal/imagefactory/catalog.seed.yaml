@@ -255,6 +255,28 @@ extensions:
     supportedBases: [bookworm]
     description: "Julia (LTS) for scientific computing"
 
+  # ── MCP bridges (type: npm — integrity-pinned lockfile installs) ──────
+  # type=npm Value is a package-lock.json (here via valueFile, embedded
+  # from npm/). Rendered as `npm ci --ignore-scripts` (every tarball's
+  # sha512 checked against the lockfile) + a build-failing `npm audit
+  # signatures`, into root-owned /opt/llmsafespaces/<pkg> with a
+  # /usr/local/bin/<bin> wrapper on the BASE image's node (mise node@lts;
+  # no node-* extension needed). Why not `type: mise` (npm:pkg@ver pins
+  # only the top level, runs install scripts) or `type: file` (can ship
+  # the lockfile but cannot run the install): npm.go header.
+  #
+  # The ID carries the exact version and is IMMUTABLE (design/0046 #7):
+  # a bump is a NEW entry (new ID + new npm/<pkg>-<ver>/ dir) and the old
+  # one is retired, never an in-place lockfile edit (the seed never
+  # rewrites an existing row). Bump procedure + provenance checks:
+  # npm/README.md. TestSeed_NpmEntriesPinnedToTheirID enforces ID == dir
+  # == locked version.
+  - id: mcp-remote-0.19.0
+    type: npm
+    valueFile: npm/mcp-remote-0.19.0/package-lock.json
+    supportedBases: [bookworm]
+    description: "mcp-remote 0.19.0 — stdio→HTTP MCP bridge (k8s MCP); /usr/local/bin/mcp-remote"
+
   # ── Misc ──────────────────────────────────────────────────────────────
   - id: motd-welcome
     type: file

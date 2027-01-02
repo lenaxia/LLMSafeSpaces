@@ -175,7 +175,10 @@ docker build --network host \
   -f runtimes/pi/Dockerfile -t "$REG/llmsafespaces/pi:ci" runtimes/pi
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=s5ovl \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
-docker build --network host \
+# github_token secret: authenticates mise's GitHub API calls (shared CI
+# NAT egress exhausts the unauthenticated quota); empty/unset GITHUB_TOKEN
+# builds unauthenticated, as before. Never an ARG/ENV — secret mount only.
+docker build --network host --secret id=github_token,env=GITHUB_TOKEN \
   -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
 for img in agentd opencode pi controller runtime-base; do
   docker push "$REG/llmsafespaces/$img:ci" >/dev/null
@@ -228,6 +231,7 @@ HELM_PIN_ARGS=(
 )
 HELM_LEAN_ARGS=(
   --set api.enabled=false --set mcp.enabled=false --set migrations.enabled=false
+  --set frontend.enabled=false
   --set rbac.scope=cluster \
     --set relayOnlyKeyDelivery.enabled=false
   --set "webhooks.allowedImageRegistries[0]=$REG/llmsafespaces/"
@@ -245,6 +249,11 @@ log "installing controller-lean chart with ALL THREE pins (single-container mode
 helm upgrade --install "$RELEASE" helm -n "$NS" --create-namespace \
   "${HELM_LEAN_ARGS[@]}" "${HELM_PIN_ARGS[@]}" \
   --wait --timeout 420s || { setup_diagnostics; exit 1; }
+# #2538 ships an arm64 Workspace default; this kind cluster's nodes are
+# amd64, so pin the installed CRD's default to the node arch (else every
+# arch-less workspace stays Pending with no node). Pinned by
+# local/kind_arch_pin_test.go.
+bash hack/kind-pin-workspace-arch.sh
 
 WEBHOOK_SVC="${RELEASE}-llmsafespaces-controller-webhook"
 for i in $(seq 1 60); do

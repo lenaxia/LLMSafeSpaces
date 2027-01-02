@@ -43,3 +43,44 @@ func init() {
 func countBindNotPersisted(surface string) {
 	harnessBindNotPersistedTotal.WithLabelValues(surface).Inc()
 }
+
+// harnessEnabledReadFallbackTotal counts EnabledHarnesses/HarnessCatalog
+// reads that could not read the harness.enabled setting and served the
+// opencode-only fallback (tsk-torrid-sapling-kicks). Each tick is a
+// read whose answer may be hiding a configured harness (pi) from the
+// new-workspace picker; the LLMSafeSpacesHarnessEnabledReadFallback
+// alert rides it, and the catalog's Fallback flag is the admin-visible
+// twin. A healthy instance never ticks it.
+var harnessEnabledReadFallbackTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "llmsafespaces_harness_enabled_read_fallback_total",
+		Help: "Harness enabled-set reads that failed to read the harness.enabled instance setting and served the opencode-only fallback (a configured non-default harness is hidden from new-workspace pickers while this ticks)",
+	},
+)
+
+// harnessBuildabilityReadFallbackTotal counts reads of the controller's
+// published harness verdicts (llmsafespaces-controller-harnesses) that
+// failed and fell open: every harness was treated as buildable. A
+// permanently failing read (an RBAC mis-roll) re-offers an unbuildable
+// harness, the 2026-12-27 57d76dfa precondition, so this must alert. A
+// healthy instance never ticks it.
+var harnessBuildabilityReadFallbackTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "llmsafespaces_harness_buildability_read_fallback_total",
+		Help: "Reads of the controller's published harness buildability verdicts that failed and fell open (every harness treated as buildable; an unbuildable harness may be offered while this ticks)",
+	},
+)
+
+func init() {
+	prometheus.MustRegister(harnessEnabledReadFallbackTotal, harnessBuildabilityReadFallbackTotal)
+}
+
+// countHarnessBuildabilityReadFallback ticks the verdict-read fallback counter.
+func countHarnessBuildabilityReadFallback() {
+	harnessBuildabilityReadFallbackTotal.Inc()
+}
+
+// countHarnessEnabledReadFallback ticks the fallback counter.
+func countHarnessEnabledReadFallback() {
+	harnessEnabledReadFallbackTotal.Inc()
+}

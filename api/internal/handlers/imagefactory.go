@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/buildsvc"
+	"github.com/lenaxia/llmsafespaces/api/internal/imagefactory/provider"
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 )
 
@@ -51,14 +53,15 @@ type orgResolver interface {
 // (design/0046, design/0047). Read-only in S3; POST /configs in S4;
 // callback + status derivation in S5; admin endpoints in S7.
 type ImageFactoryHandler struct {
-	store      imageFactoryStore
-	orgs       orgResolver
-	dispatcher buildDispatcher
-	logger     pkginterfaces.LoggerInterface
+	store  imageFactoryStore
+	orgs   orgResolver
+	logger pkginterfaces.LoggerInterface
+	// provider runs the builds (image-factory design §3). nil = image
+	// builds are not configured: POST /configs returns 503.
+	provider provider.ImageFactoryProvider
 
 	// S5: callback + failure handling.
 	buildStore  buildStore
-	imageRepo   string
 	callbackURL string
 	explainer   failureExplainer
 	adminStore  extensionReviewer
@@ -69,9 +72,10 @@ func NewImageFactoryHandler(store imageFactoryStore, orgs orgResolver) *ImageFac
 	return &ImageFactoryHandler{store: store, orgs: orgs}
 }
 
-// SetDispatcher wires the GH Actions build dispatcher.
-func (h *ImageFactoryHandler) SetDispatcher(d buildDispatcher) {
-	h.dispatcher = d
+// SetProvider wires the build provider selected at startup
+// (provider.New; design §3.6). Without one, image builds are disabled.
+func (h *ImageFactoryHandler) SetProvider(p provider.ImageFactoryProvider) {
+	h.provider = p
 }
 
 // SetLogger installs a structured logger so the dispatch-failure path can
@@ -111,11 +115,38 @@ func (h *ImageFactoryHandler) SetExtensionReviewer(r extensionReviewer) {
 	h.adminStore = r
 }
 
-// SetBuildStore wires the build-scoped store (callback transitions).
-func (h *ImageFactoryHandler) SetBuildStore(bs buildStore, imageRepo, callbackURL string) {
+// SetBuildStore wires the build-scoped store (callback transitions) and
+// the callback base URL handed to a push provider.
+func (h *ImageFactoryHandler) SetBuildStore(bs buildStore, callbackURL string) {
 	h.buildStore = bs
-	h.imageRepo = imageRepo
 	h.callbackURL = callbackURL
+}
+
+// BuildService assembles the provider-agnostic build core (buildsvc)
+// from the handler's wiring. Construction is cheap and stateless, so it
+// is built per request; that keeps every existing setter (and struct-
+// literal construction in tests) working unchanged. It returns nil when
+// no provider is wired (builds disabled).
+func (h *ImageFactoryHandler) BuildService() *buildsvc.Service {
+	if h.provider == nil {
+		return nil
+	}
+	return buildsvc.New(buildsvc.Options{
+		Provider:    h.BuildProvider(),
+		Builds:      h.buildStore, // nil interface → nil: a nil store disables its path
+		Commits:     h.store,
+		Explainer:   h.explainer,
+		Reviewer:    h.adminStore,
+		Logger:      h.logger,
+		CallbackURL: h.callbackURL,
+	})
+}
+
+// BuildProvider is the provider the handler's builds run on (nil when
+// builds are disabled). The app wiring hands the same instance to the
+// build reconciler.
+func (h *ImageFactoryHandler) BuildProvider() provider.ImageFactoryProvider {
+	return h.provider
 }
 
 // CatalogResponse is the body of GET /v1/image-factory/catalog. Drives the

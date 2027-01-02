@@ -20,10 +20,11 @@ package opencode
 //
 // Wire limits, honestly pinned: the V1 message wire carries the
 // provider error verbatim (the message-level error object) — it is the
-// 429 surface. The V2 store wire models no verbatim provider error
-// (translateV2Message has none to attach), so the V2 dispatch arm
-// stays single-attempt for unclassifiable failures (pinned below) —
-// the sibling story's failed-turn surfacing is that shape's net.
+// 429 surface. The V2 store wire carries the provider error on the
+// assistant message's own error record when the harness wrote one
+// (decoded since design 0081 PR-1); a V2 turn-end with NO record stays
+// single-attempt for unclassifiable failures (pinned below) — the
+// sibling story's failed-turn surfacing is that shape's net.
 
 import (
 	"context"
@@ -291,9 +292,9 @@ func TestAdapterSend_Provider429_SteerSingleAttempt(t *testing.T) {
 	}
 }
 
-// TestAdapterSendV2_Provider429_NoVerbatimSingleAttempt: the V2 store
-// wire carries NO verbatim provider error (translateV2Message has none
-// to attach), so an unclassifiable V2 turn-end stays single-attempt —
+// TestAdapterSendV2_Provider429_NoVerbatimSingleAttempt: a V2 turn-end
+// whose assistant message carries NO error record has no verbatim
+// provider error to classify, so it stays single-attempt —
 // the loop is wired into the dispatch but cannot invent a retry
 // reason; the sibling story's failed-turn surfacing is that shape's
 // net. The pin proves the dispatch arm participates in the same
@@ -324,5 +325,44 @@ func TestAdapterSendV2_Provider429_NoVerbatimSingleAttempt(t *testing.T) {
 	}
 	if msg.Type != session.MessageAssistant {
 		t.Fatalf("message type: %q", msg.Type)
+	}
+}
+
+// TestAdapterSendV2_Provider429RecordRetries (design 0081 PR-1): the V2
+// store wire DOES carry the provider failure on the assistant message's
+// own error record; decoded, it reaches the SAME harness-agnostic 429
+// policy the V1 leg uses — a retryable 429 waits its instructed interval
+// and re-issues the prompt. Red before the record was decoded: the
+// failure was dropped, nothing could be classified, and the first
+// attempt's empty turn came back as "generation produced no content".
+func TestAdapterSendV2_Provider429RecordRetries(t *testing.T) {
+	f := newV2WireFake(t, true)
+	var attempts int32
+	f.respond["POST /api/session/ses_v2/prompt"] = func(w http.ResponseWriter, _ string) {
+		atomic.AddInt32(&attempts, 1)
+		writeJSON(w, http.StatusOK, `{"data":{"id":"msg_u","sessionID":"ses_v2"}}`)
+	}
+	errRec, _ := json.Marshal(map[string]string{"type": "provider.rate_limit", "message": ocCapacity429})
+	f.respond["GET /api/session/ses_v2/message"] = func(w http.ResponseWriter, _ string) {
+		if atomic.LoadInt32(&attempts) <= 1 {
+			writeJSON(w, http.StatusOK, `{"data":[{"type":"assistant","id":"a1","finish":"error","content":[],"error":`+string(errRec)+`}]}`)
+			return
+		}
+		writeJSON(w, http.StatusOK, `{"data":[{"type":"assistant","id":"a2","finish":"stop","content":[{"type":"text","id":"p1","text":"the real answer"}]}]}`)
+	}
+	policy, waits := ocFake429Policy(5)
+	a := ocAdapter429(t, f, policy, nil)
+	msg, err := a.Send(context.Background(), "", "ws", "ses_v2", "v2 pin", session.SendOpts{})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Fatalf("attempts: %d, want 2 (the decoded 429 record is retryable)", got)
+	}
+	if len(*waits) != 1 || (*waits)[0] != 300*time.Second {
+		t.Fatalf("waits: %v, want [300s] (the instructed interval)", *waits)
+	}
+	if msg.Error != nil || len(msg.Parts) == 0 {
+		t.Fatalf("retry did not land as a normal completion: %+v", msg)
 	}
 }

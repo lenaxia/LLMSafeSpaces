@@ -175,6 +175,86 @@ func MissingCredentials() []string {
 	return missing
 }
 
+// --- the pi spawn mode (#2480 AUDITOR-B F2) --------------------------------
+//
+// piVersionPin is the pi overlay's ONE version pin (runtimes/pi/Dockerfile
+// ARG PI_VERSION — the 1.10.0 pin, the REFRESH.md S6 drift-gate regime):
+// the local pi resolution resolves THE pinned release so the runner's
+// binary is the fleet's binary, exactly as opencodeVersionPin does for
+// the opencode spawn.
+const piVersionPin = "1.10.0"
+
+// PiVersionPin names the pi overlay's pinned version (the pin strings
+// in the arms' skip/log lines carry it — the fleet's binary provenance).
+func PiVersionPin() string { return piVersionPin }
+
+// pinnedPiBinaryPath is the pi cache lane's binary location (the cache
+// shape shared with the opencode lane — one resolved tree per machine,
+// every later resolution reuses it).
+func pinnedPiBinaryPath() string {
+	return filepath.Join(pinnedBinaryCacheDir(), fmt.Sprintf("pi-%s", piVersionPin))
+}
+
+// PiBinaryAvailable reports whether a real pi binary is resolvable
+// WITHOUT provisioning — the resolve lanes of PiBinary that answer by
+// fetching nothing: the PI_BINARY switch, a PATH binary, or the
+// pinned-cache tree a prior resolution left behind. It is the pi
+// real-binary arms' availability gate: those arms' provider IS the stub
+// relay (LLM_* credentials are never consulted), so the ONLY
+// environmental prerequisite is the real pi binary itself — an absent
+// binary skips the arm LOUDLY naming the gate, never fakes the wire
+// (governance rule 5).
+//
+// There is deliberately NO download lane for pi: pi's release artifact
+// is a DIRECTORY TREE (the bun-compiled executable plus the runtime
+// assets it resolves relative to itself — runtimes/pi/Dockerfile's
+// tree-layout ruling), so a one-file fetch cannot reproduce the
+// artifact the fleet runs. The tree comes from the operator's PI_BINARY
+// (the CI pi lanes export it), a PATH binary, or the pinned-cache tree
+// the capture harness left behind. Whether a tree can be provisioned is
+// a network question the gate answers by fetching nothing.
+func PiBinaryAvailable() bool {
+	if p := strings.TrimSpace(os.Getenv("PI_BINARY")); p != "" {
+		_, err := os.Stat(p) //nolint:gosec // G703: the operator-documented PI_BINARY switch, not untrusted input
+		return err == nil
+	}
+	if _, err := exec.LookPath("pi"); err == nil {
+		return true
+	}
+	_, err := os.Stat(pinnedPiBinaryPath()) //nolint:gosec // G703: the pinned-cache path is constructed from constants, not untrusted input
+	return err == nil
+}
+
+// PiBinary resolves the real pi binary for the local arms: PI_BINARY env
+// → PATH → the pinned-cache tree (piVersionPin). The RPC-mode SPAWN
+// itself stays the production machinery's — the supervisor's child
+// contract (piChildCmd's fixed argv: pi --mode rpc --session-dir …) is
+// what the fleet runs, and a bespoke local spawn would fork that
+// contract; the arms point the supervisor's spawn config at THIS binary.
+// The tree-layout caveat rides the resolution: the binary is only
+// runnable inside its release tree (the adjacent package.json + assets
+// it resolves), so the PINNED-CACHE and PI_BINARY lanes store/point at
+// the tree the Dockerfile layout preserves.
+func PiBinary(t *testing.T) string {
+	t.Helper()
+
+	if p := strings.TrimSpace(os.Getenv("PI_BINARY")); p != "" {
+		if _, err := os.Stat(p); err == nil { //nolint:gosec // G703: p is the operator-documented PI_BINARY switch (the spawn's own pin), not untrusted input
+			return p
+		}
+		t.Fatalf("localspawn: PI_BINARY=%q does not exist", p)
+	}
+	if p, err := exec.LookPath("pi"); err == nil {
+		return p
+	}
+	p := pinnedPiBinaryPath()
+	if _, err := os.Stat(p); err == nil { //nolint:gosec // G703: constructed path
+		return p
+	}
+	t.Fatalf("localspawn: no real pi binary resolvable (PI_BINARY unset, no pi on PATH, no pinned-cache tree at %s) — the pi real-binary arms need the pinned %s release tree; absent binaries skip LOUD naming this gate, they never fake the wire", p, piVersionPin)
+	return ""
+}
+
 // Server is one spawned opencode serve process.
 type Server struct {
 	// BaseURL is the loopback URL the drivers' endpoints point at.

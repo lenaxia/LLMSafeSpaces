@@ -90,7 +90,7 @@ type recordingIndex struct {
 	rebuilt map[string]int
 }
 
-func (r *recordingIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -110,8 +110,11 @@ func (r *recordingIndex) ListByWorkspace(_ context.Context, w string) ([]types.S
 	defer r.mu.Unlock()
 	return append([]types.SessionListItem{}, r.rows[w]...), nil
 }
-func (r *recordingIndex) DeleteByWorkspace(_ context.Context, _ string) error     { return nil }
-func (r *recordingIndex) MarkSessionDeleted(_ context.Context, _, _ string) error { return nil }
+func (r *recordingIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
+func (r *recordingIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+func (r *recordingIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) { return 0, nil }
 func (r *recordingIndex) DeleteSession(_ context.Context, w, s string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -208,3 +211,13 @@ func (r *recordingIndex) Register(_ context.Context, _, _, _ string) string { re
 
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
 func (r *recordingIndex) ResolveShortID(_ string, _ string) string { return "" }
+
+// Create / Observe / Reap: the ID1 registry seams. Reap records like
+// DeleteSession (the pass's reap is now the tombstoning transition).
+func (r *recordingIndex) Create(_ context.Context, _, _ string, _ types.SessionBirth) (string, error) {
+	return "", nil
+}
+func (r *recordingIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}

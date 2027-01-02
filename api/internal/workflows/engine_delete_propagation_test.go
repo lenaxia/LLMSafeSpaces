@@ -43,10 +43,11 @@ type recordingPropagator struct {
 	calls []propagationCall
 }
 
-func (p *recordingPropagator) PropagateSessionDeleted(_ context.Context, workspaceID, sessionID string) {
+func (p *recordingPropagator) PropagateSessionDeleted(_ context.Context, workspaceID, sessionID string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, propagationCall{workspaceID: workspaceID, sessionID: sessionID})
+	return nil
 }
 
 func (p *recordingPropagator) propagated() []propagationCall {
@@ -242,10 +243,11 @@ type sessionDeleteCall struct {
 	workspaceID, sessionID string
 }
 
-func (r *recordingSessionDelete) PropagateSessionDeleted(_ context.Context, workspaceID, sessionID string) {
+func (r *recordingSessionDelete) PropagateSessionDeleted(_ context.Context, workspaceID, sessionID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.called = append(r.called, sessionDeleteCall{workspaceID, sessionID})
+	return nil
 }
 
 func (r *recordingSessionDelete) calls() []sessionDeleteCall {
@@ -418,20 +420,21 @@ func TestExecuteRoutine_EphemeralDelete_NilEffects_NonFatal(t *testing.T) {
 // row count to zero once the fire's delete effects land. The bridge
 // mint is simulated with a direct index write (Register + title +
 // message); the effectuator adapter mirrors the production
-// ProxyHandler.ApplySessionDeleteEffects index half (mark deleted +
-// row delete) over the REAL sessionindex.Service.
+// ProxyHandler.ApplySessionDeleteEffects index half (the S4 tombstone:
+// durable tombstone + row delete) over the REAL sessionindex.Service.
 func TestExecuteRoutine_EphemeralCarrier_SessionIndexIntegrationToZero(t *testing.T) {
 	db := &mocks.MockDatabaseService{}
-	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_e2e_carrier", "opencode").Return("oc-e2e00001", nil)
+	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_e2e_carrier", mock.Anything).Return("oc-e2e00001", nil)
 	db.On("UpsertSessionTitle", mock.Anything, "ws-1", "ses_e2e_carrier", mock.Anything).Return(nil)
 	db.On("UpsertSessionMessage", mock.Anything, "ws-1", "ses_e2e_carrier", mock.AnythingOfType("time.Time")).Return(nil)
-	db.On("MarkSessionIndexDeleted", mock.Anything, "ws-1", "ses_e2e_carrier").Return(nil).Maybe()
-	db.On("DeleteSessionTree", mock.Anything, "ws-1", "ses_e2e_carrier").Return(nil)
+	db.On("TombstoneSessionTree", mock.Anything, "ws-1", "ses_e2e_carrier").Return([]string{"ses_e2e_carrier"}, nil)
 	index := sessionindex.New(db, nil)
 	require.NoError(t, index.Start())
 
 	// The live event bridge's mint during the carrier's brief life.
-	index.Register(context.Background(), "ws-1", "ses_e2e_carrier", "opencode")
+	_, err := index.Create(context.Background(), "ws-1", "ses_e2e_carrier",
+		types.SessionBirth{Evidence: types.SessionEvidencePod, Harness: "opencode"})
+	require.NoError(t, err)
 	require.NoError(t, index.UpsertTitle(context.Background(), "ws-1", "ses_e2e_carrier", "Reply OK"))
 	index.RecordMessage("ws-1", "ses_e2e_carrier", "", time.Now().UTC())
 
@@ -452,8 +455,7 @@ func TestExecuteRoutine_EphemeralCarrier_SessionIndexIntegrationToZero(t *testin
 	require.NoError(t, index.Stop())
 
 	require.Equal(t, "delivered", store.statuses["fire-e2e"])
-	db.AssertCalled(t, "MarkSessionIndexDeleted", mock.Anything, "ws-1", "ses_e2e_carrier")
-	db.AssertCalled(t, "DeleteSessionTree", mock.Anything, "ws-1", "ses_e2e_carrier")
+	db.AssertCalled(t, "TombstoneSessionTree", mock.Anything, "ws-1", "ses_e2e_carrier")
 }
 
 // indexDeleteEffects is the test mirror of the production
@@ -462,9 +464,8 @@ type indexDeleteEffects struct { // renamed seam: implements SessionDeletePropag
 	index *sessionindex.Service
 }
 
-func (e *indexDeleteEffects) PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) {
-	_ = e.index.MarkSessionDeleted(ctx, workspaceID, sessionID)
-	_ = e.index.DeleteSession(ctx, workspaceID, sessionID)
+func (e *indexDeleteEffects) PropagateSessionDeleted(ctx context.Context, workspaceID, sessionID string) error {
+	return e.index.TombstoneSession(ctx, workspaceID, sessionID)
 }
 
 // TestExecuteRoutine_RetryAttempts_CarriersPropagateSeparately is the
@@ -617,7 +618,7 @@ type orderingProbePropagator struct {
 	marked map[string]bool
 }
 
-func (p *orderingProbePropagator) PropagateSessionDeleted(_ context.Context, _, sessionID string) {
+func (p *orderingProbePropagator) PropagateSessionDeleted(_ context.Context, _, sessionID string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, sessionID)
@@ -625,6 +626,7 @@ func (p *orderingProbePropagator) PropagateSessionDeleted(_ context.Context, _, 
 		p.marked = make(map[string]bool)
 	}
 	p.marked[sessionID] = p.probe != nil && p.probe(sessionID)
+	return nil
 }
 
 func (p *orderingProbePropagator) markedAtEffects(sessionID string) bool {

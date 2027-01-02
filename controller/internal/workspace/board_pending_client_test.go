@@ -34,7 +34,7 @@ func boardPendingServer(t *testing.T, status int, body string, hits *int) *httpt
 func TestCachedBoardPending_FetchesAndCaches(t *testing.T) {
 	var hits int
 	srv := boardPendingServer(t, http.StatusOK,
-		`{"total":6,"backlog":4,"inProgress":1,"inReview":0,"failed":1,"pendingInput":0,"projects":2}`, &hits)
+		`{"total":6,"backlog":4,"inProgress":1,"reviewClaims":1,"pendingInput":0,"projects":2}`, &hits)
 	c := NewCachedBoardPendingClient(srv.URL, "tok", 30*time.Second, nil)
 
 	counts, ok := c.GetBoardPendingWork(context.Background(), "ws-1")
@@ -43,7 +43,7 @@ func TestCachedBoardPending_FetchesAndCaches(t *testing.T) {
 	require.Equal(t, 6, counts.Total)
 	require.Equal(t, 4, counts.Backlog)
 	require.Equal(t, 1, counts.InProgress)
-	require.Equal(t, 1, counts.Failed)
+	require.Equal(t, 1, counts.ReviewClaims)
 	require.Equal(t, 2, counts.Projects)
 
 	counts2, ok := c.GetBoardPendingWork(context.Background(), "ws-1")
@@ -129,4 +129,26 @@ func TestCachedBoardPending_AuthTokenSent(t *testing.T) {
 	_, ok := c.GetBoardPendingWork(context.Background(), "ws-1")
 	require.True(t, ok)
 	require.Equal(t, "sekret", gotAuth)
+}
+
+// The idle-activity member decodes (tsk-visioned-toybox-restricts); an
+// answer without it leaves Activity nil (a pre-activity API build).
+func TestCachedBoardPending_DecodesIdleActivity(t *testing.T) {
+	var hits int
+	srv := boardPendingServer(t, http.StatusOK,
+		`{"total":0,"activity":{"lastActivityAt":"2026-12-29T07:30:00Z","lastSessionFrameAt":"2026-12-29T07:30:00Z","liveClaims":2,"declaredWaits":1}}`, &hits)
+	c := NewCachedBoardPendingClient(srv.URL, "tok", 30*time.Second, nil)
+
+	counts, ok := c.GetBoardPendingWork(context.Background(), "ws-1")
+	require.True(t, ok)
+	require.True(t, counts.IsZero(), "activity never inflates the pending-work total")
+	require.NotNil(t, counts.Activity)
+	require.Equal(t, time.Date(2026, 12, 29, 7, 30, 0, 0, time.UTC), counts.Activity.LastActivityAt.UTC())
+	require.Equal(t, 2, counts.Activity.LiveClaims)
+	require.Equal(t, 1, counts.Activity.DeclaredWaits)
+
+	srv2 := boardPendingServer(t, http.StatusOK, `{"total":0}`, &hits)
+	counts, ok = NewCachedBoardPendingClient(srv2.URL, "tok", 30*time.Second, nil).GetBoardPendingWork(context.Background(), "ws-1")
+	require.True(t, ok)
+	require.Nil(t, counts.Activity)
 }

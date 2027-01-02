@@ -111,12 +111,13 @@ func (c *byoEnvelopeCache) Len() int {
 }
 
 // resolveDispatcher routes an envelope to the resolver its algorithm
-// discriminator names: KMS-mode envelopes to the boot-constructed KEK
-// provider (one per deployment), HPKE envelopes to the keypair manager's
-// generation-keyed resolvers. This is the per-request local resolve of D2.
+// discriminator names: HPKE envelopes (the production default, design 0058
+// §4.2 owner ruling 2026-12-31) to the keypair manager's generation-keyed
+// resolvers, and KMS-mode envelopes to the optional KEK provider when one is
+// wired. This is the per-request local resolve of D2.
 type resolveDispatcher struct {
 	keys *byoKeyManager
-	kms  secrets.StagingResolver // nil in HPKE (dev) deployments
+	kms  secrets.StagingResolver // optional KMS provider; nil by default (HPKE is the production mode)
 }
 
 func (d resolveDispatcher) Resolve(ctx context.Context, envelope string) ([]byte, error) {

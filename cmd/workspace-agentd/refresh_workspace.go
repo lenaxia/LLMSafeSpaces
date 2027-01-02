@@ -143,7 +143,7 @@ func writeAgentRefreshRestartMarkers(agentReason string, hint *PendingTurnHint) 
 			zap.String("path", markerPathFromEnv()), zap.Error(err))
 	}
 	pvcPath := platformDirFromEnv() + "/last-restart-reason.json"
-	if err := writeRestartReasonMarkerValue(pvcPath, m); err != nil {
+	if err := writePlatformRestartReason(pvcPath, m); err != nil {
 		log.Warn("refresh_workspace: PVC restart marker unwritable — the resume nudge will not see this reason, refresh proceeds",
 			zap.String("path", pvcPath), zap.Error(err))
 	}

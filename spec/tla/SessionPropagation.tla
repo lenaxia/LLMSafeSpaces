@@ -83,6 +83,23 @@
  *     unchanged from the pre-#2319 model.
  *   - The dedupe key IS the harness message id (one id space per
  *     plane: event ids from nextId, prompt keys from nextMsg).
+ *
+ * Scope note (tsk-level-seasoning-seizes, PR #2745). The model's
+ * "queued" row is the agentd ledger row while pi holds the prompt in
+ * its in-memory queue. Since that change the row stays LEDGERED (held)
+ * for the whole window and reaches ADMITTED only once pi has persisted
+ * the user entry; a deduped repeat no longer admits unless its first
+ * forward STARTED a run. That narrows the code to the model's own
+ * abstraction (queued until the boundary lands it, then delivered) and
+ * leaves every invariant here unchanged. NOT modeled, pinned by tests
+ * instead: the outbox's removal on admission, the held-row re-drive
+ * (2 s -> 60 s backoff, 24 h horizon, sweep exemption), the abort's
+ * clear_queue -> abort -> clear_queue drain and its re-queue (order,
+ * retry against a fresh child, the bridge's drained-key carry-over),
+ * the pause-mode AbortHold, and the reap/fleet-cap guard on a child
+ * holding queued input. The pins: pkg/agent/pi/abort_requeue_test.go,
+ * cmd/workspace-agentd/pi_abort_requeue_test.go, pi_queue_hold_test.go,
+ * sessionstate/held_admission_test.go, queued_window_suite_test.go.
  ***************************************************************************)
 
 EXTENDS Naturals, Sequences

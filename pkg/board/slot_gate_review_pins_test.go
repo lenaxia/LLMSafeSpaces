@@ -211,10 +211,18 @@ func (s *BoardSuite) TestSlotGate_PhantomReapControls() {
 	require.NotNil(s.T(), s.rawTask(idA).ClaimToken, "the claim survived")
 
 	// (b) A fresh mint is grace-protected (the stamp/register window).
-	_, idB := mk("fresh-mint")
+	wsB, idB := mk("fresh-mint")
 	s.refreshLease(idB)
 	require.Equal(s.T(), 0, reaps(), "the mint is inside the grace")
 	require.NotNil(s.T(), s.rawTask(idB).ClaimToken, "the claim survived")
+	// The grace is 500ms in this pin's config and (e)'s sweep counts
+	// the WHOLE sweep's reaps: an unregistered mint exits the grace
+	// window while the later arms run (the CI-timing flake this pin
+	// carried invisibly until the #2480 G4 gate made the slot-gate
+	// family CI-executed — run 51654602745). Register the mint now
+	// that (b)'s own assertions are done, so the later arms' global
+	// count stays 0 deterministically.
+	s.registerSession(wsB, *s.rawTask(idB).Assignee)
 
 	// (c) A fresh presence row vouches the owner alive (the false-reap
 	// guard: a registry lag must not reap a working session).
@@ -402,13 +410,14 @@ func (s *BoardSuite) TestSlotGate_ReviewBounceOnDeadImplementerSpawnsFreshWorker
 	}, "")
 	s.Require().NoError(err)
 	require.True(s.T(), v.Applied, "the fail verdict applied")
+	s.reclaimRequeued(s.svc, ws, task) // the re-queued story's next claim (tsk-torrid-pulley-types)
 
-	// The bounce landed in_progress WITHOUT a corpse claim: the mint
+	// The claim landed in_progress WITHOUT a corpse claim: the mint
 	// took the fresh-spawn arm — the fresh worker's OWN identity stamps
 	// (born-alive; the suite's spawn seam is synchronous), never the
 	// dead implementer's.
 	row = s.rawTask(task.ID)
-	require.Equal(s.T(), board.StageInProgress, row.Stage, "the fail verdict bounced the row")
+	require.Equal(s.T(), board.StageInProgress, row.Stage, "the re-queued story was claimed")
 	require.NotNil(s.T(), row.Assignee, "the fresh spawn stamped its own identity")
 	require.NotEqual(s.T(), implementer, *row.Assignee, "no corpse identity rides the re-claim")
 	require.NotNil(s.T(), row.ClaimToken, "the re-claim holds a fresh token")
@@ -466,9 +475,10 @@ func (s *BoardSuite) TestSlotGate_ReviewBounceOnUnregisteredImplementerRedispatc
 	}, "")
 	s.Require().NoError(err)
 	require.True(s.T(), v.Applied, "the fail verdict applied")
+	s.reclaimRequeued(s.svc, ws, task)
 
 	row = s.rawTask(task.ID)
-	require.Equal(s.T(), board.StageInProgress, row.Stage, "the bounce re-claim landed")
+	require.Equal(s.T(), board.StageInProgress, row.Stage, "the re-queued story's claim landed")
 	require.NotNil(s.T(), row.Assignee, "the legacy mint stamps the implementer identity")
 	require.Equal(s.T(), implementer, *row.Assignee, "the re-claim is the ORIGINAL implementer's")
 	require.Len(s.T(), redispatch.to, 1, "the re-dispatch turn reached the original implementer")

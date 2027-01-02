@@ -15,8 +15,17 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
+
+// bedrockModelsProviderID is the literal provider identity the live
+// Bedrock catalog reports (ModelsHandler's own copy of
+// api/internal/app/secrets_adapters.go's bedrockProviderSlug constant —
+// not imported directly to avoid a handlers->app import cycle, the same
+// reason PolicyHandler.BedrockModelSource is a function type rather than
+// an app.* reference). MUST equal "amazon-bedrock" exactly.
+const bedrockModelsProviderID = "amazon-bedrock"
 
 // ModelClient is the caller-shaped interface ModelsHandler needs from an
 // agent client: fetch the catalog and push config changes. Worklog 0377
@@ -36,6 +45,35 @@ type ModelClient interface {
 	PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error
 }
 
+// SessionModelPusher pushes a model selection into ALREADY-RUNNING
+// sessions, separate from ModelClient's PatchConfig (which only sets
+// the harness's boot-time/new-session default — pkg/agent/opencode's
+// client_245.go PatchConfigV2 patches "agents.build.model", which an
+// EXISTING session's own pinned model (set at session creation, or
+// by any prior explicit model switch) overrides; opencode's
+// per-session model is state the agent-level default cannot reach).
+//
+// Found live 2026-12-23: a workspace-level SetModel call reported
+// applied=true and correctly updated the workspace default AND the
+// agent-level config, yet an existing session kept sending to its
+// OLD pinned model (in this incident, a free-tier model the upstream
+// relay had since deprecated, producing a permanent per-turn 410).
+// SetModel never called the real per-session push
+// (POST /api/session/:id/model, pkg/agent.Adapter.SetSessionModel) —
+// this interface is that missing seam, scoped to exactly the two
+// calls SetModel needs: discover the workspace's sessions, then push
+// the resolved model into each one that is not archived.
+//
+// Implemented by pkg/agent.Adapter (ListSessions + SetSessionModel are
+// already real, implemented methods there for both the opencode and
+// pi harnesses) — no new adapter code, just a narrower seam so
+// ModelsHandler depends on exactly what it uses, matching the
+// ModelClient split's own H2-a rationale.
+type SessionModelPusher interface {
+	ListSessions(ctx context.Context, userID, workspaceID string) ([]session.Session, error)
+	SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error
+}
+
 // RelayStateChecker returns whether the relay injector has completed
 // for the given workspace. Production implementation resolves podIP +
 // password and calls /v1/readyz on the agentd admin port (4098).
@@ -51,14 +89,31 @@ type RelayStateChecker func(ctx context.Context, userID, workspaceID string) boo
 // gap 2: the ModelCatalogParser seam is retired; the handler layer
 // has nothing left to parse).
 type ModelsHandler struct {
-	agentClient     ModelClient
-	wsUpdater       ModelStore
-	policyChecker   OrgPolicyChecker
-	metricsRecorder ModelSelectionRecorder
-	modelCache      ModelCache
-	relayActive     bool
-	relayChecker    RelayStateChecker
-	logger          pkginterfaces.LoggerInterface
+	agentClient      ModelClient
+	sessionModelPush SessionModelPusher
+	wsUpdater        ModelStore
+	policyChecker    OrgPolicyChecker
+	metricsRecorder  ModelSelectionRecorder
+	modelCache       ModelCache
+	relayActive      bool
+	relayChecker     RelayStateChecker
+	logger           pkginterfaces.LoggerInterface
+
+	// bedrockModels is optional (nil in tests that don't care about
+	// Bedrock) — mirrors PolicyHandler.bedrockModels (see
+	// policies.go's BedrockModelSource doc comment for why this is a
+	// function type rather than importing app directly). Wired by
+	// app.New via SetBedrockModelSource so ListModels can drop a
+	// Bedrock catalog entry the platform's IAM role cannot actually
+	// invoke (2026-12-23: the live catalog genuinely lists bare
+	// foundation-model IDs like "anthropic.claude-opus-5-5" alongside
+	// the invokable region-prefixed inference-profile ID
+	// "us.anthropic.claude-opus-5-5" — selecting the bare one is a
+	// real, selectable trap: SetModel persists it, agentd's boot
+	// resolver can't find it in the seeded credential's Models map,
+	// and the workspace shows "default model ... unavailable" despite
+	// looking like a normal catalog pick).
+	bedrockModels BedrockModelSource
 }
 
 // NewModelsHandler creates a ModelsHandler with the required ModelClient.
@@ -73,6 +128,23 @@ func NewModelsHandler(agentClient ModelClient) *ModelsHandler {
 func (h *ModelsHandler) SetAgentClient(ac ModelClient)       { h.agentClient = ac }
 func (h *ModelsHandler) SetModelStore(s ModelStore)          { h.wsUpdater = s }
 func (h *ModelsHandler) SetPolicyChecker(p OrgPolicyChecker) { h.policyChecker = p }
+
+// SetSessionModelPusher wires the live per-session model push (see
+// SessionModelPusher's doc comment). Optional: a nil pusher keeps
+// SetModel's pre-fix behavior exactly (workspace default + agent
+// config only) rather than panicking — matching every other optional
+// dependency's nil-safe convention on this handler.
+func (h *ModelsHandler) SetSessionModelPusher(p SessionModelPusher) { h.sessionModelPush = p }
+
+// SetBedrockModelSource wires the CDK-derived Bedrock invokable-model
+// source so ListModels can drop a catalog entry the platform's IAM
+// role cannot actually invoke. Optional — a handler with no source
+// configured serves the catalog unfiltered, exactly as before this
+// change (same fail-open convention as PolicyHandler.SetBedrockModelSource).
+func (h *ModelsHandler) SetBedrockModelSource(src BedrockModelSource) {
+	h.bedrockModels = src
+}
+
 func (h *ModelsHandler) SetMetricsRecorder(r ModelSelectionRecorder) {
 	h.metricsRecorder = r
 }
@@ -196,6 +268,36 @@ func (h *ModelsHandler) ListModels(c *gin.Context) {
 		}
 	}
 	annotated = usable
+
+	// Filter Bedrock catalog entries the platform's IAM role cannot
+	// actually invoke (2026-12-23: the live Bedrock catalog lists both
+	// the invokable region-prefixed inference-profile ID and a bare
+	// foundation-model ID for the same model, e.g.
+	// "us.anthropic.claude-opus-5-5" alongside "anthropic.claude-opus-5-5"
+	// — only the former is in the IAM role's allowed ARNs, but both were
+	// previously served as equally-selectable catalog entries). Narrow
+	// on purpose: only drops amazon-bedrock entries, and only when
+	// SetBedrockModelSource was wired and returned a non-empty set —
+	// same fail-open convention as PolicyHandler.rejectedBedrockModelIDs,
+	// so a plumbing gap degrades to "unfiltered", never to "no models".
+	if h.bedrockModels != nil {
+		if invokable := h.bedrockModels(); len(invokable) > 0 {
+			allowed := make(map[string]struct{}, len(invokable))
+			for _, id := range invokable {
+				allowed[id] = struct{}{}
+			}
+			filtered := make([]annotatedModel, 0, len(annotated))
+			for _, m := range annotated {
+				if m.ProviderID == bedrockModelsProviderID {
+					if _, ok := allowed[m.ID]; !ok {
+						continue
+					}
+				}
+				filtered = append(filtered, m)
+			}
+			annotated = filtered
+		}
+	}
 
 	// US-43.8: Filter by org policy.
 	if h.policyChecker != nil && h.wsUpdater != nil {
@@ -365,6 +467,44 @@ func (h *ModelsHandler) SetModel(c *gin.Context) {
 			} else {
 				applied = true
 				resolvedModel = resolved
+			}
+		}
+	}
+
+	// Push the SAME selection into every already-running, non-archived
+	// session (found live 2026-12-23: PatchConfig above only sets the
+	// agent-level default for FUTURE sessions — an existing session
+	// keeps its own pinned model and ignores it, so a session stuck on
+	// a since-deprecated free model stayed stuck through this call
+	// forever, even though the workspace default and the UI's "current
+	// model" both correctly showed the new selection). Best-effort and
+	// never fails the request: the workspace default and agent config
+	// are already durably persisted above, and a push failure on one
+	// session must not roll back or block the others. Gated on
+	// resolvedModel (the SAME qualified value PatchConfig used) so a
+	// session only gets pushed a model this call actually resolved and
+	// applied — never a flat/unresolved value PatchConfig itself
+	// skipped.
+	if h.sessionModelPush != nil && resolvedModel != "" {
+		idx := strings.Index(resolvedModel, "/")
+		ref := &session.ModelRef{ID: resolvedModel[idx+1:], Provider: resolvedModel[:idx]}
+		sessions, listErr := h.sessionModelPush.ListSessions(c.Request.Context(), userID, workspaceID)
+		if listErr != nil {
+			h.warn("SetModel: list sessions for live push failed", "error", listErr.Error())
+		}
+		for _, s := range sessions {
+			if s.Archived {
+				continue
+			}
+			// Skip a session whose model already matches — a no-op
+			// push still round-trips to the pod, and the common case
+			// (the workspace already had one session, now getting the
+			// SAME value it already had) should not pay that cost.
+			if s.Model != nil && s.Model.ID == ref.ID && s.Model.Provider == ref.Provider {
+				continue
+			}
+			if pushErr := h.sessionModelPush.SetSessionModel(c.Request.Context(), userID, workspaceID, s.ID, ref); pushErr != nil {
+				h.warn("SetModel: live push to existing session failed", "sessionID", s.ID, "error", pushErr.Error())
 			}
 		}
 	}

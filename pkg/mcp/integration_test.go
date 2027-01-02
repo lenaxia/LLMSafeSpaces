@@ -93,10 +93,17 @@ func TestIntegration_FullWorkflow(t *testing.T) {
 	// wrap-up review tools (board_record_wrapup_verdict,
 	// board_ack_epic_wrapup) = 70, PLUS 1 board_adopt_project
 	// (#1747 amended 2026-12-13, issue #2309 — the ONE legal retarget
-	// path, orphan-only) = 71).
+	// path, orphan-only) = 71, PLUS 1 bedrock_status (follow-up to
+	// #2444 — "configurable via UX/API/MCP/SDK") = 72, PLUS 2
+	// org_bedrock_models_(list|set) (this task, 2026-12-23 — the write
+	// half of Bedrock configurability: an org admin can narrow the
+	// CDK/IAM-derived Bedrock model set for their org) = 74, PLUS 2
+	// harness_list / harness_enabled_set (tsk-torrid-sapling-kicks —
+	// the instance harness offer readable by any user, settable by a
+	// platform admin) = 76).
 	toolsResp, err := mcpClient.ListTools(ctx, mcp.ListToolsRequest{})
 	require.NoError(t, err)
-	assert.Len(t, toolsResp.Tools, 71)
+	assert.Len(t, toolsResp.Tools, 76)
 
 	toolNames := make(map[string]bool)
 	toolSchemas := make(map[string]mcp.Tool)
@@ -133,6 +140,8 @@ func TestIntegration_FullWorkflow(t *testing.T) {
 	assert.True(t, toolNames["session_history"])
 	assert.True(t, toolNames["run_resolve"])
 	assert.True(t, toolNames["workspace_file_upload"])
+	assert.True(t, toolNames["harness_list"])
+	assert.True(t, toolNames["harness_enabled_set"])
 
 	// 2. workspace_create
 	result, err := mcpClient.CallTool(ctx, mcp.CallToolRequest{

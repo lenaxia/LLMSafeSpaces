@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +59,16 @@ func newReapFixture(t *testing.T, reap reapConfig, extraEnv ...string) *reapFixt
 		pollEvery: time.Hour,
 		childCap:  reap.childCap,
 	}
+	// #main-2026-12-24: Shutdown any child still attached at test end.
+	// TestIdleReap_UnarmedZeroConfigKeepsSemantics deliberately exercises
+	// the unarmed (zero-config) path, where ReapIdle reaps nothing by
+	// design — so without this, its attached child outlives the test
+	// and keeps writing into t.TempDir()'s directory after the test
+	// function returns, racing Go's own TempDir cleanup ("RemoveAll
+	// cleanup: ... directory not empty"). Matches the Shutdown-on-
+	// cleanup pattern already used by pi_bridge_dedupe_test.go and
+	// pi_fleet_cap_test.go; idempotent on a policy with no children.
+	t.Cleanup(func() { _ = policy.Shutdown(context.Background()) })
 	// The any-id script: prompt emits start+settle (the fake's any-id
 	// fallback — a prompted child writes its transcript then settles).
 	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
@@ -168,6 +179,36 @@ func TestIdleReap_BusyChildNeverReaped(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 	require.Equal(t, 0, f.policy.ReapIdle(time.Now()), "a busy child is never reaped (in-flight turn)")
+	require.Equal(t, 1, f.policy.childCount())
+}
+
+// TestIdleReap_TurnStartAtPublishNeverWiped — the #2619 pin (the
+// BusyChildNeverReaped flake's root cause, a PRODUCT race): the supervise
+// loop published the new child (s.child set — waitLive's fast path and
+// every Call read it) BEFORE folding the generation boundary
+// (GenerationStart, which voids busy). A turn whose agent_start folded in
+// that window — an Attach that returned on the fast path, a prompt that
+// reached the just-published child — was wiped back to idle, and the reap
+// then killed a mid-turn child. The seam parks the turn start at the
+// exact publication instant; deterministic both ways (born red against
+// the publish-then-boundary order: GenerationStart ran after the seam).
+func TestIdleReap_TurnStartAtPublishNeverWiped(t *testing.T) {
+	f := newReapFixture(t, reapConfig{
+		idleTTL:          50 * time.Millisecond,
+		neverPromptedTTL: 50 * time.Millisecond,
+	})
+	const sid = "reap_publish1"
+	f.writeTranscript(t, sid, time.Hour) // stale: only busy can hold it
+	var once sync.Once
+	f.policy.base.afterPublish = func() {
+		once.Do(func() {
+			f.agg.ApplyEvent(sid, &piRecord{Type: "agent_start"}, []byte(`{"type":"agent_start"}`), time.Now())
+		})
+	}
+	attachWait(t, f.policy, sid)
+
+	require.Contains(t, f.agg.busySessions(), sid, "a turn started the instant the child became reachable survives the generation boundary")
+	require.Equal(t, 0, f.policy.ReapIdle(time.Now()), "a busy child is never reaped (the turn started at publication)")
 	require.Equal(t, 1, f.policy.childCount())
 }
 

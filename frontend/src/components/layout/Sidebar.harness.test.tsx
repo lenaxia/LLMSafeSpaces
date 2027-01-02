@@ -522,3 +522,89 @@ describe("Sidebar — empty-state first-session CTA (D5)", () => {
     expect(screen.queryByTestId("empty-state-new-session")).not.toBeInTheDocument();
   });
 });
+
+describe("Sidebar — kebab version badge reads the workspace's harness (#2501)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  });
+
+  async function openWorkspaceKebab(): Promise<void> {
+    const user = userEvent.setup();
+    const kebabButtons = await screen.findAllByLabelText("Actions");
+    await user.click(kebabButtons[0]!);
+  }
+
+  // Born-red pin per #2416 — the wrong-harness shape. The kebab badge
+  // hardcoded the name (`opencode v${workspace.agentVersion}`), so a pi
+  // workspace read "opencode v0.44.50". The badge must read the
+  // workspace's OWN harness — the same field the HarnessBadge consumes
+  // one row below — and never a hardcoded name. Pre-fix this test
+  // reddens on BOTH assertions: "pi v…" absent, the hardcoded
+  // "opencode v…" present.
+  it("a pi workspace's kebab badge reads 'pi v{agentdVersion}' — never the hardcoded name", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Pi Workspace", harness: "pi", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    // The badge reads the workspace's actual harness.
+    expect(await screen.findByText("pi v0.44.50")).toBeInTheDocument();
+    // …and NEVER the hardcoded name — this is the shape that reddens.
+    expect(screen.queryByText("opencode v0.44.50")).not.toBeInTheDocument();
+  });
+
+  // The pin's companion: the agentd version's PRESENCE — the badge's
+  // version renders at all (the RCA chain's terminal leg:
+  // mirrorAgentdVersion → status.agentdVersion → workspace.agentVersion).
+  // Harness-agnostic on purpose: the identity pin above owns the name;
+  // this one owns the version not silently dropping out of the footer.
+  it("the badge renders the agentd version's presence in the kebab footer", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Pi Workspace", harness: "pi", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText(/v0\.44\.50/)).toBeInTheDocument();
+  });
+
+  // Contrast: an opencode workspace is unchanged — the badge reads
+  // "opencode v…" because the workspace IS opencode, not because the
+  // string was hardcoded.
+  it("an opencode workspace's kebab badge reads 'opencode v{agentdVersion}'", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "OC Workspace", harness: "opencode", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
+  });
+
+  // The degrade arm: a workspace whose listing predates the harness
+  // field (harness unset — the bind-once story's legacy cluster)
+  // degrades to the PLATFORM DEFAULT constant, not a hardcoded string.
+  it("a workspace whose listing predates the harness field degrades to the platform default", async () => {
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ name: "Legacy Workspace", agentVersion: "0.44.50" })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+    await openWorkspaceKebab();
+
+    expect(await screen.findByText("opencode v0.44.50")).toBeInTheDocument();
+  });
+});

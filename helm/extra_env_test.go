@@ -53,8 +53,12 @@ func TestAPIExtraEnv_Render(t *testing.T) {
 	t.Run("empty by default — only hardcoded env present", func(t *testing.T) {
 		env := apiEnvNamesAndValues(t, "")
 		assert.Contains(t, env, "CONFIG_PATH")
-		assert.NotContains(t, env, "OPENCODE_V2_DELIVERY",
-			"the flag must stay off unless explicitly set — no accidental V2 delivery")
+		// S8 (settings audit F23): the delivery-regime flags are now
+		// first-class values (api.opencodeV2Delivery, default true), no
+		// longer extraEnv-only — the default renders them ON. The
+		// explicit-off path is pinned in deploy_hygiene_chart_test.go.
+		assert.Equal(t, "1", env["OPENCODE_V2_DELIVERY"],
+			"the first-class default (both live deploys ran it via extraEnv)")
 	})
 
 	t.Run("entries render and values are quoted", func(t *testing.T) {

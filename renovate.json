@@ -118,6 +118,13 @@
       "matchManagers": ["dockerfile"],
       "matchUpdateTypes": ["patch", "digest"],
       "groupName": "docker base images"
+    },
+    {
+      "description": "image-factory npm content (api/internal/imagefactory/npm/<pkg>-<ver>/): catalog extensions are immutable per ID, so a bump is a NEW catalog entry + dir, never an in-place lockfile edit (procedure: api/internal/imagefactory/npm/README.md). Surface new versions on the Dependency Dashboard only; never open or automerge a PR unprompted.",
+      "matchFileNames": ["api/internal/imagefactory/npm/**"],
+      "dependencyDashboardApproval": true,
+      "automerge": false,
+      "labels": ["dependencies", "renovate", "image-factory", "supply-chain"]
     }
   ],
   "vulnerabilityAlerts": {

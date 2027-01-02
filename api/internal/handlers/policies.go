@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/policy"
+	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -28,16 +29,39 @@ type PolicyHandler struct {
 	svc     *policy.Service
 	authSvc orgAuthService
 	logger  policyLogger
+
+	// bedrockModels is optional (nil in tests that don't care about
+	// Bedrock) — see SetBedrockModelSource.
+	bedrockModels BedrockModelSource
 }
 
 type policyLogger interface {
 	Warn(msg string, args ...any)
 }
 
+// BedrockModelSource returns the real, currently-invokable Bedrock model
+// IDs — the CDK/IAM-derived allowlist (resolveBedrockInvokeModelIDs in
+// api/internal/app/secrets_adapters.go), not a second hand-maintained
+// copy. Defined here (rather than importing app, which already imports
+// handlers) to avoid an import cycle; app.New supplies the real
+// function via SetBedrockModelSource.
+type BedrockModelSource func() []string
+
 // NewPolicyHandler constructs the handler. svc is used for cache invalidation
 // after mutations. logger is used to surface audit emission failures.
 func NewPolicyHandler(store policyStore, svc *policy.Service, authSvc orgAuthService, logger policyLogger) *PolicyHandler {
 	return &PolicyHandler{store: store, svc: svc, authSvc: authSvc, logger: logger}
+}
+
+// SetBedrockModelSource wires the CDK-derived Bedrock model allowlist so
+// Put can validate allowed_models/allowed_providers writes that
+// reference Bedrock model IDs against it (see secrets.IsBedrockModelID and
+// validateBedrockSubset below). Optional — a handler with no source
+// configured skips the Bedrock-specific check entirely and falls back
+// to the pre-existing shape-only validation, so this is purely
+// additive to isValidValue's existing behavior.
+func (h *PolicyHandler) SetBedrockModelSource(src BedrockModelSource) {
+	h.bedrockModels = src
 }
 
 // Get handles GET /api/v1/orgs/:id/policies. Returns all configured policies.
@@ -71,6 +95,17 @@ func (h *PolicyHandler) Put(c *gin.Context) {
 	if !isValidValue(key, body) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid policy value for key"})
 		return
+	}
+	if key == types.PolicyAllowedModels {
+		if rejected := h.rejectedBedrockModelIDs(body); len(rejected) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":           "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+				"rejected":        rejected,
+				"invokableModels": h.bedrockModels(),
+				"detail":          "The invokable set is derived from the platform's live IAM configuration for Bedrock-via-IRSA (GET /api/v1/orgs/:id/policies/bedrock-models reports it the same way, for building a picker UI); an org can narrow allowed_models to any subset of it, but cannot widen beyond it. If a model you expect is missing, ask a platform admin — it's added by updating the IAM role's allowed inference-profile ARNs (llmsafespaces-aws-cdk) and the matching BEDROCK_INVOKE_MODEL_IDS ConfigMap value, not by this endpoint.",
+			})
+			return
+		}
 	}
 
 	if err := h.store.SetOrgPolicy(c.Request.Context(), orgID, key, body, userID); err != nil {
@@ -167,4 +202,59 @@ func isValidValue(key types.OrgPolicyKey, body json.RawMessage) bool {
 		return json.Unmarshal(body, &arr) == nil
 	}
 	return false
+}
+
+// rejectedBedrockModelIDs parses body as a []string (the allowed_models
+// policy shape, already confirmed valid JSON by isValidValue) and
+// returns the subset of entries that look like Bedrock model IDs
+// (secrets.IsBedrockModelID — vendor-agnostic: anthropic., openai.,
+// optionally behind one us./eu./global./... region prefix) but are not in the CDK/IAM-derived invokable set
+// resolveBedrockInvokeModelIDs() reports via h.bedrockModels.
+//
+// This is deliberately narrow in the OTHER direction from
+// secrets.IsBedrockModelID: a non-Bedrock entry (OpenAI, Anthropic-direct,
+// custom endpoint) is never rejected here regardless of its value —
+// the CDK-derived constraint is specific to Bedrock-via-IRSA, which is
+// the only model family with an IAM-enforced "real invokable set" this
+// app can check against (design decision 2026-12-23, this task: the IAM
+// policy's ARN allowlist is the single source of truth for which
+// Bedrock models exist to invoke at all — see
+// resolveBedrockInvokeModelIDs's doc comment — so an org MUST NOT be
+// able to widen its member-visible model set beyond what IAM actually
+// permits by writing an arbitrary string into allowed_models; it MAY
+// freely narrow within that set, or set any non-Bedrock model ID,
+// exactly as before this change).
+//
+// Returns nil (not an error) when h.bedrockModels is unset — a handler
+// built without SetBedrockModelSource keeps the pre-existing,
+// shape-only validation behavior unchanged. Returns nil when body is
+// not a []string or resolveBedrockInvokeModelIDs returns no IDs
+// (defensive: never block a write on an internal plumbing gap the
+// caller has no way to diagnose from a generic policy endpoint).
+func (h *PolicyHandler) rejectedBedrockModelIDs(body json.RawMessage) []string {
+	if h.bedrockModels == nil {
+		return nil
+	}
+	var requested []string
+	if err := json.Unmarshal(body, &requested); err != nil {
+		return nil
+	}
+	invokable := h.bedrockModels()
+	if len(invokable) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(invokable))
+	for _, id := range invokable {
+		allowed[id] = struct{}{}
+	}
+	var rejected []string
+	for _, id := range requested {
+		if !secrets.IsBedrockModelID(id) {
+			continue
+		}
+		if _, ok := allowed[id]; !ok {
+			rejected = append(rejected, id)
+		}
+	}
+	return rejected
 }

@@ -6,6 +6,13 @@ import { Button, Card, CardContent, CardHeader, CardTitle } from "../ui";
 import { Toggle } from "../ui/Toggle";
 import { Spinner } from "../ui";
 import type { OrgResponse } from "../../api/orgs";
+import { BedrockModelPicker } from "./BedrockModelPicker";
+import { isBedrockModelIdLike } from "../../lib/bedrockModelId";
+
+/** The backend's effective MCP cap when the org has not set one
+ * (types.DefaultMaxMcpServersPerWorkspace). Shown as the field's value so a
+ * save persists what members already get, never a misleading 0. */
+export const DEFAULT_MAX_MCP_SERVERS_PER_WORKSPACE = 5;
 
 export function OrgAdminSettingsTab() {
   const { org } = useOutletContext<{ org: OrgResponse; isAdmin: boolean }>();
@@ -21,11 +28,17 @@ export function OrgAdminSettingsTab() {
   // Model/provider restrictions
   const [restrictModels, setRestrictModels] = useState(false);
   const [modelsText, setModelsText] = useState("");
+  // Bedrock-specific subset, kept separate from modelsText's free-form
+  // lines (this task, 2026-12-23) so the checkbox picker can toggle
+  // individual Bedrock IDs without the admin hand-editing a textarea;
+  // the two are merged back into one allowed_models write in
+  // saveModelRestrictions.
+  const [bedrockModels, setBedrockModels] = useState<string[]>([]);
   const [restrictProviders, setRestrictProviders] = useState(false);
   const [providersText, setProvidersText] = useState("");
 
   // MCP cap + default runtime
-  const [maxMcpPerWs, setMaxMcpPerWs] = useState(0);
+  const [maxMcpPerWs, setMaxMcpPerWs] = useState(DEFAULT_MAX_MCP_SERVERS_PER_WORKSPACE);
   const [defaultRuntime, setDefaultRuntime] = useState("");
 
   // Image restriction (design/0047 D3)
@@ -43,13 +56,20 @@ export function OrgAdminSettingsTab() {
 
       const models = toStringArray(get("allowed_models"));
       setRestrictModels(models.length > 0);
-      setModelsText(models.join("\n"));
+      // Split Bedrock-shaped IDs into the checkbox picker's state and
+      // keep the rest as free-form textarea lines, so a round-trip
+      // (load -> save without touching anything) reproduces the exact
+      // same allowed_models value. isBedrockModelIdLike mirrors the
+      // backend's secrets.IsBedrockModelID vendor-agnostic shape test
+      // (lib/bedrockModelId; the backend is the authority at write time).
+      setBedrockModels(models.filter(isBedrockModelIdLike));
+      setModelsText(models.filter((m) => !isBedrockModelIdLike(m)).join("\n"));
 
       const providers = toStringArray(get("allowed_providers"));
       setRestrictProviders(providers.length > 0);
       setProvidersText(providers.join("\n"));
 
-      setMaxMcpPerWs(toInt(get("max_mcp_servers_per_workspace"), 0));
+      setMaxMcpPerWs(toInt(get("max_mcp_servers_per_workspace"), DEFAULT_MAX_MCP_SERVERS_PER_WORKSPACE));
       setDefaultRuntime((get("default_runtime") as string) ?? "");
 
       const imageHashes = toStringArray(get("allowed_image_configs"));
@@ -92,9 +112,16 @@ export function OrgAdminSettingsTab() {
   }
 
   async function saveModelRestrictions() {
-    const list = restrictModels
+    // Merge the free-text non-Bedrock lines with the checkbox-picked
+    // Bedrock subset into one allowed_models write — see the
+    // bedrockModels state's doc comment above. When restrictModels is
+    // off, the whole policy is cleared (both halves), matching the
+    // pre-existing "unrestricted" semantics exactly.
+    const freeform = restrictModels
       ? modelsText.split("\n").map((s) => s.trim()).filter(Boolean)
       : [];
+    const bedrock = restrictModels ? bedrockModels : [];
+    const list = [...freeform, ...bedrock];
     await savePolicy("allowed_models", list, restrictModels ? "Model restrictions saved" : "Model restrictions cleared");
   }
 
@@ -146,12 +173,13 @@ export function OrgAdminSettingsTab() {
         <CardContent className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <span className="font-medium">Max workspaces per member</span>
+              <label htmlFor="org-max-workspaces" className="font-medium">Max workspaces per member</label>
               <p className="text-xs text-muted-foreground mt-1">
                 Total workspaces a member can own (0 = unlimited)
               </p>
             </div>
             <input
+              id="org-max-workspaces"
               type="number"
               min={0}
               value={maxWorkspaces}
@@ -161,12 +189,13 @@ export function OrgAdminSettingsTab() {
           </div>
           <div className="flex items-center justify-between">
             <div>
-              <span className="font-medium">Max active workspaces per member</span>
+              <label htmlFor="org-max-active" className="font-medium">Max active workspaces per member</label>
               <p className="text-xs text-muted-foreground mt-1">
-                Workspaces a member can run simultaneously (0 = unlimited)
+                Active workspaces a member can have when creating a new one (0 = unlimited)
               </p>
             </div>
             <input
+              id="org-max-active"
               type="number"
               min={0}
               value={maxActive}
@@ -202,12 +231,15 @@ export function OrgAdminSettingsTab() {
               <Toggle checked={restrictModels} onCheckedChange={setRestrictModels} />
             </div>
             {restrictModels && (
-              <textarea
-                className="w-full min-h-[100px] rounded-md border border-border bg-background px-3 py-2 text-sm font-mono"
-                placeholder={"gpt-4o\nclaude-sonnet-4-20250514\nglm-5.2"}
-                value={modelsText}
-                onChange={(e) => setModelsText(e.target.value)}
-              />
+              <>
+                <textarea
+                  className="w-full min-h-[100px] rounded-md border border-border bg-background px-3 py-2 text-sm font-mono"
+                  placeholder={"gpt-4o\nclaude-sonnet-5-5\nglm-5.2"}
+                  value={modelsText}
+                  onChange={(e) => setModelsText(e.target.value)}
+                />
+                <BedrockModelPicker orgId={org.id} selected={bedrockModels} onChange={setBedrockModels} />
+              </>
             )}
             <div className="flex justify-end">
               <Button onClick={saveModelRestrictions} disabled={saving} variant="outline">
@@ -254,12 +286,13 @@ export function OrgAdminSettingsTab() {
         <CardContent className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <span className="font-medium">Max MCP servers per workspace</span>
+              <label htmlFor="org-max-mcp" className="font-medium">Max MCP servers per workspace</label>
               <p className="text-xs text-muted-foreground mt-1">
-                Maximum MCP servers bound to a single workspace (0 = unlimited)
+                Maximum MCP servers bound to a single workspace (0 = unlimited, default {DEFAULT_MAX_MCP_SERVERS_PER_WORKSPACE})
               </p>
             </div>
             <input
+              id="org-max-mcp"
               type="number"
               min={0}
               value={maxMcpPerWs}
@@ -269,16 +302,17 @@ export function OrgAdminSettingsTab() {
           </div>
           <div className="flex items-center justify-between">
             <div>
-              <span className="font-medium">Default workspace image</span>
+              <label htmlFor="org-default-runtime" className="font-medium">Default workspace image</label>
               <p className="text-xs text-muted-foreground mt-1">
-                Image config name or hash for new workspaces (empty = platform default)
+                Image config hash for new workspaces (empty = platform default)
               </p>
             </div>
             <input
+              id="org-default-runtime"
               type="text"
               value={defaultRuntime}
               onChange={(e) => setDefaultRuntime(e.target.value)}
-              placeholder="e.g. python-3.12-node-22"
+              placeholder="e.g. s-abc123def456"
               className="w-64 rounded-md border border-border bg-background px-3 py-1.5 text-sm"
             />
           </div>

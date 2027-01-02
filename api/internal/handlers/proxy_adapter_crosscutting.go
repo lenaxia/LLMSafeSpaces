@@ -180,14 +180,10 @@ func (h *ProxyHandler) postAdapterSuccess(c *gin.Context, workspace *v1.Workspac
 	}
 
 	if h.sessionIndex != nil && sessionID != "" && isWriteOp {
-		// Design 0066 registration seam: the first row-creating write
-		// for a (workspace, session) pair mints the short id; the
-		// known-registered LRU keeps the hot path write-free after
-		// first sight. The harness type is the adapter serving this
-		// request — opencode, the only live adapter today (the CRD's
-		// Runtime field names the sandbox image, not the harness);
-		// a second adapter plumbs its own type at its landing PR.
-		h.sessionIndex.Register(c.Request.Context(), workspaceID, sessionID, "opencode")
+		// ID1: the message record is an update-only registry
+		// observation. A session with no row is never minted here; the
+		// drain queues it for the adopter (a by-id harness probe, then
+		// the registry's Create).
 		h.sessionIndex.RecordMessage(workspaceID, sessionID, "", time.Now())
 	}
 
@@ -233,4 +229,11 @@ func (h *ProxyHandler) recordActivityIfTracked(workspaceID string) {
 	if h.activityTracker != nil {
 		h.activityTracker.Record(workspaceID)
 	}
+}
+
+// RecordActivity records human activity on a workspace from a non-proxy
+// surface (the web terminal, authenticated dev-preview; settings audit S3).
+// A no-op until Start has created the tracker.
+func (h *ProxyHandler) RecordActivity(workspaceID string) {
+	h.recordActivityIfTracked(workspaceID)
 }

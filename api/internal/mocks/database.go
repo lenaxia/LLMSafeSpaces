@@ -178,7 +178,7 @@ func (m *MockDatabaseService) Ping(ctx context.Context) error {
 	return m.Called(ctx).Error(0)
 }
 
-func (m *MockDatabaseService) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
+func (m *MockDatabaseService) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	args := m.Called(ctx, workspaceID)
 	return args.Int(0), args.Error(1)
 }
@@ -227,8 +227,21 @@ func (m *MockDatabaseService) DeleteSessionTree(ctx context.Context, workspaceID
 	return m.Called(ctx, workspaceID, sessionID).Error(0)
 }
 
-func (m *MockDatabaseService) MarkSessionIndexDeleted(ctx context.Context, workspaceID, sessionID string) error {
-	return m.Called(ctx, workspaceID, sessionID).Error(0)
+func (m *MockDatabaseService) TombstoneSessionTree(ctx context.Context, workspaceID, sessionID string) ([]string, error) {
+	args := m.Called(ctx, workspaceID, sessionID)
+	ids, _ := args.Get(0).([]string)
+	return ids, args.Error(1)
+}
+
+func (m *MockDatabaseService) TombstoneSessionRow(ctx context.Context, workspaceID, sessionID string) error {
+	args := m.Called(ctx, workspaceID, sessionID)
+	return args.Error(0)
+}
+
+func (m *MockDatabaseService) CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error) {
+	args := m.Called(ctx, workspaceID)
+	n, _ := args.Get(0).(int64)
+	return n, args.Error(1)
 }
 
 func (m *MockDatabaseService) UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error {
@@ -280,8 +293,13 @@ func (m *MockDatabaseService) FindWorkspaceIDByName(ctx context.Context, userID,
 	return args.String(0), args.Error(1)
 }
 
-func (m *MockDatabaseService) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
-	args := m.Called(ctx, workspaceID, sessionID, harnessType)
+func (m *MockDatabaseService) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID, birth)
+	return args.String(0), args.Error(1)
+}
+
+func (m *MockDatabaseService) EnsureSessionPhrase(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	args := m.Called(ctx, workspaceID, sessionID)
 	return args.String(0), args.Error(1)
 }
 

@@ -585,9 +585,26 @@ func (h *PodAutomationHandler) BoardPauseTask(c *gin.Context) {
 	h.BoardTaskLifecycle(c, h.boardMgr.PauseTask)
 }
 
-// BoardResumeTask clears the pause (resume directive).
+// BoardResumeTask clears the pause (resume directive). rerun is the
+// explicit re-run lever past the merged-PR hold (resume_merged.go).
 func (h *PodAutomationHandler) BoardResumeTask(c *gin.Context) {
-	h.BoardTaskLifecycle(c, h.boardMgr.ResumeTask)
+	raw, ws, owner, session, ok := h.resolveManager(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		RequestID string `json:"requestId"`
+		Rerun     bool   `json:"rerun"`
+	}
+	if raw != nil && !bindBoardBody(c, raw, &req) {
+		return
+	}
+	t, err := h.boardMgr.ResumeTask(c.Request.Context(), h.managerActor(owner, ws, session), "", c.Param("id"), req.RequestID, board.ResumeOptions{Rerun: req.Rerun})
+	if err != nil {
+		renderBoardError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
 }
 
 // BoardRearmTask is the attempts-exhaustion re-pool (#1832 WS3) on the
@@ -798,9 +815,14 @@ func (h *PodAutomationHandler) BoardManagerListTasks(c *gin.Context) {
 	if stage == "" && failed == "" {
 		ready = readySetFromTasks(tasks)
 	}
+	// 2026-12-27: the board-level backpressure state rides the list at
+	// the top level too (the project row carries the same pointer) — a
+	// manager reading "why are 12 stories ready and nothing claims"
+	// finds the answer on the read it already makes.
 	c.JSON(http.StatusOK, gin.H{
 		"project_id": p.ShortID,
 		"project":    p,
+		"pressure":   p.Pressure,
 		"tasks":      tasks,
 		"ready_set":  ready,
 		"count":      len(tasks),

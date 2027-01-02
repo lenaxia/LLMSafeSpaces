@@ -17,6 +17,7 @@ import (
 
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
@@ -336,4 +337,34 @@ func TestSessionIndexReconcile_BackfillSkipsTombstonedRow(t *testing.T) {
 
 	assert.Equal(t, 0, idx.registerCalls["ws-1/ses_deadnull"],
 		"a tombstoned session must not be backfilled (Register re-creates the row, #1882 r1)")
+}
+
+// S4: the pass's first step hard-cleans tombstoned rows — a writer that
+// raced the delete's commit left a row (here with history, so neither the
+// list diff nor the guard would ever reap it) — with no harness probe,
+// and records reaped_tombstoned. Removing the CleanTombstoned call from
+// runSessionIndexReconciliation leaves the row kept_for_operator forever.
+func TestSessionIndexReconcile_PassHardCleansTombstonedRow(t *testing.T) {
+	h, idx := reconcileTestHandler(t, map[string]bool{"ses_alive": true}, nil)
+	probed := 0
+	h.adapter.(*mockAdapter).getSessionFn = func(_ context.Context, _, _, _ string) (*session.Session, error) {
+		probed++
+		return nil, agent.ErrSessionNotFound
+	}
+	idx.seedRow("ws-1", "ses_alive")
+	idx.seedRowCounted("ws-1", "ses_raced", 5)
+	idx.markedDeleted["ws-1/ses_raced"] = true
+	before := promtestutil.ToFloat64(sessionindex.ReconcileOutcomeForTest("reaped_tombstoned"))
+
+	runReconcile(t, h, "ws-1")
+
+	assert.Equal(t, 1, idx.cleanCalls, "the pass runs the tombstone hard-clean")
+	assert.Equal(t, 1.0, promtestutil.ToFloat64(sessionindex.ReconcileOutcomeForTest("reaped_tombstoned"))-before,
+		"the cleaned row is recorded as reaped_tombstoned")
+	rows, err := idx.ListByWorkspace(context.Background(), "ws-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "the tombstoned history row is gone; the live row stays")
+	assert.Equal(t, "ses_alive", rows[0].ID)
+	assert.Zero(t, probed, "a tombstone is definitive: no by-ID probe is spent")
+	assert.Empty(t, h.state().GetReconcileMisses(context.Background(), "ws-1"), "no miss counter for the cleaned row")
 }

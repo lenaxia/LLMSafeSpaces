@@ -212,7 +212,10 @@ Verbatim ==
       "silent_empty",   \* the 200-with-empty-body — NO error text at all (the
                         \*   incident's silent shape: some gateways answer an
                         \*   exhausted backend with a 200 and an empty body)
-      "unresolvable" }  \* the bad model/config id (a cooldown cannot fix it)
+      "unresolvable",   \* the bad model/config id (a cooldown cannot fix it)
+      "refusal429" }    \* a provider POLICY refusal wrapped in a 429 + retry-after
+                        \*   shape (2026-12-27 aacdc929 class): permanent for the
+                        \*   request, so never a cooldown retry
 
 CauseClass == { "retryable", "unresolvable", "unknown" }
 
@@ -229,12 +232,15 @@ RowState == { "backlog", "claimed", "parked", "done", "failed" }
 
 \* Class(v) — the cause-class classification, mirroring
 \* ClassifyGenerationCause's order: unresolvable OUTRANKS (a bad id with
-\* a retry hint is still a bad id); only a capacity 429 WITH a Retry-After
+\* a retry hint is still a bad id); a provider policy refusal outranks the
+\* capacity arm (a refusal with a retry hint is still a refusal: unknown,
+\* escalated, never cooled down); only a capacity 429 WITH a Retry-After
 \* signal is retryable; everything else — the bare quota-429, the 5xx, the
 \* silent empty completion — is unknown. TOTAL over Verbatim by
 \* construction; the OTHER arm is the model's error vocabulary.
 Class(v) ==
     CASE v = "unresolvable" -> "unresolvable"
+      [] v = "refusal429"   -> "unknown"
       [] v = "cap429_300"   -> "retryable"
       [] v = "cap429_45"    -> "retryable"
       [] v = "quota429"     -> "unknown"
@@ -481,6 +487,13 @@ TypeOK == /\ gw \in {"up", "down"}
 NoUnclassifiedTurn == /\ lastClass # Unclassified
                       /\ (streak > 0 => lastClass # "none")
                       /\ \A v \in Verbatim : Class(v) # Unclassified
+
+\* PIN 1b — A POLICY REFUSAL IS NEVER RETRYABLE (2026-12-27 aacdc929):
+\* a provider policy refusal is permanent for the request, so the map
+\* never sends it down the cooldown arm, whatever 429/retry-after shape
+\* wraps it. Mutation M7 (the refusal arm deleted, so "refusal429" falls
+\* into the capacity arm as retryable) turns this RED.
+PolicyRefusalNeverRetried == Class("refusal429") # "retryable"
 
 \* NO SILENT OVERFLOW at the counter: the streak never reaches the trip
 \* threshold un-resolved — every crossing is met by the policy map in the

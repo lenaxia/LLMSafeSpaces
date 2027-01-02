@@ -223,11 +223,15 @@ The chart exposes ~150 documented values. Highlights:
 |-----|---------|---------|
 | `api.replicaCount` | `2` | Number of API pods |
 | `api.image.repository` | `llmsafespaces/api` | API container image |
-| `api.config.rateLimiting.enabled` | `true` | API per-user rate limiting |
 | `controller.replicaCount` | `1` | Number of controller pods |
 | `controller.watchNamespaces` | `""` | Comma-separated namespaces to watch. Empty DERIVES the workspace namespace under `rbac.scope=namespace` (the default — a cluster-wide cache cannot sync informers against namespaced RBAC); empty = all only under `rbac.scope=cluster`. Any `*` fails the render under namespace scope. |
 | `controller.leaderElection.enabled` | `true` | Use leader election for HA controller |
-| `crds.install` | `true` | Install CRDs from `crds/` |
+| `frontend.enabled` | `true` | Deploy the web UI (requires `api.config.security.allowedOrigins`) |
+| `api.config.security.allowedOrigins` | `[]` | CORS origins; must list the UI's origin when `frontend.enabled` (render fails otherwise) |
+| `api.opencodeV2Delivery` / `api.agentdStateAuthority` | `true` / `true` | Delivery-regime flags (`OPENCODE_V2_DELIVERY` / `AGENTD_STATE_AUTHORITY`); authority requires V2 |
+| `mcp.enabled` | `false` | Deploy the MCP server |
+| `controller.workspaceEventbusAddr` | `""` | Workspace event bus Redis; arms the controller AND the API halves |
+| `board.presenceV2` | `true` | Board evidence-transport switch; reaches the API and every workspace pod's agentd |
 | `rbac.create` | `true` | Create (Cluster)Role and (Cluster)RoleBinding |
 | `rbac.scope` | `"namespace"` | `"cluster"` or `"namespace"` (defense-in-depth) |
 | `webhooks.enabled` | `true` | Deploy ValidatingWebhookConfiguration (requires cert-manager) |
@@ -263,7 +267,7 @@ kubectl apply -f helm/crds/
 helm upgrade llmsafespaces ./helm -n llmsafespaces
 ```
 
-For production safety, set `crds.install=false` and manage CRDs out-of-band.
+To manage CRDs out-of-band, install with `helm install --skip-crds` and apply `helm/crds/` yourself before each upgrade (there is no `crds.install` value).
 
 ### Webhook failure mode
 

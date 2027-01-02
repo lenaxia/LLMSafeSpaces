@@ -27,7 +27,7 @@ func TestCreateOrgConfig_SetsOrgScope(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 42}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	body, _ := json.Marshal(createConfigRequest{
 		Name: "org-python", Selection: []string{"ffmpeg"}, BaseName: "bookworm",
@@ -64,7 +64,7 @@ func TestCreatePlatformConfig_SetsPlatformScope(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 99}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	body, _ := json.Marshal(createConfigRequest{
 		Name: "platform-go", Selection: []string{"ffmpeg"}, BaseName: "bookworm",
@@ -98,7 +98,7 @@ func TestCreateConfig_MemberScope_Unchanged(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 7}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	body, _ := json.Marshal(createConfigRequest{
 		Name: "my-python", Selection: []string{"ffmpeg"}, BaseName: "bookworm",
@@ -135,7 +135,7 @@ func TestCreateOrgConfig_CoalescesOnExistingBuild(t *testing.T) {
 	disp := &fakeDispatcher{ghRunID: 1}
 	orgs := &fakeOrgResolver{}
 	h := NewImageFactoryHandler(store, orgs)
-	h.SetDispatcher(disp)
+	setTestDispatcher(h, disp)
 
 	body, _ := json.Marshal(createConfigRequest{
 		Name: "org-coalesce", Selection: []string{"ffmpeg"}, BaseName: "bookworm",

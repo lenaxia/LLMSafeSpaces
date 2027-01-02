@@ -128,7 +128,7 @@ func a8Specs(t *testing.T, reqs []*apiwf.NodeExecRequest) []map[string]any {
 func TestBoardSpawner_A8DegradeReviewLaneCarriesVerdictCharter(t *testing.T) {
 	c := a8PersonaClaim()
 	exe := a8RefusedThenSessioned()
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 	id, err := spawner(context.Background(), c)
 	if err != nil || id != "sess-degraded-1" {
 		t.Fatalf("degraded spawn failed: id=%s err=%v", id, err)
@@ -172,7 +172,7 @@ func TestBoardSpawner_A8DegradeReviewLaneCarriesVerdictCharter(t *testing.T) {
 func TestBoardSpawner_A8DegradeWrapupCarriesWrapupCharter(t *testing.T) {
 	c := a8WrapupClaim()
 	exe := a8RefusedThenSessioned()
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 	id, err := spawner(context.Background(), c)
 	if err != nil || id != "sess-degraded-1" {
 		t.Fatalf("degraded spawn failed: id=%s err=%v", id, err)
@@ -199,7 +199,7 @@ func TestBoardSpawner_A8DegradeWrapupCarriesWrapupCharter(t *testing.T) {
 func TestBoardSpawner_A8DegradeImplementerLaneStaysWorkerCharter(t *testing.T) {
 	c := a8ImplementerClaim()
 	exe := a8RefusedThenSessioned()
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 	id, err := spawner(context.Background(), c)
 	if err != nil || id != "sess-degraded-1" {
 		t.Fatalf("degraded spawn failed: id=%s err=%v", id, err)
@@ -232,7 +232,7 @@ func TestBoardSpawner_A8DegradeIsOneShot(t *testing.T) {
 	exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{
 		{ErrorCode: agentd.ErrorCodeAgentNotFound},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 	id, err := spawner(context.Background(), c)
 	if err == nil || id != "" {
 		t.Fatalf("a persona-less agent_not_found must fail the spawn (no degrade arm): id=%s err=%v", id, err)
@@ -249,7 +249,7 @@ func TestBoardSpawner_A8DegradeIsOneShot(t *testing.T) {
 func TestBoardSpawner_OtherErrorCodesKeepTheFailureContract(t *testing.T) {
 	for _, code := range []string{"agent_list_failed", "script_failed", "session_create_failed", ""} {
 		exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{{ErrorCode: code, Detail: "boom"}}}
-		spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+		spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 		id, err := spawner(context.Background(), a8PersonaClaim())
 		if err == nil || id != "" {
 			t.Fatalf("errorCode %q must fail the spawn: id=%s err=%v", code, id, err)

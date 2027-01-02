@@ -329,6 +329,11 @@ var implOnlyAllowlist = map[route]bool{
 	// in-cluster monitoring stack. Not part of the public API.
 	{method: "GET", path: "/metrics"}: true,
 
+	// The session quota's surface (the owner's 2026-12-21 ruling): the
+	// API leg of the mcp/api/sdk/ux surfacing — the OpenAPI spec entry
+	// rides the SDK surfacing PR (the quota payload's contract).
+	{method: "GET", path: "/api/v1/workspaces/:id/session-quota"}: true,
+
 	// D3 (#907): outbox queue-retry — documented in the spec since the
 	// #1042 catch-up; no longer allowlisted.
 
@@ -350,6 +355,12 @@ var implOnlyAllowlist = map[route]bool{
 	// caller; pod identity scopes the rename to the caller's own
 	// workspace.
 	{method: "POST", path: "/internal/v1/workspace-rename"}: true,
+	// /internal/v1/harnesses — K8s projected SA token (TokenReview). The
+	// agentd harness_list / harness_enabled_set MCP tools; the PUT also
+	// requires the pod's OWNER to be a platform admin (403 otherwise).
+	// The public twin GET /api/v1/harnesses is documented.
+	{method: "GET", path: "/internal/v1/harnesses"}:         true,
+	{method: "PUT", path: "/internal/v1/harnesses/enabled"}: true,
 	// /internal/v1/automation/* — K8s projected SA token (TokenReview).
 	// The agentd trigger_/workflow_ MCP tools; delegation runs as the
 	// pod's resolved owner, trigger-create is workspace-scoped.
@@ -452,10 +463,21 @@ func newContractFixture(t *testing.T) *gin.Engine {
 	auth.On("GetUserID", mock.Anything).Return("")
 
 	svc := &contractMockServices{auth: auth, met: met}
+	// proxyHandler also has a conditional wiring guard (sessions,
+	// events, message, prompt, abort routes). Pass a zero-value stub
+	// for the same route-presence reason.
+	proxyStub := &handlers.ProxyHandler{}
+	return NewRouter(svc, log, proxyStub, contractRouterConfig())
+}
+
+// contractRouterConfig is the every-handler-wired RouterConfig shared by
+// the contract fixture and the authz matrix (authz_matrix_test.go), so
+// both see the same production route table.
+func contractRouterConfig() RouterConfig {
 	// Provide non-nil handler stubs so the conditional-registration
 	// guards in NewRouter wire every route. We never invoke the
 	// handlers; the test asserts route presence only.
-	cfg := RouterConfig{
+	return RouterConfig{
 		Debug:               false,
 		SettingsHandler:     &handlers.SettingsHandler{},
 		SecretsHandler:      &handlers.SecretsHandler{},
@@ -468,6 +490,8 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		// impl→spec diff — nothing can hide behind an unwired handler
 		// (#1043).
 		AdminProviderCredentialsHandler: &handlers.AdminProviderCredentialsHandler{},
+		BedrockStatusHandler:            &handlers.BedrockStatusHandler{},
+		HarnessesHandler:                &handlers.HarnessesHandler{},
 		UserProviderCredentialsHandler:  &handlers.UserProviderCredentialsHandler{},
 		ImageFactoryHandler:             &handlers.ImageFactoryHandler{},
 		ImageFactoryAdminHandler:        &handlers.ImageFactoryAdminHandler{},
@@ -493,6 +517,7 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		RelayAdminHandler:               &handlers.RelayAdminHandler{},
 		PlatformInfoHandler:             &handlers.PlatformInfoHandler{},
 		AdminSessionHandler:             &handlers.AdminSessionHandler{},
+		AdminWorkspaceDefaultsHandler:   &handlers.AdminWorkspaceDefaultsHandler{},
 		AuthorityFlipHandler:            &handlers.AuthorityFlipHandler{},
 		PlatformAdminHandler:            &handlers.PlatformAdminHandler{},
 		InternalOrgStatusHandler:        &handlers.InternalOrgStatusHandler{},
@@ -518,9 +543,4 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		WebhookReceiverHandler:      &handlers.WebhookReceiverHandler{},
 		BoardHandler:                &handlers.BoardHandler{},
 	}
-	// proxyHandler also has a conditional wiring guard (sessions,
-	// events, message, prompt, abort routes). Pass a zero-value stub
-	// for the same route-presence reason.
-	proxyStub := &handlers.ProxyHandler{}
-	return NewRouter(svc, log, proxyStub, cfg)
 }

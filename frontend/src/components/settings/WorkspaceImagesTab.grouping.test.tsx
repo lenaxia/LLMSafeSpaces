@@ -47,3 +47,29 @@ describe("WorkspaceImagesTab grouping", () => {
     expect(screen.queryByText(/Files/i)).not.toBeInTheDocument();
   });
 });
+
+describe("WorkspaceImagesTab npm extensions", () => {
+  beforeEach(() => {
+    mockGetCatalog.mockResolvedValue({
+      architectures: ["linux/amd64", "linux/arm64"],
+      bases: [{ name: "bookworm", version: "0.8.0", image: "img", tag: "0.8.0", isDefault: true }],
+      extensions: [
+        {
+          id: "mcp-remote-0.19.0", type: "npm",
+          value: '{\n  "name": "llmsafespaces-mcp-remote",\n  "lockfileVersion": 3\n}\n',
+          supportedBases: ["bookworm"], retired: false, reviewRequested: false,
+          description: "mcp-remote 0.19.0",
+        },
+      ],
+      knownFailures: [],
+    });
+    mockListConfigs.mockResolvedValue([]);
+  });
+
+  it("lists npm entries under Tools without dumping the lockfile value", async () => {
+    const { container } = render(<WorkspaceImagesTab />);
+    await waitFor(() => { expect(screen.getByText("mcp-remote-0.19.0")).toBeInTheDocument(); });
+    expect(screen.getByText(/^Tools$/)).toBeInTheDocument();
+    expect(container.textContent).not.toContain("lockfileVersion");
+  });
+});

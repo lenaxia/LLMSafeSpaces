@@ -65,18 +65,29 @@ func (h *PodAutomationHandler) BoardPresencePublish(c *gin.Context) {
 	// foreign workspaceID field is overridden by the resolved pod
 	// workspace (resolve's sniff only SELECTS the field; this write
 	// never reads it back).
-	if err := h.presence.UpsertPresence(c.Request.Context(), workspaceID, req.Rows, req.Channel); err != nil {
-		// The wire-vocabulary refusals (and the batch cap) are 400s
-		// naming the row — the caller's payload is out of contract.
-		// Everything else is a store/DB failure: a 500 the loop
-		// retries next tick, NEVER a 400 misreporting a platform
+	res, err := h.presence.UpsertPresenceRows(c.Request.Context(), workspaceID, req.Rows, req.Channel)
+	if err != nil {
+		// The wire-vocabulary refusals (every row refused, or the batch
+		// cap) are 400s naming the rows — the caller's payload is out of
+		// contract. Everything else is a store/DB failure: a 500 the
+		// loop retries next tick, NEVER a 400 misreporting a platform
 		// outage as agent wire drift (review round: the error map).
 		if errors.Is(err, board.ErrPresenceWireDrift) || errors.Is(err, board.ErrPresenceBatchTooLarge) {
-			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "error": err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "error": err.Error(), "rejected": rejectedOrEmpty(res.Rejected)})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "store_failure", "error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"published": len(req.Rows), "workspaceId": workspaceID})
+	// Rows validate individually: the valid rows landed, the refused
+	// ones are named per row — one drifted row never blacks out the
+	// workspace's presence (the 2026-12-30 aacdc929 restart).
+	c.JSON(http.StatusOK, gin.H{"published": res.Applied, "rejected": rejectedOrEmpty(res.Rejected), "workspaceId": workspaceID})
+}
+
+func rejectedOrEmpty(r []board.PresenceRowError) []board.PresenceRowError {
+	if r == nil {
+		return []board.PresenceRowError{}
+	}
+	return r
 }

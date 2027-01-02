@@ -58,8 +58,10 @@ func modelWarnPathFromEnv() string {
 // the healthz reader derives the same coordinate from
 // LLMSAFESPACES_PI_AGENT_DIR — writer and reader must agree wherever the
 // controller mounts the agent dir (the /pi-agent volume-root topology).
+// In farm mode that is the TARGET the writer's store lands it on —
+// never the uid-1000 link (piAgentFilePath).
 func piModelWarnPathFromEnv() string {
-	return filepath.Join(sidecarPiAgentDir(), filepath.Base(agentd.ModelResolutionWarningPath))
+	return piAgentFilePath(filepath.Base(agentd.ModelResolutionWarningPath))
 }
 
 // bootAgentConfigPathsWithEnv is the (config, prompt, dirs, roles)

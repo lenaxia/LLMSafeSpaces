@@ -71,17 +71,17 @@ func TestListSessionIndex_NullParentBecomesEmpty(t *testing.T) {
 	assert.Equal(t, "", items[0].ParentID)
 }
 
-// TestUpsertSessionParent_WritesExpectedColumns verifies that the upsert
-// statement writes parent_session_id into the right column with the right
+// TestUpsertSessionParent_WritesExpectedColumns verifies that the
+// update-only parent leg (ID1) writes parent_session_id with the right
 // args. Catches accidental column-rename / arg-order drift.
 func TestUpsertSessionParent_WritesExpectedColumns(t *testing.T) {
 	svc, mock, cleanup := setupMockDB(t)
 	defer cleanup()
 
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, updated_at)`,
+		`UPDATE session_index SET parent_session_id = $3, updated_at = NOW() WHERE workspace_id = $1 AND session_id = $2`,
 	)).
-		WithArgs("ws-1", "ses_child", sqlmock.AnyArg(), "ses_parent").
+		WithArgs("ws-1", "ses_child", "ses_parent").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	err := svc.UpsertSessionParent(context.Background(), "ws-1", "ses_child", "ses_parent")
@@ -89,56 +89,20 @@ func TestUpsertSessionParent_WritesExpectedColumns(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// TestUpsertSessionParent_OnConflictUpdatesParent verifies the
-// ON CONFLICT clause refreshes parent_session_id rather than inserting a
-// duplicate row. The SQL is asserted by string match on the upsert clause.
-func TestUpsertSessionParent_OnConflictUpdatesParent(t *testing.T) {
-	svc, mock, cleanup := setupMockDB(t)
-	defer cleanup()
-
-	mock.ExpectExec(regexp.QuoteMeta(
-		`ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   parent_session_id = EXCLUDED.parent_session_id`,
-	)).
-		WithArgs("ws-1", "ses_child", sqlmock.AnyArg(), "ses_parent_new").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	err := svc.UpsertSessionParent(context.Background(), "ws-1", "ses_child", "ses_parent_new")
-	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
 // TestUpsertSessionMessageCount_WritesExpectedColumns pins the #1481
-// rebuild upsert: message_count is set ABSOLUTELY (the harness-walked
-// ground truth replaces the incrementally-maintained approximation),
-// and the DISTINCT guard skips the write when nothing changed — a
-// converged workspace must not churn updated_at every 30s pass.
+// rebuild: message_count is set ABSOLUTELY (the harness-walked ground
+// truth replaces the incrementally-maintained approximation) on the
+// existing row only (ID1), and the DISTINCT guard skips the write when
+// nothing changed — a converged workspace must not churn updated_at
+// every 30s pass.
 func TestUpsertSessionMessageCount_WritesExpectedColumns(t *testing.T) {
 	svc, mock, cleanup := setupMockDB(t)
 	defer cleanup()
 
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`,
+		`UPDATE session_index SET message_count = $3, updated_at = NOW() WHERE workspace_id = $1 AND session_id = $2 AND message_count IS DISTINCT FROM $3::integer`,
 	)).
-		WithArgs("ws-1", "ses_c1", sqlmock.AnyArg(), 507).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	err := svc.UpsertSessionMessageCount(context.Background(), "ws-1", "ses_c1", 507)
-	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-// TestUpsertSessionMessageCount_DistinctGuardSkipsNoOpWrites asserts the
-// conflict clause only fires on drift (the double-count repair writes
-// once, then never again for the same count).
-func TestUpsertSessionMessageCount_DistinctGuardSkipsNoOpWrites(t *testing.T) {
-	svc, mock, cleanup := setupMockDB(t)
-	defer cleanup()
-
-	mock.ExpectExec(regexp.QuoteMeta(
-		`WHERE session_index.message_count IS DISTINCT FROM EXCLUDED.message_count`,
-	)).
-		WithArgs("ws-1", "ses_c1", sqlmock.AnyArg(), 507).
+		WithArgs("ws-1", "ses_c1", 507).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	err := svc.UpsertSessionMessageCount(context.Background(), "ws-1", "ses_c1", 507)

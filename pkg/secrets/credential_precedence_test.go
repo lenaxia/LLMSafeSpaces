@@ -297,6 +297,8 @@ func (m *mockCredentialStore) GetWorkspaceCredentials(_ context.Context, _ strin
 }
 
 func (m *mockCredentialStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error { return nil }
+func (m *mockCredentialStore) UpsertBedrockCredential(_ context.Context, _ []byte) error  { return nil }
+func (m *mockCredentialStore) RemoveBedrockCredential(_ context.Context) error            { return nil }
 func (m *mockCredentialStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil
 }

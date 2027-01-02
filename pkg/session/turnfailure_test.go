@@ -57,8 +57,8 @@ func TestAttachTurnFailure_NeverOverwritesAnExistingError(t *testing.T) {
 func TestAttachTurnFailure_MarksTheSilentShape(t *testing.T) {
 	m := AssistantMessage("a1", nil, testTime())
 	got := AttachTurnFailure(m, "")
-	if got.Error == nil || got.Error.Code != ErrCodeProviderError {
-		t.Fatalf("zero-part assistant turn must be marked provider_error, got %+v", got.Error)
+	if got.Error == nil || got.Error.Code != ErrCodeEmptyCompletion {
+		t.Fatalf("zero-part assistant turn with no observed error must be marked empty_completion (design 0081 §3B), got %+v", got.Error)
 	}
 	if got.Error.Message != ZeroPartTurnReason {
 		t.Fatalf("no verbatim observed: canonical reason expected, got %q", got.Error.Message)
@@ -88,8 +88,12 @@ func TestTurnFailure_ClassEveryFailureKind(t *testing.T) {
 			if got.Error == nil {
 				t.Fatal("no failure kind may render as a silent empty turn")
 			}
-			if got.Error.Code != ErrCodeProviderError {
-				t.Fatalf("code: got %q", got.Error.Code)
+			wantCode := ErrCodeProviderError
+			if k.verbatim == "" {
+				wantCode = ErrCodeEmptyCompletion // design 0081 §3B: nothing observed
+			}
+			if got.Error.Code != wantCode {
+				t.Fatalf("code: got %q, want %q", got.Error.Code, wantCode)
 			}
 			want := k.verbatim
 			if want == "" {
@@ -169,4 +173,54 @@ func TestPartialTurnReason_IsDiagnosable(t *testing.T) {
 	if !strings.Contains(PartialTurnReason, "partial content preserved") {
 		t.Fatalf("canonical partial reason must name the shape: %q", PartialTurnReason)
 	}
+}
+
+// TestAttachInterruptedTurn_2596 pins the three shapes of the #2596
+// read-time interrupted-turn end.
+func TestAttachInterruptedTurn_2596(t *testing.T) {
+	user := Message{ID: "msg_u", SessionID: "ses", Type: MessageUser, Parts: []Part{{Type: PartText, Text: "q"}}}
+
+	t.Run("no assistant record: one is appended", func(t *testing.T) {
+		out := AttachInterruptedTurn([]Message{user})
+		if len(out) != 2 {
+			t.Fatalf("want 2 messages, got %d", len(out))
+		}
+		got := out[1]
+		if got.Type != MessageAssistant || got.ID != "msg_u_interrupted" || got.SessionID != "ses" {
+			t.Fatalf("appended record = %+v", got)
+		}
+		if got.Error == nil || got.Error.Code != ErrCodeAbortedSystem || got.Error.Message != InterruptedTurnReason {
+			t.Fatalf("appended error = %+v", got.Error)
+		}
+	})
+
+	t.Run("partial assistant: marked, content kept", func(t *testing.T) {
+		partial := Message{ID: "msg_a", Type: MessageAssistant, Parts: []Part{{Type: PartText, Text: "half"}}}
+		out := AttachInterruptedTurn([]Message{user, partial})
+		if len(out) != 2 || out[1].Error == nil || out[1].Error.Code != ErrCodeAbortedSystem || len(out[1].Parts) != 1 {
+			t.Fatalf("partial = %+v", out[1])
+		}
+	})
+
+	t.Run("empty_completion heuristic is replaced", func(t *testing.T) {
+		empty := AttachTurnFailure(Message{ID: "msg_a", Type: MessageAssistant}, "")
+		out := AttachInterruptedTurn([]Message{user, empty})
+		if out[1].Error.Code != ErrCodeAbortedSystem {
+			t.Fatalf("want aborted_system over empty_completion, got %+v", out[1].Error)
+		}
+	})
+
+	t.Run("a typed harness error is kept", func(t *testing.T) {
+		failed := Message{ID: "msg_a", Type: MessageAssistant, Error: &Error{Code: ErrCodeProviderError, Message: "429"}}
+		out := AttachInterruptedTurn([]Message{user, failed})
+		if out[1].Error.Code != ErrCodeProviderError || out[1].Error.Message != "429" {
+			t.Fatalf("the harness's own error must survive, got %+v", out[1].Error)
+		}
+	})
+
+	t.Run("empty transcript", func(t *testing.T) {
+		if out := AttachInterruptedTurn(nil); len(out) != 0 {
+			t.Fatalf("got %+v", out)
+		}
+	})
 }

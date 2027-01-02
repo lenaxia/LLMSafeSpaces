@@ -327,12 +327,12 @@ func (s *BoardSuite) TestSuspend_NilSeamInert() {
 }
 
 // Pin F — the spawn belt (round-2 review, rc2-reentry-spawn-resume):
-// RC2's closed-unmerged re-entry mint is external truth and lands even
-// into a suspended workspace, but its SPAWN must not fire — the
-// production spawner's activator patches spec.suspend=false, so
-// delivering would auto-RESUME the workspace the platform suspended.
-// After resume the workerless claim converges through the ordinary
-// machinery (lapse → reclaim → drive re-feeds).
+// RC2's closed-unmerged re-entry is external truth and lands even into a
+// suspended workspace — since tsk-torrid-pulley-types it re-queues the
+// story to backlog and mints NOTHING, so nothing can spawn (no
+// auto-resume). The suspended workspace grants no claim either; after
+// resume the drive picks the re-queued story and the spawn fires into
+// the RUNNING workspace.
 func (s *BoardSuite) TestSuspend_RC2ReentryDoesNotSpawnIntoSuspendedWorkspace() {
 	ctx := context.Background()
 	ws := s.seedWorkspace()
@@ -353,27 +353,17 @@ func (s *BoardSuite) TestSuspend_RC2ReentryDoesNotSpawnIntoSuspendedWorkspace() 
 	s.drift.set(7, board.PRState{Closed: true, URL: "https://git.example/pr/7"})
 	spawnsBefore := s.spawner.count()
 	res := s.sweep()
-	s.Equal(1, res.DriftReentry, "the drift mint is external truth — it lands")
+	s.Equal(1, res.DriftReentry, "the drift re-entry is external truth — it lands")
 	row := s.rawTask(task.ID)
-	s.Equal(board.StageInProgress, row.Stage)
-	s.Require().NotNil(row.ClaimToken, "the re-entry minted a fresh claim")
+	s.Equal(board.StageBacklog, row.Stage, "the re-entry re-queued the story")
+	s.Nil(row.ClaimToken, "nothing minted")
 	s.Equal(spawnsBefore, s.spawner.count(), "NO spawn fired into the suspended workspace (no auto-resume)")
+	_, err = svc.ClaimNext(ctx, "w-"+ws, ws)
+	s.Require().ErrorIs(err, board.ErrNoCandidate, "a suspended workspace grants no claim")
 
-	// The freeze holds the workerless mint while suspended.
-	s.expireLease(task.ID)
-	s.sweep()
-	s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage, "the freeze holds the re-entry claim")
-
-	// Resume: the workerless claim lapses ONCE through the ordinary
-	// ladder (a genuine post-resume failure — one attempt), requeues,
-	// and the drive re-feeds it: the spawn fires into the RUNNING
-	// workspace. Convergence without the board ever lifting the
-	// suspension.
+	// Resume: the drive re-feeds the re-queued story; the spawn fires
+	// into the RUNNING workspace.
 	src.clear()
-	s.expireLease(task.ID)
-	s.sweep()
-	s.Equal(board.StageBacklog, s.rawTask(task.ID).Stage, "post-resume: the workerless mint reclaims through the ladder")
-	s.clearTaskBackoff(task.ID)
 	s.sweep()
 	s.Greater(s.spawner.count(), spawnsBefore, "after resume the drive re-feeds the work — the spawn fires")
 }

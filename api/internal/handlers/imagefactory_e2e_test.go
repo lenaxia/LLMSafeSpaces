@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -213,6 +214,24 @@ func (s *e2eImageFactoryStore) TransitionBuildFailed(ctx context.Context, buildI
 	s.SetConfigStatus(ctx, configID, imagefactory.StatusRejected)
 	return nil
 }
+func (s *e2eImageFactoryStore) TransitionBuildFailedClass(ctx context.Context, buildID, configID, class, failureReason, explanation string) error {
+	b, ok := s.e2eBuilds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched {
+		return imagefactory.ErrBuildNotOpen
+	}
+	s.MarkBuildFailed(ctx, buildID, failureReason, explanation)
+	b.FailureClass, b.VerifyPendingSince = class, nil
+	s.SetConfigStatus(ctx, configID, imagefactory.StatusRejected)
+	return nil
+}
+func (s *e2eImageFactoryStore) MarkBuildVerifyPending(ctx context.Context, buildID string, at, next time.Time) error {
+	b, ok := s.e2eBuilds[buildID]
+	if !ok || b.Status != imagefactory.BuildDispatched || b.VerifyPendingSince != nil {
+		return imagefactory.ErrBuildNotOpen
+	}
+	b.VerifyPendingSince, b.NextPollAt = &at, &next
+	return nil
+}
 func (s *e2eImageFactoryStore) SetExtensionReviewRequested(ctx context.Context, id string, v bool) error {
 	return nil
 }
@@ -259,8 +278,8 @@ func newE2ERouter(t *testing.T, store *e2eImageFactoryStore, disp buildDispatche
 		c.Next()
 	})
 	h := NewImageFactoryHandler(store, &e2eOrgResolver{})
-	h.SetDispatcher(disp)
-	h.SetBuildStore(store, "ghcr.io/acme/ws", "/internal/image-factory")
+	setTestDispatcher(h, disp)
+	setTestBuildStore(h, store, "ghcr.io/acme/ws", "/internal/image-factory")
 	r.GET("/api/v1/image-factory/catalog", h.Catalog)
 	r.GET("/api/v1/image-factory/configs", h.ListConfigs)
 	r.GET("/api/v1/image-factory/configs/:hash", h.GetConfig)

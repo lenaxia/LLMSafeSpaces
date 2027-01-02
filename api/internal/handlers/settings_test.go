@@ -580,3 +580,53 @@ func TestSetUserSetting_OtherKeyNoHook(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+// Explicit workspace limits (review finding admin-save-422-claim): an admin
+// save that breaks a workspace resource rule — maximum below guarantee, or
+// above the cluster cap — is a 422 naming the field, not a generic 400.
+// (putAdminSetting is shared with the harness.enabled admin-PUT tests in
+// harnesses_test.go.)
+func TestAdminSettings_PUT_WorkspaceResources_LimitBelowRequest_Is422(t *testing.T) {
+	r, _ := setupSettingsRouter("admin")
+	// Default guarantee is 2Gi: a 1Gi maximum breaks limit >= request.
+	w := putAdminSetting(t, r, "workspace.defaultResources.memoryLimit", `{"value": "1Gi"}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["field"] != "memoryLimit" {
+		t.Errorf("field = %v, want memoryLimit", resp["field"])
+	}
+	if msg, _ := resp["error"].(string); !strings.Contains(msg, "must be >= guaranteed memory") {
+		t.Errorf("error = %q, want the limit>=request message", msg)
+	}
+}
+
+func TestAdminSettings_PUT_WorkspaceResources_RequestAboveLimit_Is422(t *testing.T) {
+	r, _ := setupSettingsRouter("admin")
+	// Default CPU maximum is 4 cores: a 6-core guarantee exceeds it.
+	w := putAdminSetting(t, r, "workspace.defaultResources.cpu", `{"value": "6.0"}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// The owner's live value stays accepted (4Gi guarantee under the 16Gi default maximum).
+func TestAdminSettings_PUT_WorkspaceResources_Owner4Gi_Is200(t *testing.T) {
+	r, _ := setupSettingsRouter("admin")
+	if w := putAdminSetting(t, r, "workspace.defaultResources.memory", `{"value": "4Gi"}`); w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// A malformed resource value (plain-integer CPU) is a format error like any
+// other setting: 400, not the cross-key 422.
+func TestAdminSettings_PUT_WorkspaceResources_Malformed_Is400(t *testing.T) {
+	r, _ := setupSettingsRouter("admin")
+	if w := putAdminSetting(t, r, "workspace.defaultResources.cpuLimit", `{"value": "4"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}

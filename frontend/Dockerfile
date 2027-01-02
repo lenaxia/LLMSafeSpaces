@@ -28,7 +28,9 @@ RUN apk upgrade --no-cache
 COPY --from=build --chown=nginx:nginx /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker-entrypoint.sh /docker-entrypoint.d/40-envsubst-env-json.sh
+COPY docker-entrypoint-api-proxy.sh /docker-entrypoint.d/41-tunnels-api-proxy.sh
 RUN chmod +x /docker-entrypoint.d/40-envsubst-env-json.sh \
-    && chown -R nginx:nginx /usr/share/nginx/html
+    /docker-entrypoint.d/41-tunnels-api-proxy.sh \
+    && chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d
 USER nginx
 EXPOSE 8080

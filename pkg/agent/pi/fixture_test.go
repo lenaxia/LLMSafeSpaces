@@ -343,8 +343,11 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 			"estimatedTokensAfter": 32000,
 		}), nil
 	case "clear_queue":
+		// Real-pi semantics: clear_queue EMPTIES the queue, so a second
+		// drain returns nothing.
 		fc.ft.mu.Lock()
 		drain := append([]string(nil), fc.ft.drainResponse...)
+		fc.ft.drainResponse = nil
 		fc.ft.mu.Unlock()
 		return okEnvelope(name, map[string]any{"steering": drain, "followUp": []string{}}), nil
 	case "abort":
@@ -459,7 +462,12 @@ func (fc *fixtureClient) Events(ctx context.Context) (<-chan EventRecord, error)
 	fc.ft.mu.Lock()
 	streamErr := fc.ft.streamError
 	fc.ft.mu.Unlock()
-	sub := &fixtureSub{ch: make(chan EventRecord, 64)}
+	// 128-slot buffer: the 1.10.0 capture's recorded script is 69
+	// records (the fuller single-run lifecycle) and the replay is
+	// synchronous non-blocking — the buffer must hold the whole script
+	// or the tail (the settle) drops on the floor. The 1.8.0-era
+	// capture fit 64; the refresh consciously outgrew it.
+	sub := &fixtureSub{ch: make(chan EventRecord, 128)}
 	if streamErr != nil {
 		go func() {
 			sub.ch <- EventRecord{Err: streamErr}
@@ -494,6 +502,13 @@ func (fc *fixtureClient) deliver(command map[string]any, name string) (json.RawM
 	fc.ft.mu.Unlock()
 	if disp == "" {
 		disp = "started"
+	}
+	if disp == "bridge-deduped-started" {
+		return okEnvelope(name, map[string]any{"disposition": "handled", "deduped": true, "forwarded": "started"}), nil
+	}
+	if disp == "bridge-deduped" {
+		// The bridge's synthetic dedupe answer (pi_bridge_dedupe.go).
+		return okEnvelope(name, map[string]any{"disposition": "handled", "deduped": true}), nil
 	}
 	if disp != "started" {
 		return okEnvelope(name, map[string]any{"disposition": disp}), nil

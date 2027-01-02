@@ -26,7 +26,7 @@ type recordingSessionIndex struct {
 	titles  map[string]string
 }
 
-func (r *recordingSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -41,9 +41,29 @@ func (r *recordingSessionIndex) RecordMessage(_, _, _ string, _ time.Time) {}
 func (r *recordingSessionIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
 	return nil, nil
 }
-func (r *recordingSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error     { return nil }
-func (r *recordingSessionIndex) MarkSessionDeleted(_ context.Context, _, _ string) error { return nil }
-func (r *recordingSessionIndex) DeleteSession(_ context.Context, _, _ string) error      { return nil }
+func (r *recordingSessionIndex) DeleteByWorkspace(_ context.Context, _ string) error { return nil }
+func (r *recordingSessionIndex) TombstoneSession(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
+func (r *recordingSessionIndex) CleanTombstoned(_ context.Context, _ string) (int64, error) {
+	return 0, nil
+}
+func (r *recordingSessionIndex) DeleteSession(_ context.Context, _, _ string) error { return nil }
+
+// Create records the birth's parent link like UpsertParent (ID1: the
+// parent backfill births or links through the registry's Create).
+func (r *recordingSessionIndex) Create(_ context.Context, _, sessionID string, birth types.SessionBirth) (string, error) {
+	if birth.Parent != "" {
+		r.mu.Lock()
+		r.parents[sessionID] = birth.Parent
+		r.mu.Unlock()
+	}
+	return "", nil
+}
+func (r *recordingSessionIndex) Observe(_ context.Context, _, _ string) string { return "" }
+func (r *recordingSessionIndex) Reap(ctx context.Context, workspaceID, sessionID string) error {
+	return r.DeleteSession(ctx, workspaceID, sessionID)
+}
 func (r *recordingSessionIndex) UpsertTitle(_ context.Context, _, sessionID, title string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

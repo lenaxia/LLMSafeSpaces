@@ -730,14 +730,11 @@ func TestPiNotifierWakeDelivers(t *testing.T) {
 func TestPiAuthorityDegradedGateTyped503(t *testing.T) {
 	withTestLogger(t)
 	// A seam pointed at a DEAD bridge: every store read fails.
-	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	dead.Close() // unreachable from here on
+	deadURL := "http://" + refusedTCPAddr(t) // unreachable from here on
 
 	t.Setenv("AGENTD_HARNESS", "pi")
 	old := agentAddrAtomic.Load().(string)
-	agentAddrAtomic.Store(dead.URL)
+	agentAddrAtomic.Store(deadURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", filepath.Join(t.TempDir(), "platform"))
 
@@ -919,6 +916,31 @@ func TestPiEventParserRecords(t *testing.T) {
 		{"message_end carries the message", `{"type":"message_end","sessionId":"s1","message":{"role":"user","content":"Hi"}}`, func(e *abiv1.Event) bool {
 			return e.Type == abiv1.EventType_EVENT_TYPE_MESSAGE_END && e.MessageId != "" && e.Message != nil
 		}},
+		// The TEXT family's own arms (#2480 F4 — the parser table omits
+		// the message_update text rows; the family's contract was held
+		// transitively by the parity matrix + the adapter contract test,
+		// never at the parser's own layer). The shapes are the REAL
+		// capture's (events_stream.jsonl's message_update
+		// assistantMessageEvent rows verbatim). The parser above them is
+		// shared and stateful per session, in table order: the
+		// message_end row minted pi-msg-1, so the text family's part id
+		// is the deterministic content-index key pi-msg-1:c0 — the same
+		// key the parity matrix's pi leg and the frontend matrix's pi
+		// leg pin.
+		{"text_start announces the text part", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_start","contentIndex":0}}`, func(e *abiv1.Event) bool {
+			text, ok := e.GetPart().GetPayload().(*abiv1.Part_Text)
+			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_START &&
+				e.GetPartId() == "pi-msg-1:c0" && text.Text == ""
+		}},
+		{"text_delta streams keyed", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hello "}}`, func(e *abiv1.Event) bool {
+			return e.Type == abiv1.EventType_EVENT_TYPE_PART_DELTA &&
+				e.GetPartId() == "pi-msg-1:c0" && e.GetDelta() == "hello "
+		}},
+		{"text_end is authoritative", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hello world"}}`, func(e *abiv1.Event) bool {
+			text, ok := e.GetPart().GetPayload().(*abiv1.Part_Text)
+			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_END &&
+				e.GetPartId() == "pi-msg-1:c0" && text.Text == "hello world"
+		}},
 		{"tool_execution_end completes the tool part", `{"type":"tool_execution_end","sessionId":"s1","toolCallId":"call_1","toolName":"bash","result":"ok"}`, func(e *abiv1.Event) bool {
 			tool, ok := e.GetPart().GetPayload().(*abiv1.Part_Tool)
 			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_END && tool.Tool.GetState().GetStatus() == abiv1.ToolStatus_TOOL_STATUS_COMPLETED
@@ -1000,6 +1022,11 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, seeds, sid, "the file-scan list seeds the session row")
 	require.Equal(t, abiv1.SessionStatus_SESSION_STATUS_IDLE, seeds[sid].Status)
+	// #2495: the title-less record shape's fix, mirrored on the pi leg —
+	// the scan's title (the session_info name "Pin <sid>"; ListSessions'
+	// sum.title() assignment) rides the seed. RED pre-fix: the read
+	// carried the title and the seed dropped it.
+	require.Equal(t, "Pin "+sid, seeds[sid].Title, "the scan's title rides the seed (the pi's ListSessions title assignment mirrored)")
 
 	// Live busy from the injected source (the harness-status store's
 	// map — the [Am. 2c] single busy source).
@@ -1016,10 +1043,12 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 	require.True(t, present["ea_"+sid], "the assistant entry id is presence-true")
 	require.False(t, present["eu_missing"], "an absent id is presence-false (definitive — the file is the store)")
 
-	tools, assistants, err := r.SessionEventCounts(context.Background(), sid)
+	tail, err := r.SessionPresenceTail(context.Background(), sid, sessionstate.PresenceTailLimit)
 	require.NoError(t, err)
-	require.EqualValues(t, 0, tools, "no tool parts in the plain transcript")
-	require.EqualValues(t, 1, assistants, "one assistant message in the transcript")
+	require.Len(t, tail.Messages, 2, "the plain transcript's user + assistant entries ride the tail")
+	require.Equal(t, "assistant", tail.Messages[1].Kind, "chronological: the reply is the newest")
+	require.Empty(t, tail.Messages[1].Tools, "no tool parts in the plain transcript")
+	require.False(t, tail.Open, "the reply closed the turn")
 
 	pending, err := r.PendingInputs(context.Background())
 	require.NoError(t, err)
@@ -1030,7 +1059,7 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 // 2026-12-19 rev-2 real-LLM verification): the store reader's
 // transcript reads ride the PERSISTED FILE (Adapter.GetHistoryFromFile)
 // — never the attach-on-demand GetHistory. Pre-fix, MessagePresence and
-// SessionEventCounts attached children at evidence time and competed
+// SessionEventCounts (now SessionPresenceTail) attached children at evidence time and competed
 // with the delivery fleet for the C1 cap slots: under saturation the
 // attach refused, the read failed, and the [Am. 12] health gate closed
 // the whole ABI surface exactly when the fleet was hottest (b7/
@@ -1055,8 +1084,8 @@ func TestPiStoreReaderEvidenceReadsNeverAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present["eu_"+sid], "the presence read answers from the file")
 
-	_, _, err = r.SessionEventCounts(context.Background(), sid)
-	require.NoError(t, err, "the counts read answers from the file")
+	_, err = r.SessionPresenceTail(context.Background(), sid, sessionstate.PresenceTailLimit)
+	require.NoError(t, err, "the tail read answers from the file")
 
 	capture.mu.Lock()
 	wire := append([]string(nil), capture.paths...)

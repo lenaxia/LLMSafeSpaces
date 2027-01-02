@@ -23,7 +23,7 @@ package sendsettle
 //
 //   - the send NEVER renders the zero-part turn as a normal completion:
 //     the Send returns the structured failed turn
-//     (ErrCodeProviderError, the canonical zero-part reason — the
+//     (ErrCodeEmptyCompletion, the canonical zero-part reason — the
 //     harness recorded no verbatim on the completion, so the canonical
 //     reason is B2's honest answer);
 //   - the transcript carries the marker too (GetHistory: the assistant
@@ -125,8 +125,8 @@ func TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay(t *testing.T) {
 		"the empty-completion send must resolve as a TURN (a harness-level transport error would mean the failure never reached the classifier)")
 	require.NotNil(t, msg, "the send must return the failed turn, never silence")
 	require.NotNil(t, msg.Error, "the zero-part turn MUST carry the structured failure marker — a nil Error is the completed-empty shape the incident rode")
-	assert.Equal(t, session.ErrCodeProviderError, msg.Error.Code,
-		"the zero-part turn's marker is the provider-error class")
+	assert.Equal(t, session.ErrCodeEmptyCompletion, msg.Error.Code,
+		"the zero-part turn with nothing observed is the empty-completion class (design 0081 §3B)")
 	assert.Equal(t, emptyTurnCanonicalReason, msg.Error.Message,
 		"the marker carries the canonical zero-part reason (no verbatim exists on a 200-with-no-parts completion)")
 	assert.Len(t, msg.Parts, 0,
@@ -165,7 +165,7 @@ func TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay(t *testing.T) {
 	historyTyped := false
 	for _, m := range hist {
 		if m.Type == session.MessageAssistant && m.Error != nil &&
-			m.Error.Code == session.ErrCodeProviderError && m.Error.Message == emptyTurnCanonicalReason {
+			m.Error.Code == session.ErrCodeEmptyCompletion && m.Error.Message == emptyTurnCanonicalReason {
 			historyTyped = true
 		}
 	}

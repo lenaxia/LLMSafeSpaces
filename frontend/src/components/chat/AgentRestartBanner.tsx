@@ -13,6 +13,7 @@ const REASON_LABELS: Record<string, string> = {
   health_watchdog_unknown_episode: "health evidence was unavailable for too long",
   crash: "the agent process exited unexpectedly",
   oom: "the agent process ran out of memory",
+  container_restart: "the agent's container was restarted",
 };
 
 const VERDICT_LABELS: Record<string, string> = {

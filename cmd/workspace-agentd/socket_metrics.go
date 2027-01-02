@@ -23,6 +23,16 @@ type cgroupMetrics struct {
 	MemoryMaxBytes     int64 `json:"memory_max_bytes"` // 0 = unlimited
 	CPUUsageUsec       int64 `json:"cpu_usage_usec"`
 	CPUThrottledUsec   int64 `json:"cpu_throttled_usec"`
+	// MemoryReclaimableFileBytes is the workspace cgroup's reclaimable
+	// page cache (memory.stat inactive_file + active_file — the board
+	// spawn guard's reclaim credit, reclaimableFromMemoryStat). Additive
+	// under A.5 (bumps add fields, never change semantics; the sidecar
+	// tolerates its absence: an older supervisor omits it and the credit
+	// reads 0 — the conservative direction). 2026-12-28 sidecar cgroup
+	// fix: without it the sidecar could not compute the same available
+	// figure single-container mode computes. A.4: uid-1000 code can read
+	// its own memory.stat natively — the field grants no capability.
+	MemoryReclaimableFileBytes int64 `json:"memory_reclaimable_file_bytes,omitempty"`
 }
 
 // cgroupV2Reader reads the four v1 fields from an injectable cgroupfs
@@ -31,6 +41,8 @@ type cgroupV2Reader struct {
 	memoryCurrentPath string
 	memoryMaxPath     string
 	cpuStatPath       string
+	// memoryStatPath is optional: empty skips the reclaim-credit read.
+	memoryStatPath string
 }
 
 // newWorkspaceCgroupReader is the production reader: the supervisor's own
@@ -40,6 +52,7 @@ func newWorkspaceCgroupReader() *cgroupV2Reader {
 		memoryCurrentPath: "/sys/fs/cgroup/memory.current",
 		memoryMaxPath:     "/sys/fs/cgroup/memory.max",
 		cpuStatPath:       "/sys/fs/cgroup/cpu.stat",
+		memoryStatPath:    "/sys/fs/cgroup/memory.stat",
 	}
 }
 
@@ -54,6 +67,14 @@ func (r *cgroupV2Reader) read() *cgroupMetrics {
 	if data, err := os.ReadFile(r.memoryMaxPath); err == nil {
 		if trimmed := strings.TrimSpace(string(data)); trimmed != "max" {
 			m.MemoryMaxBytes = parseFirstInt(data)
+		}
+	}
+	// The reclaim credit is only meaningful against a numeric limit (the
+	// same rule as cgroupReclaimableFileBytes: an unlimited cgroup falls
+	// back to /proc/meminfo, which already nets page cache out).
+	if r.memoryStatPath != "" && m.MemoryMaxBytes > 0 {
+		if data, err := os.ReadFile(r.memoryStatPath); err == nil {
+			m.MemoryReclaimableFileBytes = reclaimableFromMemoryStat(string(data))
 		}
 	}
 	if data, err := os.ReadFile(r.cpuStatPath); err == nil {

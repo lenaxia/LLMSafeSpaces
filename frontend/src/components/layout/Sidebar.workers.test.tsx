@@ -328,6 +328,51 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     expect(await screen.findByText("Worker's explorer subagent")).toBeTruthy();
   });
 
+  // tsk-spurious-wagon-types: the 2026-12-26 raw-stone-80 shape — phrase
+  // wire ids, the parent link on the wire is the parent's PHRASE (the
+  // listing's parent.short_id join), a creation-titled board worker and
+  // a task-tool child titled from its description. The sidebar nests by
+  // parentId correctly; the observed top-level child rows were the
+  // server never writing the parent link on 2.x pods (fixed in the
+  // opencode adapter + usagestream bridge — the Go tests).
+  it("nests a titled subagent child under its creation-titled board worker (raw-stone-80 shape)", async () => {
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
+        session("ses-hollow-lark-sings", "Orchestrate the session-titles epic"),
+        session("ses-brisk-otter-runs", "tsk-spurious-wagon-types Fix missing session titles", { origin: "worker" }),
+        session("ses-quiet-fern-waits", "Audit settings-like dialogs", { parentId: "ses-brisk-otter-runs" }),
+        session("ses-amber-moth-flies", "Explore the sidebar", { parentId: "ses-hollow-lark-sings" }),
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
+    renderSidebar();
+    await waitFor(() => expect(screen.getByText("Orchestrate the session-titles epic")).toBeTruthy());
+    // Neither child is a top-level row: both stay hidden inside their
+    // parents' collapsed subtrees.
+    expect(screen.queryByText("Audit settings-like dialogs")).toBeNull();
+    expect(screen.queryByText("Explore the sidebar")).toBeNull();
+    expect(screen.getByText("1")).toBeTruthy(); // one worker in the group
+
+    fireEvent.click(screen.getByLabelText("Expand worker sessions"));
+    expect(await screen.findByText("tsk-spurious-wagon-types Fix missing session titles")).toBeTruthy();
+    expect(screen.queryByText("Audit settings-like dialogs")).toBeNull();
+    const expanders = screen.getAllByLabelText("Expand subtasks");
+    expect(expanders).toHaveLength(2); // the orchestrator's and the worker's subtrees
+    for (const el of expanders) fireEvent.click(el);
+    expect(await screen.findByText("Audit settings-like dialogs")).toBeTruthy();
+    expect(screen.getByText("Explore the sidebar")).toBeTruthy();
+    // Each child renders directly beneath its own parent: the
+    // orchestrator's child before the Workers group, the worker's child
+    // after its worker row (inside the group).
+    const text = document.body.textContent ?? "";
+    const at = (s: string) => text.indexOf(s);
+    expect(at("Orchestrate the session-titles epic")).toBeLessThan(at("Explore the sidebar"));
+    expect(at("Explore the sidebar")).toBeLessThan(at("Workers"));
+    expect(at("Workers")).toBeLessThan(at("tsk-spurious-wagon-types Fix missing session titles"));
+    expect(at("tsk-spurious-wagon-types Fix missing session titles")).toBeLessThan(at("Audit settings-like dialogs"));
+  });
+
   it("keeps origin-manual/routine sessions in the main list (badged automation is user-facing)", async () => {
     (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
       sessions: [

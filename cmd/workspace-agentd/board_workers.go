@@ -47,21 +47,18 @@ import (
 	"expvar"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 	"go.uber.org/zap"
 )
 
 // boardWorkersDefaultPath is the remediated default: /exchange, the
 // dual-RW subtree (#2100-A). FLAT name (0070).
 const boardWorkersDefaultPath = "/exchange/.opencode-board-workers"
-
-// boardWorkersLegacyDefaultPath is the pre-#2100 location — read ONLY
-// when the remediated path is absent (one release of in-place-upgrade
-// grace so pre-existing entries carry over), never written again.
-const boardWorkersLegacyDefaultPath = "/workspace/.opencode-board-workers"
 
 // boardWorkersWriteFailures counts registry append failures (the loud
 // gauge; the silent-EROFS defect class dies here).
@@ -78,16 +75,6 @@ func boardWorkersPath() string {
 	return boardWorkersDefaultPath
 }
 
-// boardWorkersLegacyPath resolves the legacy (pre-#2100) location —
-// env-overridable for the compat pins, defaulting at the frozen
-// /workspace artifact.
-func boardWorkersLegacyPath() string {
-	if p := os.Getenv("LLMSAFESPACES_BOARD_WORKERS_LEGACY_PATH"); p != "" {
-		return p
-	}
-	return boardWorkersLegacyDefaultPath
-}
-
 // boardWorkerRegistry is the in-memory set of board-worker session ids,
 // hydrated from the append-only file and extended on every spawn.
 // Hydration is ALSO on-demand: isWorker on an unknown id stats the
@@ -95,53 +82,53 @@ func boardWorkersLegacyPath() string {
 // sees sidecar appends without restarts — the cross-process bridge the
 // incident froze).
 type boardWorkerRegistry struct {
-	mu      sync.RWMutex
-	ids     map[string]bool
+	mu  sync.RWMutex
+	ids map[string]bool
+	// tasks maps a worker session to the board task short id it was
+	// spawned for (the tool-network audit's task_id field). Advisory:
+	// the file is agent-writable, so the audit's authoritative key is
+	// the session id, never this value.
+	tasks   map[string]string
 	path    string
 	lastMod time.Time // the hydrate-on-demand mtime gate
-	known   bool      // the primary path has been seen (absent ⇒ legacy grace)
 }
 
 // hydrateFileLocked reads one append-only JSONL file into the set,
 // skipping corrupt lines per-line (the scanner posture: poison never
-// errors the hydrate). Returns whether the file EXISTS (the
-// legacy-compat signal).
-func (r *boardWorkerRegistry) hydrateFileLocked(path string) bool {
+// errors the hydrate).
+func (r *boardWorkerRegistry) hydrateFileLocked(path string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false // absent/unreadable: not hydrated from this path
+		return // absent/unreadable: not hydrated from this path
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		var rec struct {
 			SessionID string `json:"session_id"`
+			Task      string `json:"task_short_id"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.SessionID == "" {
 			continue
 		}
 		r.ids[rec.SessionID] = true
+		if t := boardWorkerTaskRef(rec.Task); t != "" {
+			r.tasks[rec.SessionID] = t
+		}
 	}
 	if st, err := f.Stat(); err == nil {
 		r.lastMod = st.ModTime()
 	}
-	return true
 }
 
-// newBoardWorkerRegistry hydrates from disk: the remediated path
-// first; ONLY when that file is absent does the legacy /workspace
-// artifact carry pre-existing entries over (the frozen file never
-// wins over a live one). Absent everywhere = empty.
+// newBoardWorkerRegistry hydrates from disk (absent = empty). The
+// pre-#2100 /workspace artifact is no longer consulted (its one-release
+// upgrade grace was removed, tsk-polished-flatboat-masks).
 func newBoardWorkerRegistry(path string) *boardWorkerRegistry {
-	r := &boardWorkerRegistry{ids: map[string]bool{}, path: path}
+	r := &boardWorkerRegistry{ids: map[string]bool{}, tasks: map[string]string{}, path: path}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.known = r.hydrateFileLocked(path)
-	if !r.known {
-		if legacy := boardWorkersLegacyPath(); legacy != "" && legacy != path {
-			_ = r.hydrateFileLocked(legacy) // grace: pre-existing entries survive the upgrade
-		}
-	}
+	r.hydrateFileLocked(path)
 	return r
 }
 
@@ -150,16 +137,24 @@ func newBoardWorkerRegistry(path string) *boardWorkerRegistry {
 // this process; the file carries restarts. LOUD on failure (#2100's
 // defect class): a failed append WARNs and increments the failure
 // expvar — never the silent EROFS again.
-func (r *boardWorkerRegistry) record(sessionID string) {
+func (r *boardWorkerRegistry) record(sessionID string) { r.recordTask(sessionID, "") }
+
+// recordTask is record carrying the board task short id the worker was
+// spawned for ("" when unknown; a malformed value is dropped).
+func (r *boardWorkerRegistry) recordTask(sessionID, task string) {
 	if strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	task = boardWorkerTaskRef(task)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.ids[sessionID] {
+	if r.ids[sessionID] && (task == "" || r.tasks[sessionID] == task) {
 		return
 	}
 	r.ids[sessionID] = true
+	if task != "" {
+		r.tasks[sessionID] = task
+	}
 	fail := func(what string, err error) {
 		boardWorkersWriteFailures.Add(1)
 		if log != nil {
@@ -167,17 +162,21 @@ func (r *boardWorkerRegistry) record(sessionID string) {
 				zap.String("what", what), zap.String("path", r.path), zap.Error(err))
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o750); err != nil {
+	if err := sharedmode.MkdirAll(filepath.Dir(r.path)); err != nil {
 		fail("mkdir", err)
 		return
 	}
-	f, err := os.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := sharedmode.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		fail("open", err)
 		return
 	}
 	defer func() { _ = f.Close() }()
-	b, _ := json.Marshal(map[string]string{"session_id": sessionID})
+	rec := map[string]string{"session_id": sessionID}
+	if task != "" {
+		rec["task_short_id"] = task
+	}
+	b, _ := json.Marshal(rec)
 	if _, err := f.Write(append(b, '\n')); err != nil {
 		fail("write", err)
 		return
@@ -217,6 +216,57 @@ func (r *boardWorkerRegistry) isWorker(sessionID string) bool {
 	}
 	r.hydrateFileLocked(path) // mtime moved: merge the appends in
 	return r.ids[sessionID]
+}
+
+// taskFor returns the board task short id a worker session was spawned
+// for ("" for non-workers and workers recorded without one). Unknown
+// ids re-hydrate on mtime movement, as isWorker does (the sidecar's
+// appends).
+func (r *boardWorkerRegistry) taskFor(sessionID string) string {
+	if r == nil || sessionID == "" {
+		return ""
+	}
+	r.mu.RLock()
+	t, known := r.tasks[sessionID], r.ids[sessionID]
+	path := r.path
+	r.mu.RUnlock()
+	if t != "" || known {
+		return t
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st.ModTime().After(r.lastMod) {
+		r.hydrateFileLocked(path)
+	}
+	return r.tasks[sessionID]
+}
+
+// boardWorkerTaskRefRE is the board task short id (phrase "tsk-a-b-c" or the
+// legacy "tsk-XXXXXXXX") or a task UUID (the spawner's fallback title).
+var boardWorkerTaskRefRE = regexp.MustCompile(`^(tsk-[a-z0-9]+(-[a-z0-9]+){0,4}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+
+// boardWorkerTaskRef validates a task reference ("" when malformed).
+func boardWorkerTaskRef(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if !boardWorkerTaskRefRE.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// boardTaskFromWorkerTitle reads the task short id off a board worker
+// session's creation title, which the spawner composes as
+// "<short id> <story title>" (board_spawner.go boardWorkerSessionTitle).
+func boardTaskFromWorkerTitle(title string) string {
+	f := strings.Fields(title)
+	if len(f) == 0 {
+		return ""
+	}
+	return boardWorkerTaskRef(f[0])
 }
 
 // ids snapshots the registry's known worker session ids (the #2420

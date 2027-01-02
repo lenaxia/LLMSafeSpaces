@@ -65,6 +65,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // ActionGenerationUnhealthy is the breaker's board event action: one
@@ -226,6 +228,11 @@ func ClassifyGenerationCause(verbatim string) (GenerationCauseClass, GenerationP
 	low := strings.ToLower(verbatim)
 	if isUnresolvable(low) {
 		return GenerationCauseUnresolvable, GenerationPolicySpawnRefusal, 0
+	}
+	// A provider POLICY refusal is permanent for the request (2026-12-27
+	// aacdc929), whatever status shape wraps it: never a cooldown retry.
+	if session.IsProviderPolicyRefusal("", verbatim) {
+		return GenerationCauseUnknown, GenerationPolicyEscalate, 0
 	}
 	if isCapacity429(low) {
 		if d := retryAfterHint(verbatim); d > 0 {
@@ -389,10 +396,7 @@ func (s *GenerationStore) RecordGenerationUnhealthy(ctx context.Context, workspa
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 				cooldown_until=now()+make_interval(secs => $2::float8),
-				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
-				claim_incremented_attempts=false, claim_persona=NULL,
-				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
-				wait_on=NULL, wait_reason=NULL,
+				`+claimReleaseSQL+`,
 				attempts = attempts - CASE WHEN claim_incremented_attempts THEN 1 ELSE 0 END
 			WHERE id=$1 AND stage='in_progress' AND claim_token=$3 AND NOT pending_input`,
 			taskID, retryAfter.Seconds(), claimToken)

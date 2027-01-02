@@ -56,6 +56,8 @@ func (s *notifyPathStore) GetWorkspaceCredentials(_ context.Context, _ string) (
 	return cp, nil
 }
 func (s *notifyPathStore) UpsertFreeTierCredential(context.Context, []byte) error { return nil }
+func (s *notifyPathStore) UpsertBedrockCredential(context.Context, []byte) error  { return nil }
+func (s *notifyPathStore) RemoveBedrockCredential(context.Context) error          { return nil }
 func (s *notifyPathStore) SeedWorkspaceCredentials(context.Context, string, string, *string) error {
 	return nil
 }

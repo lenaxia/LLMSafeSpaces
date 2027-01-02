@@ -87,6 +87,13 @@ WS_EVIL="00000000-0000-4000-8000-000000172902"
 OTHER_USER="00000000-0000-4000-8000-00000017290f"
 kc exec "${PGPOD}" -- env PGPASSWORD="${PG_PWD}" \
     psql -U llmsafespaces -d llmsafespaces -v ON_ERROR_STOP=1 -c "
+-- OTHER_USER must exist before WS_EVIL references it
+-- (workspaces_user_id_fkey; #2597 — the seed previously inserted a
+-- workspace for a never-registered user and died on the FK). Same
+-- users-row shape as local/us-68-attachments-e2e.sh seed_user.
+INSERT INTO users (id, username, email, password_hash, role)
+VALUES ('${OTHER_USER}', 'e2e-1729-other', 'e2e-1729-other@example.test', 'unused-never-logs-in', 'user')
+ON CONFLICT (id) DO NOTHING;
 INSERT INTO workspaces (id, name, user_id, namespace, runtime, storage_size) VALUES
  ('${WS_A}', 'e2e-1729-a', '${OWNER_ID}', '${NS}', 'python:3.11', '1Gi'),
  ('${WS_B}', 'e2e-1729-b', '${OWNER_ID}', '${NS}', 'python:3.11', '1Gi'),

@@ -254,7 +254,7 @@ type LLMModelConfig struct {
 //     agent-config.json's provider map. opencode persists this as
 //     `providerID` on sessions.
 //
-// APIKey is required.
+// APIKey is required UNLESS IsIRSABacked is true (see below).
 // BaseURL is optional; when empty the provider's default endpoint is used.
 // Models is an optional allowlist. When empty or nil all models from the
 // provider are visible (no filtering). When non-empty only the listed
@@ -279,6 +279,31 @@ type LLMProviderData struct {
 	ModelAllowlist     []string       `json:"modelAllowlist,omitempty"`
 	ModelContextLimits map[string]int `json:"modelContextLimits,omitempty"`
 	ModelOutputLimits  map[string]int `json:"modelOutputLimits,omitempty"`
+	// Region is the AWS region the credential's upstream is scoped to.
+	// Required when IsIRSABacked is true (Bedrock models and their
+	// IAM-policy ARNs are region-scoped: see
+	// bedrock-irsa-design-sketch.md §1/§2). Unused by every other kind
+	// today; harness-agnostic by placement on the seam type so a future
+	// region-scoped IRSA provider does not need its own field.
+	Region string `json:"region,omitempty"`
+	// IsIRSABacked marks a credential whose authentication is the pod's
+	// own AWS identity (IRSA — IAM Roles for Service Accounts), not a
+	// stored secret. There is deliberately no field for SigV4/IRSA
+	// credential material on this struct: the pod's ServiceAccount
+	// annotation and the cluster's OIDC trust relationship ARE the
+	// credential (bedrock-irsa-design-sketch.md §2 "Adapter detection:
+	// new field, not kind-sniffing"). This is an explicit, testable fact
+	// rather than an inference from Kind=="bedrock": Kind names the SDK
+	// class a credential of this kind would use (and ValidKinds already
+	// allows a BYO Bedrock credential with real IAM keys, however
+	// unlikely given SigV4 complexity); IsIRSABacked is the orthogonal,
+	// separate fact "does this credential need no stored secret because
+	// the platform's own pod identity authenticates it." Currently true
+	// only for IRSA-provisioned Bedrock credentials (see
+	// ensureBedrockCredential in api/internal/app/secrets_adapters.go),
+	// but the field is not kind-scoped so it generalizes to any future
+	// account-identity-backed provider without a new field.
+	IsIRSABacked bool `json:"isIRSABacked,omitempty"`
 }
 
 // Validate checks that required fields are set in LLMProviderData.
@@ -288,6 +313,19 @@ func (d LLMProviderData) Validate() error {
 	}
 	if d.Slug == "" {
 		return fmt.Errorf("%w: slug is required", ErrInvalidLLMProvider)
+	}
+	if d.IsIRSABacked {
+		// The pod's own AWS identity IS the credential (see
+		// IsIRSABacked's doc comment) — there is nothing to store in
+		// APIKey, and storing one would be actively wrong (a stale
+		// credential a reader might mistake for a real auth path).
+		if d.APIKey != "" {
+			return fmt.Errorf("%w: apiKey must be empty for an IRSA-backed credential (the pod's own AWS identity is the credential)", ErrInvalidLLMProvider)
+		}
+		if d.Region == "" {
+			return fmt.Errorf("%w: region is required for an IRSA-backed credential", ErrInvalidLLMProvider)
+		}
+		return nil
 	}
 	if d.APIKey == "" {
 		return fmt.Errorf("%w: apiKey is required", ErrInvalidLLMProvider)

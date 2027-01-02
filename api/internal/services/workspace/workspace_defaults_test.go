@@ -172,16 +172,21 @@ func TestCreateWorkspace_NoResourceSettings_NilResources(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// === US-13.4: workspace.defaultSecurityLevel ===
+// === Settings audit F16: workspace.defaultSecurityLevel was removed ===
 
-func TestCreateWorkspace_DefaultSecurityLevel_Applied(t *testing.T) {
+// TestCreateWorkspace_DefaultSecurityLevel_NotApplied: the key only ever
+// reached a controller metric label (isolation is the Helm runtimeClass),
+// so it was deleted from the schema. A stale value served by the settings
+// source must no longer be stamped into the CR — the CRD default
+// ("standard") applies instead.
+func TestCreateWorkspace_DefaultSecurityLevel_NotApplied(t *testing.T) {
 	f := newDefaultsFixture(t, map[string]any{
 		"workspace.defaultSecurityLevel": "high",
 	})
 	ctx := context.Background()
 
 	f.ws.On("Create", mock.Anything, mock.MatchedBy(func(ws *v1.Workspace) bool {
-		return ws.Spec.SecurityLevel == "high"
+		return ws.Spec.SecurityLevel == ""
 	})).Return(crdWorkspace("ws-1", "default", "user1", "1Gi"), nil)
 	f.db.On("CreateWorkspace", ctx, mock.Anything).Return(nil)
 
@@ -434,7 +439,6 @@ func TestCreateWorkspace_AllDefaults_AppliedTogether(t *testing.T) {
 		"workspace.defaultImage":                       "custom:1.0.0",
 		"workspace.defaultStorageSize":                 "5Gi",
 		"workspace.defaultStorageClass":                "premium",
-		"workspace.defaultSecurityLevel":               "high",
 		"workspace.defaultResources.cpu":               "2000m",
 		"workspace.defaultResources.memory":            "2Gi",
 		"workspace.autoSuspend.enabled":                true,
@@ -449,7 +453,6 @@ func TestCreateWorkspace_AllDefaults_AppliedTogether(t *testing.T) {
 		return ws.Spec.Runtime == "custom:1.0.0" &&
 			ws.Spec.Storage.Size == "5Gi" &&
 			ws.Spec.Storage.StorageClassName == "premium" &&
-			ws.Spec.SecurityLevel == "high" &&
 			ws.Spec.Resources != nil &&
 			ws.Spec.Resources.CPU == "2000m" &&
 			ws.Spec.Resources.Memory == "2Gi" &&

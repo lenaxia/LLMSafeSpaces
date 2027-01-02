@@ -139,6 +139,7 @@ func TestIntegration1732_RollClassifiedLossAutoResumes(t *testing.T) {
 	// turn-resume supervisor every raw /event payload.
 	tracker := newSessionStatusTracker()
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	tracker.onTurnEvent = supervisor.Observe
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -271,6 +272,7 @@ func TestIntegration1732_UserAbortStillNeverResumes(t *testing.T) {
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 	tracker := newSessionStatusTracker()
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	tracker.onTurnEvent = supervisor.Observe
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())

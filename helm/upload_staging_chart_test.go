@@ -23,6 +23,7 @@ func TestChart_UploadStaging_DefaultRendersNoFlag(t *testing.T) {
 	}
 	out, err := exec.Command("helm", "template", "test-release", sidecarChartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999").CombinedOutput()
@@ -37,6 +38,7 @@ func TestChart_UploadStaging_SetRendersExactFlag(t *testing.T) {
 	}
 	out, err := exec.Command("helm", "template", "test-release", sidecarChartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999",
@@ -60,6 +62,7 @@ func TestChart_UploadStaging_TypoedValuesKeySilent(t *testing.T) {
 	}
 	out, err := exec.Command("helm", "template", "test-release", sidecarChartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999",
@@ -80,6 +83,7 @@ func TestChart_UploadStaging_ViolatingPairFailsRender(t *testing.T) {
 	}
 	out, err := exec.Command("helm", "template", "test-release", sidecarChartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999",
@@ -100,6 +104,7 @@ func TestChart_UploadStaging_FloorSentinelRendersExplicitZero(t *testing.T) {
 	}
 	out, err := exec.Command("helm", "template", "test-release", sidecarChartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"--set-string", "controller.piDelivery.image=ghcr.io/lenaxia/llmsafespaces/pi@sha256:9999999999999999999999999999999999999999999999999999999999999999",

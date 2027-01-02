@@ -58,6 +58,12 @@ type AgentNodeData struct {
 	// and a user DAG may name one too. Additive and optional: an absent
 	// key dispatches byte-identically to today (the harness default).
 	Model string `json:"model,omitempty"`
+	// Title (tsk-spurious-wagon-types) names the session the node
+	// CREATES (no SessionID): the board spawner's worker title
+	// ("<short id> <story title>"). Additive and optional: an absent key
+	// creates untitled (the harness auto-titles), byte-identical to
+	// today; ignored when the node reuses SessionID.
+	Title string `json:"title,omitempty"`
 }
 
 // ScriptNodeData is the typed shape of SpecNode.Data for script nodes.

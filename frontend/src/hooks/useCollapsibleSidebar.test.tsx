@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { useCollapsibleSidebar } from "./useCollapsibleSidebar";
@@ -93,22 +93,31 @@ describe("useCollapsibleSidebar", () => {
     expect(getByTestId("open").textContent).toBe("false");
   });
 
-  it("defaults sidebarWidth to 256", () => {
-    const { getByTestId } = renderHarness();
-    expect(getByTestId("width").textContent).toBe("256");
+  it("sidebarWidth is 90% of the viewport width in px (the mobile drawer width)", () => {
+    const prev = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+      const { getByTestId } = renderHarness();
+      // 0.9 * 390 = 351 — the old fixed 256px (~66%) fails this pin.
+      expect(getByTestId("width").textContent).toBe("351");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: prev });
+    }
   });
 
-  it("honours a custom sidebarWidth", () => {
-    function CustomWidthHarness() {
-      const sidebar = useCollapsibleSidebar({ sidebarWidth: 192 });
-      return <div data-testid="width">{sidebar.sidebarWidth}</div>;
+  it("sidebarWidth tracks viewport resizes", () => {
+    const prev = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+      const { getByTestId } = renderHarness();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(getByTestId("width").textContent).toBe("540");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: prev });
     }
-    const { getByTestId } = render(
-      <MemoryRouter>
-        <CustomWidthHarness />
-      </MemoryRouter>,
-    );
-    expect(getByTestId("width").textContent).toBe("192");
   });
 
   it("exposes container, sidebar, and overlay refs", () => {

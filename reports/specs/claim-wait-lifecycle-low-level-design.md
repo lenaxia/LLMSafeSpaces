@@ -86,8 +86,27 @@ manager exits, escalation writes that set `pending_input=true`) stamp `wait_on='
 The victims scan (reconciler.go:326 `AND NOT t.pending_input`) is **untouched**: event-wait
 rows (`pending_input=false`) stay full ladder citizens by construction; user-wait rows stay
 frozen by construction. The pins state it anyway (a future "helpful" predicate change is the
-regression class): `TestPin_EventWait_StaysLadderCitizen` (event-waiting row with lapsed
-lease ⇒ nudged), `TestPin_UserWait_FreezesLadder_Unchanged` (flagged row ⇒ never a victim).
+regression class): `TestPin_EventWait_LeaseHeldNotLaddered` (event-waiting row with lapsed
+lease ⇒ held, never nudged — see the 2026-12-27 amendment below),
+`TestPin_UserWait_FreezesLadder_Unchanged` (flagged row ⇒ never a victim).
+
+**Amendment 2026-12-27 (the typed-wait stuck_turn incident — `pkg/board/event_wait_hold.go`).**
+"Full ladder citizen" proved wrong in production: a worker that declared
+`ci_green(2579)` and waited 4h+ on a saturated CI queue was escalated `stuck_turn` twice
+(the lapse nudged, its tool activity answered past the advance-lapse bound, the F4 rule
+escalated), and the v2 graph's #2554 veto escalates the same row at its busy cap. The
+victims scan still selects event-wait rows, but before the ladder an ACTIVE event-wait
+(its `wait_declared` row younger than `EngineConfig.EventWaitMax`, default 24h) is renewed
+in place (`source=event_wait`, one `event_wait_hold` audit row per lapse) and never reaches
+the heartbeat-lapse arm, the sentinel, the wedge verdict, the veto, or the stuck_turn arms.
+The grammar carries no deadline, so the max-wait bound IS the deadline: past it (or with the
+declaration row aged out) the next lease-due sweep escalates the owner question
+(`pending_origin=stuck_turn`, claim held, `wait_on='user'`, a "wait expired" reason naming the
+declared prose, the condition, and the bound; audited `wait_expired_escalation` +
+`wait_cleared{cleared:wait_expired}`). Paused/identity-less rows and dead sessions keep their
+own arms (pause lapse, phantom reap, resume reconcile). Modelled in
+`spec/tla/SprintBoard.tla` (`NoEscalationWhileWaitingOnEvent`, `EventWaitExpiryEscalates`,
+`NEG_EventWaitNoHold` / `NEG_EventWaitUnbounded`).
 
 ## 4. The wait-broker [wait-event-broker]
 

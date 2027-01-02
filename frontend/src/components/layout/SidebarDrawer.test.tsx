@@ -153,14 +153,45 @@ describe("SidebarDrawer", () => {
     expect(drawer.className).toContain("translate-x-0");
   });
 
-  it("sets drawer width via inline style to match sidebarWidth on mobile", () => {
+  it("sets the mobile drawer width to 90vw (was a fixed ~50-65% px width)", () => {
     const { container } = render(
-      <SidebarDrawer state={makeState({ isMobile: true, open: true, sidebarWidth: 192 })} ariaLabel="Sections">
+      <SidebarDrawer state={makeState({ isMobile: true, open: true })} ariaLabel="Sections">
         <nav>nav</nav>
       </SidebarDrawer>,
     );
     const drawer = container.querySelector('[aria-label="Sections"]') as HTMLElement;
-    expect(drawer.style.width).toBe("192px");
+    expect(drawer.style.width).toBe("90vw");
+  });
+
+  it("keeps the full-screen overlay under the 90vw drawer so the remaining 10% closes it on tap", async () => {
+    const setOpen = vi.fn();
+    const { container } = render(
+      <SidebarDrawer state={makeState({ isMobile: true, open: true, setOpen })} ariaLabel="Sections">
+        <nav>nav</nav>
+      </SidebarDrawer>,
+    );
+    const overlay = overlayEl(container);
+    const drawer = container.querySelector('[aria-label="Sections"]') as HTMLElement;
+    // Overlay spans the whole viewport (inset-0) and is interactive while
+    // open; the drawer sits above it (z-40 > z-30) over only 90vw, so the
+    // uncovered 10% strip hit-tests to the overlay.
+    expect(overlay.className).toContain("inset-0");
+    expect(overlay.className).toContain("pointer-events-auto");
+    expect(overlay.className).toContain("z-30");
+    expect(drawer.className).toContain("z-40");
+    await userEvent.click(overlay);
+    expect(setOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("sets no inline width on desktop (desktop layout unchanged)", () => {
+    const { container } = render(
+      <SidebarDrawer state={makeState({ isMobile: false })} ariaLabel="Sections" desktopClassName="relative w-48 shrink-0">
+        <nav>nav</nav>
+      </SidebarDrawer>,
+    );
+    const drawer = container.querySelector('[aria-label="Sections"]') as HTMLElement;
+    expect(drawer.style.width).toBe("");
+    expect(drawer.className).toBe("relative w-48 shrink-0");
   });
 
   it("uses relative positioning on desktop with default desktopClassName", () => {

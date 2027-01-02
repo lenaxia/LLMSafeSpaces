@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/config"
 	apierrors "github.com/lenaxia/llmsafespaces/api/internal/errors"
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/logger"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/database/dbcred"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database/pgarray"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -31,29 +31,21 @@ type Service struct {
 }
 
 func New(cfg *config.Config, log *logger.Logger) (*Service, error) {
-	connString := fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		cfg.Database.Host,
-		cfg.Database.Port,
-		cfg.Database.User,
-		cfg.Database.Password,
-		cfg.Database.Database,
-		cfg.Database.SSLMode,
-	)
-
-	// Open via stdlib.OpenDB so we can attach a pgx QueryTracer at the
-	// driver layer. Every query — including those issued by the secrets
-	// pgxpool — flows through the same tracer and emits
-	// llmsafespaces_db_query_duration_seconds and
-	// llmsafespaces_db_errors_total. Switching from sql.Open("pgx", …)
-	// to OpenDB is required: the registered driver path has no hook for
-	// per-connection configuration.
-	connConfig, err := pgx.ParseConfig(connString)
+	// The DSN carries no password: dbcred supplies it per NEW connection
+	// (re-reading the mounted file, one retry on 28P01), so a rotated
+	// credential is picked up without a restart.
+	connConfig, err := pgx.ParseConfig(dbcred.ConnString(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse database connection string: %w", err)
 	}
+	// Open via the connector (not sql.Open("pgx", …)) so we can attach a
+	// pgx QueryTracer at the driver layer. Every query — including those
+	// issued by the secrets pgxpool — flows through the same tracer and
+	// emits llmsafespaces_db_query_duration_seconds and
+	// llmsafespaces_db_errors_total; the registered driver path has no
+	// hook for per-connection configuration.
 	connConfig.Tracer = newQueryTracer()
-	db := stdlib.OpenDB(*connConfig)
+	db := dbcred.FromConfig(cfg, log, dbcred.WithPool("sql")).OpenDB(*connConfig)
 
 	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
@@ -101,12 +93,13 @@ func (s *Service) Ping(ctx context.Context) error {
 // GetUser gets a user by ID
 func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, error) {
 	query := `
-        SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified
+        SELECT id, username, email, password_hash, dek_source, created_at, updated_at, active, role, status, email_verified, sessions_revoked_at
         FROM users
         WHERE id = $1
     `
 
 	var user types.User
+	var sessionsRevokedAt sql.NullTime
 
 	err := s.DB.QueryRowContext(ctx, query, userID).Scan(
 		&user.ID,
@@ -120,6 +113,7 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, erro
 		&user.Role,
 		&user.Status,
 		&user.EmailVerified,
+		&sessionsRevokedAt,
 	)
 
 	if err != nil {
@@ -127,6 +121,10 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*types.User, erro
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get user by ID: %w", err)
+	}
+	if sessionsRevokedAt.Valid {
+		t := sessionsRevokedAt.Time
+		user.SessionsRevokedAt = &t
 	}
 
 	return &user, nil
@@ -269,6 +267,11 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, updates types.U
 		i++
 		query += fmt.Sprintf(", dek_source = $%d", i)
 		args = append(args, string(*updates.DEKSource))
+	}
+	if updates.SessionsRevokedAt != nil {
+		i++
+		query += fmt.Sprintf(", sessions_revoked_at = $%d", i)
+		args = append(args, *updates.SessionsRevokedAt)
 	}
 
 	if i == 0 {
@@ -1159,17 +1162,54 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 	return n, nil
 }
 
-// CountSessionIndex counts the workspace's durable session rows: every
-// non-deleted index row — archived INCLUDED (the owner's 2026-12-21
-// ruling: archiving never frees capacity), the user's explicit delete
-// excluded. Same WHERE shape as ListSessionIndex minus the payload.
-// The hard total-cap gate's count source.
-func (s *Service) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
+// CountTopLevelSessions is the top-level quota's count source: every
+// non-deleted TOP-LEVEL index row of the USER'S OWN sessions — active
+// AND archived counted, the user's explicit delete excluded (the death
+// mark, and the S4 durable tombstone for a row a racing writer
+// re-inserted before the pass hard-cleans it).
+//
+// "Top-level" excludes BOTH machine-owned classes, which ride their own
+// caps (root-cause S8 / inventory-A G1, G2):
+//   - children: parent_session_id set (subagents);
+//   - platform-spawned sessions: a session_origins mark of origin
+//     worker (board workers — spawned parent-less, retention cap 50),
+//     routine (preserved routine fires — the routine retention cap) or
+//     workflow (DAG node sessions). The mark is matched regardless of
+//     kind: a carrier mark is a delete in flight, never a user session.
+//
+// Before S8 the WHERE filtered on parent_session_id alone, so 50
+// retained workers plus every PreserveAlways routine session consumed
+// the user's 75 (an hourly routine filled it in ~3 days → 429).
+// The workspace orchestrator (workspaces.orchestrator_session_id,
+// tsk-junior-henna-wounds) is exempt too, so it never crowds out work.
+// The origin compare casts uuid → text (session_origins.workspace_id is
+// uuid, session_index.workspace_id is text — the ListSessionIndex join's
+// form).
+//
+// Plus one exclusion (session anti-entropy S5): ORPHANED rows —
+// history-bearing rows whose session the reconcile pass's by-ID probe
+// confirmed gone on N passes (orphaned_at set; a list miss alone never
+// sets it). They are the operator's call (GET .../sessions/orphaned,
+// the purge), not sessions.
+func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT count(*) FROM session_index
-		 WHERE workspace_id = $1
-		   AND deleted_at IS NULL`, workspaceID).Scan(&n)
+		`SELECT count(*) FROM session_index si
+		 WHERE si.workspace_id = $1
+		   AND si.parent_session_id IS NULL
+		   AND si.deleted_at IS NULL
+		   AND si.orphaned_at IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
+		                   WHERE st.workspace_id = si.workspace_id
+		                     AND st.session_id = si.session_id)
+		   AND NOT EXISTS (
+		       SELECT 1 FROM session_origins so
+		       WHERE so.session_id = si.session_id
+		         AND so.workspace_id::text = si.workspace_id
+		         AND so.origin IN ('worker', 'routine', 'workflow'))
+		   AND si.session_id IS DISTINCT FROM (
+		       SELECT w.orchestrator_session_id FROM workspaces w
+		       WHERE w.id::text = si.workspace_id)`, workspaceID).Scan(&n)
 	return n, err
 }
 
@@ -1213,6 +1253,8 @@ func (s *Service) ListSessionIndex(ctx context.Context, workspaceID string) ([]t
 	   ON so.session_id = si.session_id AND so.workspace_id::text = si.workspace_id
 	 WHERE si.workspace_id = $1
 	   AND si.deleted_at IS NULL
+	   AND NOT EXISTS (SELECT 1 FROM session_tombstones st
+	                   WHERE st.workspace_id = si.workspace_id AND st.session_id = si.session_id)
 	 ORDER BY si.last_message_at DESC NULLS LAST, si.created_at DESC, si.session_id ASC`, workspaceID)
 	if err != nil {
 		return nil, err
@@ -1317,58 +1359,130 @@ func (s *Service) DeleteSessionTree(ctx context.Context, workspaceID, sessionID 
 	return err
 }
 
-// MarkSessionIndexDeleted is the #1882 durable death mark: stamps
-// deleted_at on the session's index row AND its descendants (the
-// DeleteSessionTree shape) BEFORE the row delete runs. Belt-and-braces
-// for the read path — ListSessionIndex filters on deleted_at, so a row
-// whose DELETE failed (or whose effects tail crashed mid-sequence)
-// stops rendering even though it lingers. Idempotent; row-creating
-// upserts never clear the mark, so late pod events cannot resurrect a
-// death-marked row (the #1850 phrase-bearing INSERT leg included — its
-// column list carries no deleted_at).
-func (s *Service) MarkSessionIndexDeleted(ctx context.Context, workspaceID, sessionID string) error {
-	_, err := s.DB.ExecContext(ctx, `
+// TombstoneSessionTree is the S4 delete commit point: ONE statement
+// (so one transaction) writes a durable session_tombstones row for the
+// session AND its recursive descendants and removes their session_index
+// rows. The root is tombstoned even when it has no row (a late writer
+// must not mint it either). Either both effects land or neither does, so
+// a caller that sees nil may report the delete done. Returns the
+// tombstoned session ids, in no particular order. UNION, not UNION ALL:
+// a corrupted parent cycle terminates.
+func (s *Service) TombstoneSessionTree(ctx context.Context, workspaceID, sessionID string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `
 		WITH RECURSIVE descendants AS (
-			SELECT session_id FROM session_index
+			SELECT session_id, short_id FROM session_index
 			WHERE workspace_id = $1 AND session_id = $2
-			UNION ALL
-			SELECT si.session_id FROM session_index si
+			UNION
+			SELECT si.session_id, si.short_id FROM session_index si
 			INNER JOIN descendants d ON si.parent_session_id = d.session_id AND si.workspace_id = $1
+		),
+		targets AS (
+			SELECT session_id, short_id FROM descendants
+			UNION ALL
+			SELECT $2::text, NULL::text
+			WHERE NOT EXISTS (SELECT 1 FROM descendants WHERE session_id = $2)
+		),
+		tombstoned AS (
+			INSERT INTO session_tombstones (workspace_id, session_id, short_id)
+			SELECT $1, session_id, short_id FROM targets
+			ON CONFLICT (workspace_id, session_id) DO NOTHING
+		),
+		removed AS (
+			DELETE FROM session_index
+			WHERE workspace_id = $1 AND session_id IN (SELECT session_id FROM targets)
 		)
-		UPDATE session_index SET deleted_at = NOW(), updated_at = NOW()
-		WHERE workspace_id = $1 AND session_id IN (SELECT session_id FROM descendants)
-		  AND deleted_at IS NULL`, workspaceID, sessionID)
+		SELECT session_id FROM targets`, workspaceID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make([]string, 0, 1)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// TombstoneSessionRow is the registry's Reap commit point (ID1): ONE
+// statement writes the durable tombstone for exactly this session and
+// removes its session_index row. Unlike TombstoneSessionTree it never
+// walks descendants: a reap is the reconciler's verdict on one probed
+// id, and a child's row gets its own probe. Called only after a
+// definitive by-id "gone" verdict (harness ids are never reused).
+func (s *Service) TombstoneSessionRow(ctx context.Context, workspaceID, sessionID string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		WITH target AS (
+			SELECT $1::text AS workspace_id, $2::text AS session_id,
+			       (SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2) AS short_id
+		),
+		tombstoned AS (
+			INSERT INTO session_tombstones (workspace_id, session_id, short_id)
+			SELECT workspace_id, session_id, short_id FROM target
+			ON CONFLICT (workspace_id, session_id) DO NOTHING
+		)
+		DELETE FROM session_index WHERE workspace_id = $1 AND session_id = $2`, workspaceID, sessionID)
 	return err
 }
 
-// UpsertSessionMessage records one message. #1850: the INSERT leg
-// carries a minted phrase — the row is born WITH its short_id (same
-// statement, same transaction); the conflict leg never touches it.
-func (s *Service) UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, last_message_at, message_count, updated_at)
-		 VALUES ($1, $2, $3, $4, 1, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   last_message_at = EXCLUDED.last_message_at,
-		   message_count = session_index.message_count + 1,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, at)
-		return err
-	})
+// CleanTombstonedSessionRows is the reconcile pass's S4 hard-clean: it
+// removes every session_index row of the workspace that is tombstoned
+// (a writer that raced the delete's commit) or death-marked (a pre-S4
+// #1882 tail whose row delete failed). A death-marked row is adopted as
+// a tombstone in the same statement, so its id stays refused after the
+// row is gone. A tombstone is a definitive "gone" (harness ids are never
+// reused): no harness probe is needed. Returns the rows removed.
+func (s *Service) CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		WITH adopted AS (
+			INSERT INTO session_tombstones (workspace_id, session_id, short_id, deleted_at)
+			SELECT workspace_id, session_id, short_id, deleted_at FROM session_index
+			WHERE workspace_id = $1 AND deleted_at IS NOT NULL
+			ON CONFLICT (workspace_id, session_id) DO NOTHING
+		)
+		DELETE FROM session_index si
+		WHERE si.workspace_id = $1
+		  AND (si.deleted_at IS NOT NULL
+		       OR EXISTS (SELECT 1 FROM session_tombstones st
+		                  WHERE st.workspace_id = si.workspace_id AND st.session_id = si.session_id))`,
+		workspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
-// UpsertSessionTitle persists the session title. #1850 phrase-bearing
-// INSERT leg; the conflict leg never touches short_id.
+// The session_index observation legs below are UPDATE-ONLY (session
+// anti-entropy ID1): an observation never births a row. Each UPDATE is
+// tombstone-gated in the same statement (S4), and a zero-row outcome
+// answers types.ErrSessionTombstoned or types.ErrSessionUnknown
+// (observeMiss) — the registry queues an unknown id for the adopter,
+// which creates the row only after a by-id harness probe. The only row
+// birth is EnsureSessionRegistered, behind the registry's Create.
+
+// UpsertSessionMessage records one message on an existing row.
+func (s *Service) UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET
+		   last_message_at = $3,
+		   message_count = message_count + 1,
+		   updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, at)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
+}
+
+// UpsertSessionTitle persists the session title on an existing row.
 func (s *Service) UpsertSessionTitle(ctx context.Context, workspaceID, sessionID, title string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, title, updated_at)
-		 VALUES ($1, $2, $3, $4, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   title = EXCLUDED.title,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, title)
-		return err
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET title = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, title)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionContextUsed persists the prompt token count for the most recent
@@ -1376,15 +1490,10 @@ func (s *Service) UpsertSessionTitle(ctx context.Context, workspaceID, sessionID
 // adapter-declared usage event. Idempotent: concurrent writes of the same
 // value are safe (both replicas receive the same event and write the same data).
 func (s *Service) UpsertSessionContextUsed(ctx context.Context, workspaceID, sessionID string, contextUsed int64) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, context_used, updated_at)
-		 VALUES ($1, $2, $3, $4, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   context_used = EXCLUDED.context_used,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, contextUsed)
-		return err
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET context_used = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, contextUsed)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionMessageCount sets a session's message_count ABSOLUTELY
@@ -1392,18 +1501,14 @@ func (s *Service) UpsertSessionContextUsed(ctx context.Context, workspaceID, ses
 // rebuild that repairs the duplicate-event double-count the incremental
 // RecordMessage path accumulates. The DISTINCT guard makes converged
 // workspaces write-free: the 30s reconcile pass only touches rows
-// whose count actually drifted.
+// whose count actually drifted (an unchanged row is a nil no-op).
 func (s *Service) UpsertSessionMessageCount(ctx context.Context, workspaceID, sessionID string, count int) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
-		 VALUES ($1, $2, $3, $4, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   message_count = EXCLUDED.message_count,
-		   updated_at = NOW()
-		 WHERE session_index.message_count IS DISTINCT FROM EXCLUDED.message_count`, workspaceID, sessionID, phrase, count)
-		return err
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET message_count = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2
+		   AND message_count IS DISTINCT FROM $3::integer
+		   AND `+sessionTombstoneGate, workspaceID, sessionID, count)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // UpsertSessionParent records (or refreshes) the parent_session_id for a
@@ -1413,30 +1518,22 @@ func (s *Service) UpsertSessionMessageCount(ctx context.Context, workspaceID, se
 //
 // Idempotent: passing the same parentID is a no-op. We deliberately do not
 // guard against parentID changes — opencode never re-parents a session in
-// practice, and an UPDATE-on-conflict path costs less than a SELECT-then-
-// UPDATE round trip.
+// practice. A row born without its parent is the case the registry's
+// Create(parent) closes at birth (ID1).
 func (s *Service) UpsertSessionParent(ctx context.Context, workspaceID, sessionID, parentID string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, updated_at)
-		 VALUES ($1, $2, $3, $4, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   parent_session_id = EXCLUDED.parent_session_id,
-		   updated_at = NOW()`, workspaceID, sessionID, phrase, parentID)
-		return err
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET parent_session_id = $3, updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID, parentID)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
+// UpdateSessionLastSeen stamps last_seen_at on an existing row (PUT
+// /sessions/:id/seen). An unknown or tombstoned id writes nothing.
 func (s *Service) UpdateSessionLastSeen(ctx context.Context, workspaceID, sessionID string) error {
-	return s.execWithMintedPhrase(ctx, workspaceID, sessionID, func(phrase string) error {
-		_, err := s.DB.ExecContext(ctx,
-			`INSERT INTO session_index (workspace_id, session_id, short_id, last_seen_at, message_count, updated_at)
-		 VALUES ($1, $2, $3, NOW(), 0, NOW())
-		 ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   last_seen_at = NOW(),
-		   updated_at = NOW()`, workspaceID, sessionID, phrase)
-		return err
-	})
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE session_index SET last_seen_at = NOW(), updated_at = NOW()
+		 WHERE workspace_id = $1 AND session_id = $2 AND `+sessionTombstoneGate, workspaceID, sessionID)
+	return s.execObserve(ctx, workspaceID, sessionID, res, err)
 }
 
 // SetSessionArchivedStatus sets the platform-level archived marker on

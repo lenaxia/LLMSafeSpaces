@@ -162,7 +162,7 @@ type recordingDB struct {
 	users map[string]*recordingUser
 }
 
-func (d *recordingDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+func (d *recordingDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -246,8 +246,15 @@ func (d *recordingDB) DeleteSessionIndex(context.Context, string) error { return
 func (d *recordingDB) DeleteSessionTree(context.Context, string, string) error {
 	return nil
 }
-func (d *recordingDB) MarkSessionIndexDeleted(context.Context, string, string) error {
-	return nil
+func (d *recordingDB) TombstoneSessionRow(context.Context, string, string) error { return nil }
+func (d *recordingDB) EnsureSessionPhrase(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (d *recordingDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (d *recordingDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
 }
 func (d *recordingDB) UpsertSessionMessage(context.Context, string, string, time.Time) error {
 	return nil
@@ -475,7 +482,7 @@ func assertStatusE2E(t *testing.T, resp *http.Response, want int, label string) 
 
 // Design 0066 (#1691): the new DatabaseService registration/resolution
 // surface — no-op stubs for this fixture (it exercises auth flows).
-func (d *recordingDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+func (d *recordingDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	return "", nil
 }
 

@@ -16,7 +16,16 @@ import (
 // still holds. Busy/streaming and in-flight parts are NEVER seeded — they
 // are live-turn state, rebuilt by events after the reseed.
 type SessionSeed struct {
-	Status        abiv1.SessionStatus
+	Status abiv1.SessionStatus
+	// Title is the store read's session title (#2495 — the title-less
+	// record shape's fix): the harness's own title, read by BOTH legs'
+	// store lists (opencode's GET /session | /api/session rows and pi's
+	// file scan — the pi's ListSessions title assignment mirrored) and
+	// assigned onto the projection record at the seed so a reseeded
+	// record is never title-less while the harness knows the title.
+	// Empty (honest absence) leaves the record's title to the live
+	// title-bearing events (session.updated / session.renamed).
+	Title         string
 	PendingInputs []*abiv1.InputRequest
 	// LiveBusy is the harness's LIVE turn-registry verdict for the
 	// session (#1722's settle gate): true while the registry itself
@@ -131,14 +140,45 @@ type sessionRecord struct {
 	// fold; read by rederiveCandidates to order the live sessions ahead
 	// of the never-spoken-for backlog.
 	harnessSpoken bool
-	// reactionSeq is the per-session monotonic count of TOOL-part events
-	// (#2130's reaction class) — incremented ONLY at the harness-event
-	// boundary (applyHarnessEventLocked), anchored on the durable
-	// harness event log (re-derived at reseed via PresenceRederiver).
+	// reactionSeq is the per-session monotonic ordinal over TOOL-part
+	// events (#2130's reaction class) — stepped ONLY at the
+	// harness-event boundary (applyHarnessEventLocked) by the Lamport
+	// rule new = max(prev+1, event_ts_ms) (presence_ordinal.go), lifted
+	// at reseed from the store tail's tool timestamps and the durable
+	// high-water mark. Timestamp-based, never a count.
 	reactionSeq int64
-	// turnSeq is the per-session monotonic turn count (busy-to-idle
-	// edges observed by the fold).
+	// turnSeq is the per-session monotonic ordinal over turn ends
+	// (busy-to-idle edges observed by the fold) — the same Lamport rule.
 	turnSeq int64
+	// presenceRederiveFails / presenceRederiveNextAt are the boot
+	// re-derivation's failed-read accounting (corner case 15): the
+	// backoff gate and the degrade bound (presenceRederiveMaxFails).
+	presenceRederiveFails  int
+	presenceRederiveNextAt time.Time
+	// seedLiveBusy is the reseed's live-registry verdict (SessionSeed.
+	// LiveBusy) — the boot re-derivation's "a live process still owns
+	// the turn" input alongside the seed status.
+	seedLiveBusy bool
+	// storeTurnStart is the boot re-derivation's store-attested start of
+	// the session's OPEN turn (the tail's newest user prompt — the
+	// interrupted turn's own clock), kept for the presence row's
+	// turnStartedAt when the fold itself never saw the turn start (a
+	// reseeded ask has no busy-mark, so busySince is zero). Cleared when
+	// the presence settles idle/dead.
+	storeTurnStart time.Time
+	// turnID is the per-session TURN IDENTITY (TurnLifecycle.tla W2,
+	// #2572): bumped at every turn ADMISSION the fold observes — a user
+	// message starting, or busy rising — never at idle. opencode 2.x
+	// drains a queued prompt at a step boundary with NO idle edge between
+	// the two turns (17 of 117 turns in a live 2.5.1 store), so an
+	// idle-counted ordinal (turnSeq) cannot tell them apart and a stale
+	// stop would kill the next turn. Published as SessionSnapshot.turn_seq
+	// and Event.session_turn_seq; InterruptAction.if_turn_seq checks it.
+	turnID int64
+	// revision is the authority seq of the LAST event folded onto this
+	// session (design 0081 §3A) — the interrupt precondition's staleness
+	// check and SessionSnapshot.revision.
+	revision uint64
 	// lastFrameAt is the fold's own activity clock (advisory — the
 	// #2047 context + the FrameSilenceBound input): the last
 	// worker-activity event (message/part) fold time.
@@ -147,6 +187,10 @@ type sessionRecord struct {
 	// ask-episode budget's input; askSince anchors the current episode).
 	askEpisodes int
 	askSince    time.Time
+	// recovered marks pending asks re-surfaced from the durable store
+	// after the harness lost them (design 0081 §3C): the lease diff never
+	// absence-resolves them, and answering one resumes the session.
+	recovered map[string]bool
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -160,6 +204,9 @@ func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
 // markBusy stamps the busy flag with the marking event's seq (the
 // evidence-freshness gate for the reconcile busy-clear).
 func (r *sessionRecord) markBusy(seq uint64) {
+	if !r.busy {
+		r.turnID++ // W2: a turn starts on busy rising
+	}
 	r.busy = true
 	r.busySince = time.Now()
 	r.lastBusySeq = seq
@@ -263,12 +310,29 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 					}
 				}
 			}
-			rec.title = s.GetTitle()
+			// #2495 (the stale-title shape's survival rule): a session
+			// update WITHOUT a title never wipes the record's known one —
+			// the session-record family legitimately fires for
+			// status/cost/time-only updates (the usage family on 2.x, the
+			// info-bearing updates on V1), and an unconditional assignment
+			// would blank the title on every such frame. The API-side
+			// bridge already guards the same way (SessionTitle fires only
+			// for a non-empty title).
+			if t := s.GetTitle(); t != "" {
+				rec.title = t
+			}
 			// Session cost presence is display-only (Epic 33 consumers
 			// read cost from message events); the transcript itself stays
 			// on the adapter path (I12 stitch by ID).
 		}
 	case abiv1.EventType_EVENT_TYPE_MESSAGE_START:
+		// W2: a user message starting is a turn admission — a new turn
+		// identity, whether or not an idle edge preceded it.
+		// (markBusy counts the busy-rising case; a user message while
+		// already busy is the queued-at-boundary turn.)
+		if rec.busy && evt.GetMessage().GetType() == abiv1.MessageType_MESSAGE_TYPE_USER {
+			rec.turnID++
+		}
 		rec.markBusy(a.seq)
 		if m := evt.GetMessage(); m != nil {
 			for _, p := range m.GetParts() {
@@ -310,6 +374,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 	case abiv1.EventType_EVENT_TYPE_INPUT_REQUEST:
 		if in := evt.GetInput(); in != nil && in.GetId() != "" {
 			rec.pending[in.GetId()] = proto.Clone(in).(*abiv1.InputRequest)
+			a.rememberAskLocked(sid, in)
 			if rec.pendingSince == nil {
 				rec.pendingSince = map[string]uint64{}
 			}
@@ -345,6 +410,7 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
 	}
+	rec.revision = a.seq
 	// Design 0073 lane 1: the presence fold's transition accounting —
 	// ONE call under the same a.mu hold, after the event is fully
 	// folded (state transitions, turn boundaries, ask-resolution
@@ -421,6 +487,12 @@ func (a *Authority) registerToolDeadlineLocked(rec *sessionRecord, p *abiv1.Part
 // seedLocked rebuilds one session's record from store truth.
 func seedLocked(seed SessionSeed) *sessionRecord {
 	rec := newSessionRecord(seed.Status)
+	// #2495: the store read's title lands on the record AT THE SEED —
+	// the title-less record shape's fix (a reseeded record is never
+	// title-less while the harness knows the title; the pi's ListSessions
+	// title assignment mirrored at the sync's seam). Empty seeds nothing
+	// (honest absence — the live title-bearing events own the update).
+	rec.title = seed.Title
 	now := time.Now()
 	for _, in := range seed.PendingInputs {
 		if in != nil && in.GetId() != "" {
@@ -546,6 +618,8 @@ func (a *Authority) sessionSnapshotLocked(id string, rec *sessionRecord) *abiv1.
 		snap.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
 	}
 	snap.Busy = v.BusyComponents
+	snap.Revision = rec.revision
+	snap.TurnSeq = rec.turnID
 	if a.ledger != nil {
 		snap.QueueDepth = int32(a.ledger.queueDepth(id)) //nolint:gosec // G115: bounded by delivery rate limits
 	}

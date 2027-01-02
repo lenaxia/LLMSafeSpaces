@@ -154,6 +154,11 @@ func (d *fakeMatcherDB) DeleteSubscriberEdges(ctx context.Context, subscriber st
 	return n, nil
 }
 
+func (d *fakeMatcherDB) DropDeadSubscriber(ctx context.Context, _, subscriber string) (board.DeadSubscriberDrop, error) {
+	n, err := d.DeleteSubscriberEdges(ctx, subscriber)
+	return board.DeadSubscriberDrop{EdgesDropped: n}, err
+}
+
 func (d *fakeMatcherDB) SweepOrphanEdges(ctx context.Context) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1419,7 +1424,17 @@ func TestBoardSubscriptionMatcher_WakeClasses(t *testing.T) {
 		// done-only edge wakes (done is listed); the epic's and the
 		// project's narrowed edges receive NOTHING (done is local to
 		// the story anyway, and terminals respect the filter).
-		h.db.addEdge("task", "task-1", "ses-done-only", nil) // re-arm (the terminus swept it)
+		// Re-arm (the terminus swept it) — but only AFTER the sweep has
+		// landed. handle() mints the failure's wakes FIRST and deletes
+		// the entity's edges SECOND (§8 order, board_subscription_matcher.go
+		// `if cls.terminal`), so the 3 records above are visible while
+		// the delete is still pending on the drainer goroutine. Re-arming
+		// in that window lets the late sweep eat the new edge and the
+		// done below wakes nobody (the -race flake on PR #2608). Order
+		// on the sweep's own signal, not a sleep.
+		require.Eventually(t, func() bool { return fakeDeleteCount(h.db, "task-1") >= 1 },
+			3*time.Second, 5*time.Millisecond, "the failure's terminal sweep landed before the re-arm")
+		h.db.addEdge("task", "task-1", "ses-done-only", nil)
 		h.pub(stageEvent("evt-done", "in_progress", "done"))
 		recs = h.requireRecordsFor(t, "evt-done", 1, "the terminal wakes only the edge that listed it")
 		assert.Equal(t, "ses-done-only", recs[0].Subscriber)
@@ -1767,4 +1782,88 @@ func (g *gatedWakeSender) Abort(ctx context.Context, userID, workspaceID, sessio
 
 func (g *gatedWakeSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
 	return nil
+}
+
+// userWaitRewakeEvent builds the standing user-wait's re-delivery event
+// (the 2026-12-20 freeze class): a worker-declared waitOn='user' whose
+// entry wake was the only event it ever emitted — five days of silence
+// while the human was absent. The re-wake re-delivers the standing
+// question per window bucket.
+func userWaitRewakeEvent(eventID string) board.Event {
+	return board.Event{
+		ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
+		Action:    board.ActionUserWaitRewake,
+		Actor:     []byte(`{"kind":"system","surface":"reconciler"}`),
+		Payload:   []byte(`{"task_id":"task-1","short_id":"tsk-crimson-finch-blooms","session_id":"ses-frozen-worker","wait_on":"user","wait_reason":"decide the rollout window","wait_age_seconds":156000,"origin":"worker","policy":"notify_only","detail":"user-wait standing 156000s: decide the rollout window — waiting on a human who has not returned (notify-only — the manager may decide, reassign, or bound the wait)"}`),
+		CreatedAt: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	}
+}
+
+// TestBoardSubscriptionMatcher_UserWaitRewakeFansOutToContainingEdges:
+// the standing question re-delivers on the SAME #2311 fan-out semantics
+// the entry wake rode — the story's own subscribers AND the containing
+// epic's AND project's (the manager lane) — with the story identity on
+// every wake and exactly ONE record per subscriber (the mint dedup).
+func TestBoardSubscriptionMatcher_UserWaitRewakeFansOutToContainingEdges(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-direct", nil)
+	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
+	h.db.addEdge("project", "prj-1", "ses-project", nil)
+	h.db.taskEpic["task-1"] = "epc-1"
+	h.db.taskProject["task-1"] = "prj-1"
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(userWaitRewakeEvent("rewake-1"))
+
+	h.requireRecordCount(t, 3, "one wake per subscriber — direct, epic, project")
+	shorts := map[string]string{}
+	for _, rec := range h.records(t) {
+		shorts[rec.Subscriber] = rec.EntityShortID
+		assert.Equal(t, board.SubEventQuestion, rec.Event, "the standing ask re-delivers in the question vocabulary")
+		assert.Equal(t, "task", rec.EntityKind, "the wake's entity context is the STORY, never the containing entity")
+	}
+	assert.Equal(t, "tsk-crimson-finch-blooms", shorts["ses-epic"], "the epic subscriber wakes with the story identity")
+	assert.Equal(t, "tsk-crimson-finch-blooms", shorts["ses-project"], "the project subscriber wakes with the story identity")
+
+	h.pass(t)
+	require.Eventually(t, func() bool {
+		return h.sender.inboxCount("ses-direct") == 1 && h.sender.inboxCount("ses-epic") == 1 && h.sender.inboxCount("ses-project") == 1
+	}, 3*time.Second, 10*time.Millisecond)
+	assert.Equal(t, 3, h.sender.postCount())
+}
+
+// TestBoardSubscriptionMatcher_UserWaitRewakeExceptionNeverExcludable:
+// the standing question rides the EXCEPTION class — a direct story edge
+// that opted OUT via the events filter still wakes (the filter may
+// narrow terminals and interference, never exceptions; the charter
+// sentence). The manager cannot have filtered away a freeze.
+func TestBoardSubscriptionMatcher_UserWaitRewakeExceptionNeverExcludable(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-done-only", []string{board.SubEventDone})
+	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
+	h.db.taskEpic["task-1"] = "epc-1"
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(userWaitRewakeEvent("rewake-2"))
+
+	h.requireRecordCount(t, 2, "the filter-immune direct edge + the containing epic's subscriber")
+	for _, rec := range h.records(t) {
+		assert.Equal(t, board.SubEventQuestion, rec.Event)
+	}
+	h.pass(t)
+}
+
+// TestBoardSubscriptionMatcher_UserWaitRewakeNonTaskAckedUnread: a
+// non-task re-wake event is machinery noise — acked unread, zero wakes
+// (the matcher's cost discipline).
+func TestBoardSubscriptionMatcher_UserWaitRewakeNonTaskAckedUnread(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-direct", nil)
+	evt := userWaitRewakeEvent("rewake-3")
+	evt.ItemKind = "epic"
+
+	h.pub(evt)
+
+	h.requireRecordCount(t, 0, "non-task re-wakes wake nobody")
+	h.pass(t)
 }

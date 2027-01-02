@@ -119,13 +119,13 @@ func (s *BoardSuite) TestSlotGate_PausedStoryDriftReentryMintsNothing() {
 	s.Require().NotNil(row.ClaimToken)
 	s.Require().Equal(*ptoken, *row.ClaimToken, "no fresh token — the re-entry mint never fired for the paused story")
 
-	// The control: the unpaused sibling took the re-entry mint (worker-
-	// class: fresh token, persona provenance cleared).
+	// The control: the unpaused sibling re-entered — re-queued to backlog
+	// (tsk-torrid-pulley-types), its persona claim ended with it.
 	liveRow := s.rawTask(live.ID)
-	s.Require().Equal(board.StageInProgress, liveRow.Stage, "the unpaused sibling re-entered in_progress")
-	s.Require().NotNil(liveRow.ClaimToken)
+	s.Require().Equal(board.StageBacklog, liveRow.Stage, "the unpaused sibling re-queued to backlog")
+	s.Require().Nil(liveRow.ClaimToken)
 	_, lp := s.claimPersona(live.ID)
-	s.Require().Nil(lp, "the re-entry mint is worker-class: no persona provenance survives it")
+	s.Require().Nil(lp, "no persona provenance survives the requeue")
 }
 
 // TestSlotGate_PausedStoryTaskStartRefusesUnderTheRowLock — finding

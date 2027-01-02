@@ -490,13 +490,20 @@ func (s *BoardSuite) TestMintClearsWait() {
 	}
 }
 
-// --- The ladder boundary, pinned both ways (§3 — NOT re-derived) ----------
+// --- The ladder boundary, pinned both ways (§3, amended 2026-12-27) ------
+//
+// The 2026-12-27 amendment (event_wait_hold.go): an ACTIVE event-wait is
+// no longer a ladder citizen — a lapsed lease is HELD (renewed in place,
+// source=event_wait, audited), never nudged, wedged, or escalated
+// stuck_turn, until EventWaitMax bounds it. The pre-amendment pin here
+// asserted the nudge; the incident (stuck_turn raised on a worker
+// waiting on ci_green) is that nudge's terminus.
 
-func (s *BoardSuite) TestPin_EventWait_StaysLadderCitizen() {
+func (s *BoardSuite) TestPin_EventWait_LeaseHeldNotLaddered() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 4)
 	e := s.seedEpic(p, board.EpicActive)
-	t1 := s.seedTask(e, "ladder-citizen", nil, false)
+	t1 := s.seedTask(e, "ladder-held", nil, false)
 
 	c := s.claimOrFail(ws)
 	s.Require().Equal(t1.ID, c.TaskID)
@@ -515,15 +522,17 @@ func (s *BoardSuite) TestPin_EventWait_StaysLadderCitizen() {
 	s.expireLease(t1.ID)
 	s.rc1Sweep(recon)
 
-	s.Equal(1, nudged, "an event-wait with a lapsed lease is NUDGED — a full ladder citizen")
+	s.Equal(0, nudged, "an active event-wait with a lapsed lease is HELD, never nudged")
 	nid, _ := s.nudgeState(t1.ID)
-	s.NotEmpty(nid, "the nudge slot is armed on the row")
+	s.Empty(nid, "no nudge slot is armed on the row")
+	s.leaseFuture(t1.ID)
+	s.Equal(1, s.countEventsFor(board.ActionEventWaitHold, t1.ID), "the hold is audited")
 	row := s.rawTask(t1.ID)
-	s.Equal(board.StageInProgress, row.Stage, "the wait parks the WORK, never the ladder")
+	s.Equal(board.StageInProgress, row.Stage, "the wait parks the WORK and holds the lease")
 	require.NotNil(s.T(), row.ClaimToken)
 	s.Equal(c.ClaimToken, *row.ClaimToken)
 	won, _ := s.waitState(t1.ID)
-	s.Equal(board.WaitOnEvent, won, "the nudge does not clear the wait — only an advance does")
+	s.Equal(board.WaitOnEvent, won, "the hold does not clear the wait — only an advance does")
 }
 
 func (s *BoardSuite) TestPin_UserWait_FreezesLadder_Unchanged() {

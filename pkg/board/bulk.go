@@ -161,7 +161,7 @@ func (s *Service) bulkResolveItem(ctx context.Context, actor Actor, ref string) 
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwner(actor, p.UserID); err != nil {
+	if err := requireOwner(actor, p.UserID, "task", ref); err != nil {
 		// foreign row: the miss class, never disclosed (a clean
 		// NotFoundError — no did-you-mean suggestions ride the bulk
 		// envelope).
