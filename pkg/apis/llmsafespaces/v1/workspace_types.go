@@ -662,10 +662,13 @@ const (
 	// PendingBoardWork carries the pending row counts in the condition
 	// Message; SourceUnavailable is the fail-toward-defer degradation
 	// (counts unknown); AgentSessionBusy means agentd reports a turn in
-	// flight.
+	// flight. BoardClaimsHeld means the board holds live claims or
+	// declared waits on the workspace outside the pending counts (paused
+	// rows — a parked board).
 	ReasonIdleSuspendDeferredByBoardWork   = "PendingBoardWork"
 	ReasonIdleSuspendSourceUnavailable     = "SourceUnavailable"
 	ReasonIdleSuspendDeferredBySessionBusy = "AgentSessionBusy"
+	ReasonIdleSuspendDeferredByBoardClaims = "BoardClaimsHeld"
 	// Design 0051 sidecar migration step 1: platform boot-phase outcomes
 	// (init-fs / bootstrap / materialize in the platform containers).
 	ReasonPlatformBootFailed = "PlatformBootFailed"
