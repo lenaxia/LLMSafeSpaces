@@ -70,6 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     re-run on that flip).
   - CI: the frozen 1.18.35 leg (the #1722 abort repro on the 1.x
     routes) is gone.
+### Fixed
+
+- Workflow run page: a run that fails to load (a 500, or a 404 for a deleted
+  run) no longer leaves the page on a spinner forever. It shows the cause
+  with Back and Retry. A failed node-runs load no longer reads as "No node
+  runs recorded.", and a refused cancel (409 once the run is already
+  terminal) is shown and refreshes the run's status.
 
 ### Security
 
