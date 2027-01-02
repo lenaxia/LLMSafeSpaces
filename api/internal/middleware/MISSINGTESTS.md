@@ -9,13 +9,13 @@
 3. **~~Error Handling Edge Cases~~** ✅ **DONE** — `middleware_gaps_test.go`: TestErrorHandler_WrappedErrors (nested error chains), TestErrorHandler_LargePayload (large payloads)
    - Concurrent error handling remains a gap (requires goroutine-safety assertions specific to the error handler implementation)
 
-4. **~~Validation Middleware Additional Tests~~** ✅ **DONE** — `middleware_gaps_test.go`: TestValidation_NestedObject_RequiredField, TestValidation_ArrayDive, TestValidation_ArrayMinConstraint, TestValidation_ValidNestedObject
+4. **~~Request Validation (gin binding) Additional Tests~~** ✅ **DONE** — `middleware_gaps_test.go`: TestValidation_NestedObject_RequiredField, TestValidation_ArrayDive, TestValidation_ArrayMinConstraint, TestValidation_ValidNestedObject
    - Nested object validation, array validation, custom validation rules
 
-5. **Auth Middleware Additional Tests**
+5. **Auth Additional Tests** (authentication lives in `api/internal/services/auth`)
    - Tests for token expiration
    - Tests for different authentication methods (API key, JWT, OAuth)
-   - ~~Tests for role-based access control with complex permission hierarchies~~ ✅ **DONE (US-46.12)**
+   - ~~Tests for org permission hierarchies (OrgMemberGuard / OrgAdminGuard)~~ ✅ **DONE (US-46.12)** — `tests/org_permission_matrix_test.go`
 
 6. **Rate Limiting Additional Tests**
    - Tests for distributed rate limiting
