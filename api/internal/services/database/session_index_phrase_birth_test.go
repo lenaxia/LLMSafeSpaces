@@ -12,185 +12,184 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
-// #1850 persistence-by-construction: every row-creating session_index
-// upsert must birth the row WITH its phrase — short_id rides the INSERT
-// leg (single statement = the phrase is minted in the same transaction
-// as the row), and the ON CONFLICT DO UPDATE leg never touches
-// short_id (the existing phrase always wins; a re-birth after row
-// death mints fresh, it never silently settles phrase-less). Before
-// #1850 these six upserts inserted WITHOUT short_id: any of them
-// landing while the row was absent (reaper, workspace reset, a lost
-// create-time registration race) created a phrase-less row whose
-// phrase was then "settled lazily" by a later backfill mint — a
-// DIFFERENT phrase than the one create_session promised the spawner.
-// These pins fail red against that shape.
+// Session anti-entropy ID1: the six session_index observation legs are
+// UPDATE-ONLY. Before ID1 each was an INSERT … ON CONFLICT DO UPDATE
+// carrying a minted phrase (#1850), so any observation of an id with no
+// row — a stale /seen URL, a foreign-harness id, a late event for a
+// session whose row a reap removed — birthed a row (01-root-cause.md N4,
+// the 55 hex rows' birth class). Now the only row birth is
+// EnsureSessionRegistered behind the registry's Create; an observation of
+// an unknown id writes nothing and answers ErrSessionUnknown, and of a
+// tombstoned id ErrSessionTombstoned. These pins fail red against the
+// pre-ID1 INSERT legs.
 
-// phraseBirthPins enumerates the six row-creating upserts: the SQL
-// prefix each must carry (short_id in the INSERT column list) and the
-// closure that exercises the call. matchers supplies the WithArgs
-// tail after (workspace, session, phrase-recorder) — methods differ
-// in what else they bind.
-type phraseBirthPin struct {
-	name    string
-	exec    func(s *Service) error
-	matcher func(rec recordingArg) []driver.Value
+const observeMissQuery = `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE workspace_id = $1 AND session_id = $2),`
+
+type observePin struct {
+	name  string
+	set   string // the UPDATE's SET prefix
+	exec  func(s *Service) error
+	binds func(ws, ses string) []driver.Value
 }
 
-func phraseBirthPins(ws, ses string) []phraseBirthPin {
+func observePins() []observePin {
 	at := time.Unix(1770000000, 0).UTC()
-	any := sqlmock.AnyArg()
-	return []phraseBirthPin{
-		{
-			name: "UpsertSessionMessage",
-			exec: func(s *Service) error {
-				return s.UpsertSessionMessage(context.Background(), ws, ses, at)
+	return []observePin{
+		{"UpsertSessionMessage", "UPDATE session_index SET last_message_at = $3,",
+			func(s *Service) error { return s.UpsertSessionMessage(context.Background(), regWS, regLiveID, at) },
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses, at} }},
+		{"UpsertSessionTitle", "UPDATE session_index SET title = $3",
+			func(s *Service) error { return s.UpsertSessionTitle(context.Background(), regWS, regLiveID, "title") },
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses, "title"} }},
+		{"UpsertSessionContextUsed", "UPDATE session_index SET context_used = $3",
+			func(s *Service) error {
+				return s.UpsertSessionContextUsed(context.Background(), regWS, regLiveID, 1234)
 			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec, any} },
-		},
-		{
-			name: "UpsertSessionTitle",
-			exec: func(s *Service) error {
-				return s.UpsertSessionTitle(context.Background(), ws, ses, "title")
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses, int64(1234)} }},
+		{"UpsertSessionMessageCount", "UPDATE session_index SET message_count = $3",
+			func(s *Service) error { return s.UpsertSessionMessageCount(context.Background(), regWS, regLiveID, 7) },
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses, 7} }},
+		{"UpsertSessionParent", "UPDATE session_index SET parent_session_id = $3",
+			func(s *Service) error {
+				return s.UpsertSessionParent(context.Background(), regWS, regLiveID, "ses_parent")
 			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec, any} },
-		},
-		{
-			name: "UpsertSessionContextUsed",
-			exec: func(s *Service) error {
-				return s.UpsertSessionContextUsed(context.Background(), ws, ses, 1234)
-			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec, any} },
-		},
-		{
-			name: "UpsertSessionMessageCount",
-			exec: func(s *Service) error {
-				return s.UpsertSessionMessageCount(context.Background(), ws, ses, 7)
-			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec, any} },
-		},
-		{
-			name: "UpsertSessionParent",
-			exec: func(s *Service) error {
-				return s.UpsertSessionParent(context.Background(), ws, ses, "ses_parent")
-			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec, any} },
-		},
-		{
-			// last-seen binds ONLY (ws, ses, phrase) — its timestamps
-			// are statement-local NOW().
-			name: "UpdateSessionLastSeen",
-			exec: func(s *Service) error {
-				return s.UpdateSessionLastSeen(context.Background(), ws, ses)
-			},
-			matcher: func(rec recordingArg) []driver.Value { return []driver.Value{ws, ses, rec} },
-		},
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses, "ses_parent"} }},
+		{"UpdateSessionLastSeen", "UPDATE session_index SET last_seen_at = NOW()",
+			func(s *Service) error { return s.UpdateSessionLastSeen(context.Background(), regWS, regLiveID) },
+			func(ws, ses string) []driver.Value { return []driver.Value{ws, ses} }},
 	}
 }
 
-// TestPhraseBirthUpsertsCarryShortID pins the INSERT shape: the column
-// list carries short_id and the third bound argument is a canonical
-// phrase (the mint). Red against the pre-#1850 phrase-less inserts.
-func TestPhraseBirthUpsertsCarryShortID(t *testing.T) {
-	for _, pin := range phraseBirthPins(regWS, regLiveID) {
+// TestObserveLegs_ExistingRowIsAGatedUpdate: an observation of an
+// existing row is one UPDATE, tombstone-gated in the same statement, and
+// binds no phrase (no mint).
+func TestObserveLegs_ExistingRowIsAGatedUpdate(t *testing.T) {
+	for _, pin := range observePins() {
 		t.Run(pin.name, func(t *testing.T) {
 			s, mock, done := setupMockDB(t)
 			defer done()
-
-			var binds []string
-			mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id,`)).
-				WithArgs(pin.matcher(recordingArg{seen: &binds})...).
+			mock.ExpectExec(regexp.QuoteMeta(pin.set) + `(.|\n)*` + regexp.QuoteMeta(sessionTombstoneGate)).
+				WithArgs(pin.binds(regWS, regLiveID)...).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 
-			if err := pin.exec(s); err != nil {
-				t.Fatalf("%s: %v", pin.name, err)
-			}
-			if len(binds) != 1 {
-				t.Fatalf("expected 1 bound short_id, saw %d — the INSERT leg must carry the mint", len(binds))
-			}
-			if !shortid.IsShortIDForm(binds[0]) {
-				t.Errorf("bound short_id %q is not a canonical #1756 phrase", binds[0])
-			}
-			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Error(err)
-			}
+			require.NoError(t, pin.exec(s))
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
 
-// TestPhraseBirthUpsert_DOUPDATENeverTouchesShortID pins the conflict
-// leg: the ON CONFLICT DO UPDATE clause must not appear to rebind
-// short_id — anchored on the message upsert (the spawn-path writer).
-// The anchored SQL must contain the DO UPDATE SET list verbatim; a
-// revert that adds short_id to the SET list changes the clause and
-// fails the anchor.
-func TestPhraseBirthUpsert_DOUPDATENeverTouchesShortID(t *testing.T) {
-	s, mock, done := setupMockDB(t)
-	defer done()
+// TestObserveLegs_UnknownIdWritesNothing: no row and no tombstone — the
+// UPDATE touches nothing, no INSERT follows, and the leg answers
+// ErrSessionUnknown (the registry queues the id for its adopter).
+func TestObserveLegs_UnknownIdWritesNothing(t *testing.T) {
+	for _, pin := range observePins() {
+		t.Run(pin.name, func(t *testing.T) {
+			s, mock, done := setupMockDB(t)
+			defer done()
+			mock.ExpectExec(regexp.QuoteMeta(pin.set)).
+				WithArgs(pin.binds(regWS, regLiveID)...).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(regexp.QuoteMeta(observeMissQuery)).
+				WithArgs(regWS, regLiveID).
+				WillReturnRows(sqlmock.NewRows([]string{"t", "e"}).AddRow(false, false))
 
-	at := time.Unix(1770000000, 0).UTC()
-	mock.ExpectExec(regexp.QuoteMeta(`ON CONFLICT (workspace_id, session_id) DO UPDATE SET
-		   last_message_at = EXCLUDED.last_message_at,
-		   message_count = session_index.message_count + 1,
-		   updated_at = NOW()`)).
-		WithArgs(regWS, regLiveID, sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	if err := s.UpsertSessionMessage(context.Background(), regWS, regLiveID, at); err != nil {
-		t.Fatalf("UpsertSessionMessage: %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Error(err)
+			assert.ErrorIs(t, pin.exec(s), types.ErrSessionUnknown)
+			require.NoError(t, mock.ExpectationsWereMet(), "no INSERT may follow the refused observation")
+		})
 	}
 }
 
-// TestPhraseBirthUpsert_CollisionRetriesWithSuffix: a phrase collision
-// (the (workspace_id, short_id) partial unique index raises 23505 on
-// the INSERT leg) re-mints with the deterministic counter suffix —
-// ruling 3's discipline, now on every birth path, not just the
-// registration seam.
-func TestPhraseBirthUpsert_CollisionRetriesWithSuffix(t *testing.T) {
-	s, mock, done := setupMockDB(t)
-	defer done()
+// TestObserveLegs_TombstonedIdAnswersTombstoned: the gate refused the
+// write of a deleted session.
+func TestObserveLegs_TombstonedIdAnswersTombstoned(t *testing.T) {
+	for _, pin := range observePins() {
+		t.Run(pin.name, func(t *testing.T) {
+			s, mock, done := setupMockDB(t)
+			defer done()
+			mock.ExpectExec(regexp.QuoteMeta(pin.set)).
+				WithArgs(pin.binds(regWS, regLiveID)...).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(regexp.QuoteMeta(observeMissQuery)).
+				WithArgs(regWS, regLiveID).
+				WillReturnRows(sqlmock.NewRows([]string{"t", "e"}).AddRow(true, false))
 
-	var binds []string
-	uniq := &pgconn.PgError{Code: "23505", ConstraintName: "idx_session_index_short"}
-	at := time.Unix(1770000000, 0).UTC()
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id,`)).
-		WithArgs(regWS, regLiveID, recordingArg{seen: &binds}, sqlmock.AnyArg()).
-		WillReturnError(uniq)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id,`)).
-		WithArgs(regWS, regLiveID, recordingArg{seen: &binds}, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	if err := s.UpsertSessionMessage(context.Background(), regWS, regLiveID, at); err != nil {
-		t.Fatalf("UpsertSessionMessage after collision retry: %v", err)
-	}
-	if len(binds) != 2 {
-		t.Fatalf("expected 2 bound inserts, saw %d", len(binds))
-	}
-	if binds[1] != binds[0]+"-2" {
-		t.Errorf("retry bound %q; want base-2 (%q-2) — the base must not re-roll", binds[1], binds[0])
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Error(err)
+			assert.ErrorIs(t, pin.exec(s), types.ErrSessionTombstoned)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
 	}
 }
 
-// TestPhraseBirthUpsert_NonUniqueErrorPropagates: non-collision
-// errors surface, never retry-loop.
-func TestPhraseBirthUpsert_NonUniqueErrorPropagates(t *testing.T) {
+// TestObserveLegs_NoOpOnExistingRowIsNil: zero rows touched but the row
+// exists (the count rebuild's DISTINCT guard on an unchanged count) is a
+// successful no-op.
+func TestObserveLegs_NoOpOnExistingRowIsNil(t *testing.T) {
 	s, mock, done := setupMockDB(t)
 	defer done()
+	mock.ExpectExec(regexp.QuoteMeta(`AND message_count IS DISTINCT FROM $3::integer`)).
+		WithArgs(regWS, regLiveID, 507).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(observeMissQuery)).
+		WithArgs(regWS, regLiveID).
+		WillReturnRows(sqlmock.NewRows([]string{"t", "e"}).AddRow(false, true))
 
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id,`)).
+	require.NoError(t, s.UpsertSessionMessageCount(context.Background(), regWS, regLiveID, 507))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestObserveLegs_DBErrorPropagates: a write fault surfaces, never a
+// retry loop or a fallback INSERT.
+func TestObserveLegs_DBErrorPropagates(t *testing.T) {
+	s, mock, done := setupMockDB(t)
+	defer done()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE session_index SET title = $3`)).
 		WillReturnError(errors.New("connection refused"))
 
-	if err := s.UpsertSessionTitle(context.Background(), regWS, regLiveID, "t"); err == nil {
-		t.Fatal("non-23505 errors must propagate, not retry-loop")
-	}
+	err := s.UpsertSessionTitle(context.Background(), regWS, regLiveID, "t")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, types.ErrSessionUnknown)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestEnsureSessionPhrase_NeverInserts: the registry's Observe phrase read
+// on an unknown id reads, classifies, and writes nothing.
+func TestEnsureSessionPhrase_NeverInserts(t *testing.T) {
+	s, mock, done := setupMockDB(t)
+	defer done()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT short_id FROM session_index`)).
+		WithArgs(regWS, regLiveID).
+		WillReturnRows(sqlmock.NewRows([]string{"short_id"}))
+	mock.ExpectQuery(regexp.QuoteMeta(observeMissQuery)).
+		WithArgs(regWS, regLiveID).
+		WillReturnRows(sqlmock.NewRows([]string{"t", "e"}).AddRow(false, false))
+
+	phrase, err := s.EnsureSessionPhrase(context.Background(), regWS, regLiveID)
+	assert.ErrorIs(t, err, types.ErrSessionUnknown)
+	assert.Empty(t, phrase)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestEnsureSessionRegistered_BirthCarriesParent: the registry's one
+// birth statement writes the parent link (ID1, S7's birth half) — a
+// subagent row is never top-level for even one write.
+func TestEnsureSessionRegistered_BirthCarriesParent(t *testing.T) {
+	s, mock, done := setupMockDB(t)
+	defer done()
+	mock.ExpectQuery(regexp.QuoteMeta(ledgerConsult1889)).
+		WithArgs(regWS, "ses_child").
+		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow("amber-falcon-glides"))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`)).
+		WithArgs(regWS, "ses_child", "amber-falcon-glides", "ses_parent").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	phrase, err := s.EnsureSessionRegistered(context.Background(), regWS, "ses_child",
+		types.SessionBirth{Evidence: types.SessionEvidenceProbed, Parent: "ses_parent"})
+	require.NoError(t, err)
+	assert.Equal(t, "amber-falcon-glides", phrase)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

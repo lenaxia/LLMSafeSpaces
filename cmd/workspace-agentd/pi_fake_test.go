@@ -82,6 +82,16 @@ package main
 //	                             kills the child (a restart between the
 //	                             drain and the re-queue), the marker
 //	                             consumed
+//	<script>/<sid>.wedge-on-<cmd> the next <cmd> (abort, clear_queue,
+//	                             ...) is never answered: the child stops
+//	                             reading stdin and stays alive (a child
+//	                             blocked inside a tool call — the stop
+//	                             escalation's pins), the marker consumed
+//	                             so the respawned child is healthy
+//	<script>/<sid>.sleeper       the next prompt starts a `sleep 300`
+//	                             child process (a long tool call) and
+//	                             writes its pid to <sid>.sleeper-pid,
+//	                             the marker consumed
 //	<script>/<sid>.suicide-once  the NEXT prompt kills the child
 //	                             mid-turn (agent_start + exit 9), the
 //	                             marker consumed — the queued message
@@ -96,6 +106,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -431,6 +442,16 @@ func piFakeMarkerOnce(sid, suffix string) bool {
 	return true
 }
 
+// piFakeStartSleeper starts a long-running child process (a tool call
+// the agent is blocked in) and records its pid.
+func piFakeStartSleeper(sid string) {
+	cmd := exec.Command("sleep", "300") //nolint:gosec,noctx // fixed argv, test fixture
+	if cmd.Start() != nil {
+		return
+	}
+	piFakeWriteFile(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+".sleeper-pid", strconv.Itoa(cmd.Process.Pid))
+}
+
 // piFakeSuicideOnce reports whether the session's next prompt should
 // kill the child mid-turn (<script>/<sid>.suicide-once present — the
 // marker is consumed by this read: one death, not a crash loop).
@@ -721,8 +742,14 @@ func piFakeRun() int {
 				}
 			}
 		}
+		if piFakeMarkerOnce(sid, ".wedge-on-"+cmd.Type) {
+			piFakeBlockForever() // the child ignores its RPC channel from here on
+		}
 		switch cmd.Type {
 		case "prompt":
+			if piFakeMarkerOnce(sid, ".sleeper") {
+				piFakeStartSleeper(sid)
+			}
 			if piFakeDeferArmed(sid) {
 				// The 2026-12-13 queued window: accepted mid-run, persisted
 				// only at DELIVERY (the next turn boundary — the

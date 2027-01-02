@@ -52,6 +52,7 @@ type recordingSessionIndex struct {
 	messages   []sessionIndexMessageCall
 	upsertErr  error
 	registered []string
+	births     []types.SessionBirth
 }
 
 func (r *recordingSessionIndex) UpsertTitle(_ context.Context, workspaceID, sessionID, title string) error {
@@ -227,7 +228,7 @@ func TestExecuteRoutine_SessionIndexIntegration(t *testing.T) {
 	db.On("UpsertSessionTitle", mock.Anything, "ws-1", "ses_int1", "Weather Bot").Return(nil)
 	db.On("UpsertSessionMessage", mock.Anything, "ws-1", "ses_int1", mock.AnythingOfType("time.Time")).Return(nil)
 	// Design 0066: the registration seam fires before the title upsert.
-	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_int1", "opencode").Return("oc-00000001", nil).Maybe()
+	db.On("EnsureSessionRegistered", mock.Anything, "ws-1", "ses_int1", mock.Anything).Return("oc-00000001", nil).Maybe()
 	index := sessionindex.New(db, nil)
 	require.NoError(t, index.Start())
 
@@ -249,13 +250,14 @@ func TestExecuteRoutine_SessionIndexIntegration(t *testing.T) {
 	db.AssertCalled(t, "UpsertSessionMessage", mock.Anything, "ws-1", "ses_int1", mock.AnythingOfType("time.Time"))
 }
 
-// Register: design 0066 registration seam — records the call (the §6
-// wiring pin asserts on it).
-func (r *recordingSessionIndex) Register(_ context.Context, _, sessionID, _ string) string {
+// Create: the ID1 registry birth — records the call (the §6 wiring pin
+// asserts on it).
+func (r *recordingSessionIndex) Create(_ context.Context, _, sessionID string, birth types.SessionBirth) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.registered = append(r.registered, sessionID)
-	return ""
+	r.births = append(r.births, birth)
+	return "", nil
 }
 
 // ResolveShortID: the #1817 piece-3 read-only seam — no-op stub.
@@ -268,9 +270,12 @@ func (r *recordingSessionIndex) ResolveShortID(_ string, _ string) string { retu
 func TestIndexPreservedSession_RegistersThroughSeamFirst(t *testing.T) {
 	index := &recordingSessionIndex{}
 	s := &Scheduler{SessionIndex: index}
-	s.indexPreservedSession(context.Background(), noopLogger{}, "ws-1", "ses_fire_1", "Routine title")
+	s.indexPreservedSession(context.Background(), noopLogger{}, "ws-1", "ses_fire_1", "fire-1", "Routine title")
 
 	require.NotEmpty(t, index.registered, "the routine-fire index path must route through the registration seam")
 	assert.Equal(t, "ses_fire_1", index.registered[0])
+	// ID1: the registry's Create, with the routine origin and fire id.
+	assert.Equal(t, types.SessionBirth{Evidence: types.SessionEvidenceCreated, Harness: "opencode",
+		Origin: types.SessionOriginRoutine, FireID: "fire-1"}, index.births[0])
 	assert.NotEmpty(t, index.titles, "the title upsert itself still ran")
 }
