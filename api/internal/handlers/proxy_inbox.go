@@ -452,6 +452,18 @@ func (h *ProxyHandler) DismissInboxRecord(c *gin.Context) {
 			return
 		}
 	case askDead:
+		// tsk-granite-diagram-loses: the harness lost the ask, but agentd
+		// may still hold it (recovered after a restart). Dismissing only
+		// the record would leave agentd's durable copy to come back at the
+		// next reseed, so the reject goes to agentd too.
+		if sid, held := h.agentdPendingAsk(c.Request.Context(), workspaceID, askID); held {
+			if h.rejectIfArchived(c, workspaceID, sid) {
+				return
+			}
+			if !h.actAnswerInput(c, workspaceID, sid, askID, map[string]any{"reply": "reject"}) {
+				return
+			}
+		}
 	}
 	h.resolveInboxRecord(c.Request.Context(), workspaceID, rec, inbox.StatusDismissed)
 	h.publishInputResolved(c, workspaceID, rec.SessionID, rec.ID, rec.Kind, "dismissed")

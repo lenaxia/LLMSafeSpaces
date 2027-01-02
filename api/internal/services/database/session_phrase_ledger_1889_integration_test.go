@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // #1889 F1 — durable phrase binding, the integration tier. The ledger
@@ -33,7 +34,7 @@ func TestIntegration_PhraseLedger_ResurrectionConvergesOnOriginalPhrase(t *testi
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1889-ledger", "ses_"+h.ID()
 
-	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.True(t, shortid.IsShortIDForm(first), "minted %q must be a phrase", first)
 
@@ -41,7 +42,7 @@ func TestIntegration_PhraseLedger_ResurrectionConvergesOnOriginalPhrase(t *testi
 	require.NoError(t, svc.DeleteSessionTree(ctx, wsID, sesID))
 
 	// Resurrection: the registration seam re-births the row.
-	second, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	second, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, first, second,
 		"a resurrected session must CONVERGE on its original phrase (the durable binding, #1889 F1)")
@@ -52,21 +53,29 @@ func TestIntegration_PhraseLedger_UpsertRebirthCarriesLedgerPhrase(t *testing.T)
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1889-upsert", "ses_"+h.ID()
 
-	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteSessionTree(ctx, wsID, sesID))
 
-	// The OTHER resurrection vector: a row-creating upsert (late title
-	// event) births the row under the ledger phrase.
-	require.NoError(t, svc.UpsertSessionTitle(ctx, wsID, sesID, "Resurrected"))
+	// ID1: the OTHER resurrection vector is closed — a late title event
+	// on the dead row writes nothing (observations are update-only)…
+	require.ErrorIs(t, svc.UpsertSessionTitle(ctx, wsID, sesID, "Resurrected"), types.ErrSessionUnknown)
+	var rows int
+	require.NoError(t, svc.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM session_index WHERE workspace_id = $1 AND session_id = $2`, wsID, sesID).Scan(&rows))
+	require.Zero(t, rows, "an observation never re-births a dead row")
+	// …and the registry's existence-checked birth (the adopter, after a
+	// live probe) re-births it under the ledger phrase.
+	_, err = svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Evidence: types.SessionEvidenceProbed})
+	require.NoError(t, err)
 
 	var got string
 	require.NoError(t, svc.DB.QueryRowContext(ctx,
 		`SELECT short_id FROM session_index WHERE workspace_id = $1 AND session_id = $2`,
 		wsID, sesID).Scan(&got))
 	assert.Equal(t, first, got,
-		"an upsert-leg rebirth must carry the ledger phrase (#1889 F1)")
+		"a rebirth must carry the ledger phrase (#1889 F1)")
 }
 
 func TestIntegration_PhraseLedger_MigrationBackfillKnowsLivePhrases(t *testing.T) {
@@ -74,7 +83,7 @@ func TestIntegration_PhraseLedger_MigrationBackfillKnowsLivePhrases(t *testing.T
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1889-backfill", "ses_"+h.ID()
 
-	minted, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	minted, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 
 	// The migration backfilled every live minted row; the ledger must
@@ -91,9 +100,9 @@ func TestIntegration_PhraseLedger_DistinctSessionsKeepDistinctPhrases(t *testing
 	ctx := h.NewContext()
 	wsID := "int-ws-1889-distinct"
 
-	a, err := svc.EnsureSessionRegistered(ctx, wsID, "ses_a_"+h.ID(), "opencode")
+	a, err := svc.EnsureSessionRegistered(ctx, wsID, "ses_a_"+h.ID(), types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
-	b, err := svc.EnsureSessionRegistered(ctx, wsID, "ses_b_"+h.ID(), "opencode")
+	b, err := svc.EnsureSessionRegistered(ctx, wsID, "ses_b_"+h.ID(), types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.NotEqual(t, a, b, "unrelated sessions never share a phrase")
 }
@@ -103,7 +112,7 @@ func TestIntegration_PhraseLedger_WorkspaceResetClearsLedger(t *testing.T) {
 	ctx := h.NewContext()
 	wsID, sesID := "int-ws-1889-reset", "ses_"+h.ID()
 
-	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	first, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	require.True(t, shortid.IsShortIDForm(first))
 
@@ -120,7 +129,7 @@ func TestIntegration_PhraseLedger_WorkspaceResetClearsLedger(t *testing.T) {
 	// Post-reset, a new session in the workspace mints fresh (the old
 	// binding is gone with the workspace — nothing converges on dead
 	// phrases).
-	next, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, "opencode")
+	next, err := svc.EnsureSessionRegistered(ctx, wsID, sesID, types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.True(t, shortid.IsShortIDForm(next))
 }

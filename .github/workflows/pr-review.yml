@@ -38,10 +38,7 @@ on:
         type: string
 
 permissions:
-  id-token: write
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   review:
@@ -54,6 +51,11 @@ jobs:
     # github-merge-queue) are skipped at the job level inside the reusable
     # workflow — no local `if:` needed.
     uses: lenaxia/ai-workflows/.github/workflows/pr-review.yml@v0.2.31
+    permissions:
+      id-token: write
+      contents: read
+      issues: write
+      pull-requests: write
     secrets: inherit
     with:
       version: v0.2.31

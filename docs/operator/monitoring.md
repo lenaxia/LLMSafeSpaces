@@ -109,6 +109,7 @@ The delivery-ledger projection exports its own health surface (design 0055 R5):
 | `llmsafespaces_wake_failures_total` | Counter | — | Errored stall-wake attempts (the wake is a store reseed; failure = harness/store unreachable). |
 | `llmsafespaces_sessionstate_dropped_events` / `_parser_failures` / `_panics_contained` | Gauge | — | Cumulative projection containment counters. |
 | `llmsafespaces_sessionstate_subscribers` | Gauge | — | Active ABI stream subscribers (on-demand consumption health). |
+| `agentd_stop_requests_total` | Counter | `outcome` | Session stops by outcome: `applied` (the harness aborted the turn), `escalated_kill` (on pi: the agent process did not complete the abort within `LLMSAFESPACES_PI_STOP_ESCALATE_SECONDS`, default 10, or the stop was forced, and was killed; the session file is kept and the next send starts a fresh process), `latched` (a user stop raced a turn admission; the admitted turn is aborted as it starts), `refused` (a non-user stop could not take the admission lock), `stale` (the named turn had already ended), `failed` (the abort errored). A latched stop's fired abort counts again by its own outcome. Each `latched`/`refused` stop also logs `stop could not take the admission lock` with the session, reason and lock wait. A rising `escalated_kill` means pi children are wedging in tool calls. |
 
 ##### Session-state alert triage
 

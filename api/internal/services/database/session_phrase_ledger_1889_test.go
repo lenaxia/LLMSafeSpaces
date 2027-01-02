@@ -4,7 +4,7 @@
 package database
 
 // #1889 F1 — durable phrase binding surviving session_index row death.
-// The mint seams (EnsureSessionRegistered and the execWithMintedPhrase
+// The mint seams (EnsureSessionRegistered and, before ID1, the execWithMintedPhrase
 // upsert legs) must CONSULT the phrase ledger before minting: a session
 // whose row died (legitimate ghost reap post-grace, hard delete,
 // workspace accident) and is later re-born must CONVERGE ON ITS
@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,35 +44,14 @@ func TestEnsureSessionRegistered_RowDeathRebirthConvergesOnLedgerPhrase(t *testi
 
 	// The row is born WITH the ledger phrase — never a fresh mint.
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`,
-	)).WithArgs("ws-1", "ses_dead", "amber-falcon-glides").
+		`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`,
+	)).WithArgs("ws-1", "ses_dead", "amber-falcon-glides", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_dead", "opencode")
+	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_dead", types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, "amber-falcon-glides", got,
 		"a resurrected session must CONVERGE on its ledger phrase, not a fresh mint (#1889 F1)")
-}
-
-// TestUpsertSessionTitle_RebirthCarriesLedgerPhrase pins the SAME
-// convergence on the execWithMintedPhrase path: a row-creating upsert
-// (the resurrection vector for late title/message/context events) births
-// the row under the ledger phrase.
-func TestUpsertSessionTitle_RebirthCarriesLedgerPhrase(t *testing.T) {
-	svc, mock, cleanup := setupMockDB(t)
-	defer cleanup()
-
-	mock.ExpectQuery(regexp.QuoteMeta(ledgerConsult1889)).
-		WithArgs("ws-1", "ses_dead").
-		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow("amber-falcon-glides"))
-
-	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, title, updated_at)`,
-	)).WithArgs("ws-1", "ses_dead", "amber-falcon-glides", "Resurrected").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	err := svc.UpsertSessionTitle(context.Background(), "ws-1", "ses_dead", "Resurrected")
-	require.NoError(t, err, "the rebirth must carry the ledger phrase in its INSERT leg")
 }
 
 // TestEnsureSessionRegistered_FreshBirthClaimsLedger pins the durable
@@ -97,11 +77,11 @@ func TestEnsureSessionRegistered_FreshBirthClaimsLedger(t *testing.T) {
 
 	// The row birth carries the CLAIM-WINNING phrase.
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`,
-	)).WithArgs("ws-1", "ses_new", "linen-orchard-chirps").
+		`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`,
+	)).WithArgs("ws-1", "ses_new", "linen-orchard-chirps", "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_new", "opencode")
+	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_new", types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, "linen-orchard-chirps", got,
 		"the row birth must carry the phrase the ledger claim returned (racing claimants converge)")
@@ -120,11 +100,11 @@ func TestEnsureSessionRegistered_LedgerUnavailableStillRegisters(t *testing.T) {
 		WillReturnError(assert.AnError)
 
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`,
-	)).WithArgs("ws-1", "ses_x", sqlmock.AnyArg()).
+		`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`,
+	)).WithArgs("ws-1", "ses_x", sqlmock.AnyArg(), "").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_x", "opencode")
+	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_x", types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err, "a ledger consult failure must degrade to a fresh mint, never fail the seam")
 	require.NotEmpty(t, got)
 }
@@ -154,7 +134,7 @@ func TestEnsureSessionRegistered_ReadBackLegCorrectsLedger(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"short_id"}).AddRow("linen-orchard-chirps"))
 	// The INSERT conflicts: the row already exists.
 	mock.ExpectExec(regexp.QuoteMeta(
-		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)`,
+		`INSERT INTO session_index (workspace_id, session_id, short_id, parent_session_id, message_count, updated_at)`,
 	)).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Read-back returns the row's REAL phrase.
 	mock.ExpectQuery(regexp.QuoteMeta(
@@ -166,7 +146,7 @@ func TestEnsureSessionRegistered_ReadBackLegCorrectsLedger(t *testing.T) {
 		WithArgs("ws-1", "ses_pre", "amber-falcon-glides").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_pre", "opencode")
+	got, err := svc.EnsureSessionRegistered(context.Background(), "ws-1", "ses_pre", types.SessionBirth{Harness: "opencode"})
 	require.NoError(t, err)
 	assert.Equal(t, "amber-falcon-glides", got, "the read-back phrase wins")
 }
