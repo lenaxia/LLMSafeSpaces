@@ -102,7 +102,7 @@ func (s *BoardSuite) TestPausedLapse_NoStrikeNoArchive_ResumeKeepsImplementer() 
 	s.Require().ErrorIs(err, board.ErrNoCandidate, "the paused flag parks the released row")
 
 	// Resume: the next claim resumes the SAME implementer session.
-	_, err = r.svc.ResumeTask(ctx, s.owner(), "", a.ShortID, "")
+	_, err = r.svc.ResumeTask(ctx, s.owner(), "", a.ShortID, "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	spawnsBefore := len(r.spawner.claims)
 	c2 := r.claimNext(s, ws)
@@ -331,7 +331,7 @@ func (s *BoardSuite) TestPausedLapse_PhantomReapNoStrikeNoCooldown() {
 	// resume re-dispatches the SAME implementer, no fresh spawn.
 	s.registerSession(ws, "sess-"+c.Task.ShortID)
 	r := s.newRequeueRig(s.cfg)
-	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "")
+	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	c2 := r.claimNext(s, ws)
 	s.Require().Equal(c.TaskID, c2.TaskID)
@@ -388,7 +388,7 @@ func (s *BoardSuite) TestPausedLapse_ChainReconcileNoStrikeNoCooldown() {
 
 	// Resume: the SAME implementer is re-dispatched, no fresh spawn.
 	r := s.newRequeueRig(s.cfg)
-	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "")
+	_, err = r.svc.ResumeTask(ctx, s.owner(), c.TaskID, "", "", board.ResumeOptions{})
 	s.Require().NoError(err)
 	c2 := r.claimNext(s, ws)
 	s.Require().Equal(c.TaskID, c2.TaskID)

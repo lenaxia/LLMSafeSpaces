@@ -105,7 +105,7 @@ func (s *BoardSuite) TestRowLoss_2107_EpicCompletionNeverPurgesOpenSiblings() {
 			require.NoError(t, err)
 		}
 	}
-	_, err = s.svc.ResumeTask(ctx, s.owner(), s2.ID, "", "")
+	_, err = s.svc.ResumeTask(ctx, s.owner(), s2.ID, "", "", board.ResumeOptions{})
 	require.NoError(t, err)
 	c2, err := s.svc.ClaimNext(ctx, "worker-"+ws, ws)
 	require.NoError(t, err)
