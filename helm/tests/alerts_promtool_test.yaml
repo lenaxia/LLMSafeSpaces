@@ -957,3 +957,63 @@ tests:
       - eval_time: 150m
         alertname: LLMSafeSpacesSessionReconcileDeferredReapedFlat
         exp_alerts: []
+
+  # ── 2027-01-02 incident: API not ready / DB auth failures ─────────────
+  # 0 available api replicas while 1 is wanted (the 72-minute outage's
+  # shape) → fires after 2m.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'kube_deployment_spec_replicas{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '1+0x7'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: api
+              namespace: test-ns
+              deployment: test-release-llmsafespaces-api
+            exp_annotations:
+              summary: "LLMSafeSpaces API has no ready replica"
+              description: 'The api Deployment has 0 available replicas (the Service has no ready endpoints): /readyz is failing on every pod. Check the pod logs for "database authentication failed" (SQLSTATE 28P01 — see the DB credential rotation runbook) or a cache outage.'
+
+  # Deliberately scaled to zero → silent.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '0+0x7'
+      - series: 'kube_deployment_spec_replicas{namespace="test-ns",deployment="test-release-llmsafespaces-api"}'
+        values: '0+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LLMSafeSpacesAPINotReady
+        exp_alerts: []
+
+  # Any 28P01 → fires at once; none for 5m → clears.
+  - interval: 1m
+    input_series:
+      - series: 'llmsafespaces_db_auth_failures_total{job="test-release-llmsafespaces-api",pool="sql",sqlstate="28P01"}'
+        values: '0 0 0 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: api
+              pool: sql
+            exp_annotations:
+              summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
+              description: 'New database connections on the sql pool were refused for a wrong password in the last 5 minutes. The credential likely rotated and the mounted password file has not caught up (or the rotation left the role and the Secret out of sync). Follow the DB credential rotation runbook; the manual fallback is a rollout restart of the api Deployment.'
+      - eval_time: 13m
+        alertname: LLMSafeSpacesDBAuthFailures
+        exp_alerts: []

@@ -76,6 +76,52 @@ spec:
               Authentication failures are occurring at {{ `{{ $value | humanize }}` }}/s.
               Check for credential rotation issues or brute-force attempts.
 
+        {{- /* 2027-01-02 incident: after an RDS credential rotation the
+              API kept the retired password, /readyz failed and the
+              Service had 0 endpoints for 72 minutes with no alert.
+              APINotReady: no available api replica while replicas are
+              wanted (kube-state-metrics). DBAuthFailures: any SQLSTATE
+              28P01 on a new connection (dbcred). These are the
+              in-cluster half; the owner-paging path that survives a dead
+              cluster is the CloudWatch readiness heartbeat
+              (api.readinessHeartbeat; docs/runbooks/db-credential-rotation.md). */}}
+        - alert: LLMSafeSpacesAPINotReady
+          expr: |
+            (
+              kube_deployment_status_replicas_available{namespace="{{ .Release.Namespace }}",deployment="{{ include "llmsafespaces.fullname" . }}-api"} == 0
+            )
+            and on(namespace, deployment)
+            (
+              kube_deployment_spec_replicas{namespace="{{ .Release.Namespace }}",deployment="{{ include "llmsafespaces.fullname" . }}-api"} > 0
+            )
+          for: 2m
+          labels:
+            severity: critical
+            component: api
+          annotations:
+            summary: "LLMSafeSpaces API has no ready replica"
+            description: >-
+              The api Deployment has 0 available replicas (the Service has no
+              ready endpoints): /readyz is failing on every pod. Check the pod
+              logs for "database authentication failed" (SQLSTATE 28P01 — see
+              the DB credential rotation runbook) or a cache outage.
+
+        - alert: LLMSafeSpacesDBAuthFailures
+          expr: |
+            sum by (pool) (increase(llmsafespaces_db_auth_failures_total{job=~"{{ $apiJob }}"}[5m])) > 0
+          labels:
+            severity: critical
+            component: api
+          annotations:
+            summary: "LLMSafeSpaces API database authentication failing (SQLSTATE 28P01)"
+            description: >-
+              New database connections on the {{ `{{ $labels.pool }}` }} pool
+              were refused for a wrong password in the last 5 minutes. The credential likely
+              rotated and the mounted password file has not caught up (or the
+              rotation left the role and the Secret out of sync). Follow the DB
+              credential rotation runbook; the manual fallback is a rollout
+              restart of the api Deployment.
+
         - alert: LLMSafeSpacesSSEBrokerDroppingEvents
           expr: |
             sum(rate(llmsafespaces_sse_broker_dropped_events_total{job=~"{{ $apiJob }}"}[5m])) > 0
