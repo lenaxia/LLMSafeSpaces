@@ -33,6 +33,7 @@ var kindUnverifiedDownloads = map[string]bool{
 	"us-70-delivery-pool.yml":              true,
 	"us2-kind-integration.yml":             true,
 	"workspace-lifecycle-integration.yml":  true,
+	"workspace-egress-sandbox-e2e.yml":     true,
 }
 
 var (

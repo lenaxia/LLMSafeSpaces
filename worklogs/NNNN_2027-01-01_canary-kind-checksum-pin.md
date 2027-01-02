@@ -28,7 +28,7 @@ and `ci-runner-image.yml` untouched.
   - it must check the checksum before the binary is made executable, moved
     or run (the ordering check came from review round 1);
   - it must not download from `kind.sigs.k8s.io/dl/`.
-  The nine heavy kind legs are listed in a shrink-only allowlist.
+  The heavy kind legs (ten after main added `workspace-egress-sandbox-e2e.yml`) are listed in a shrink-only allowlist.
 
 ## Assumptions and findings
 
