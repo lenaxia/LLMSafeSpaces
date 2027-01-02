@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hint takes the only probe on every pass. The design is in the worklog
   `session-antientropy-consolidation`.
 
+- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
+  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
+  by compare-and-set. New workspaces start `pending` and get a fresh session once
+  running. Existing workspaces are backfilled on the first converge pass: the most
+  recently active eligible session when the workspace role is Orchestrator, else a
+  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
+  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
+  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
+  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
+  It is healed only on a definitive harness loss. New REST `GET/PUT
+  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
+  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
+
 ### Changed
 
 - agentd sidecar mode now runs US-72.4 relay liveness, started from the
@@ -74,6 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **CI: mise's GitHub API calls in image builds are authenticated.** The self-hosted runners share two NAT egress IPs, so they share GitHub's 60 requests/hour unauthenticated API limit. kind lanes failed in "Build and load images" when `mise install` (python, node, rust) in `runtimes/base/Dockerfile` got `403 Forbidden: API rate limit exceeded`. The mise step now takes the workflow's read-only `GITHUB_TOKEN` as the BuildKit secret `github_token` (`RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false`). It is never an ARG/ENV and never in a layer, and attestation verification stays on. Every CI build of the image passes the secret: ci.yml and base-image.yml (`secrets:`), the kind "Build and load images" steps in posture-gate, pi-e2e, e2e-nightly, us-70-delivery-pool and e2e-attachments-single-container, and the scripts behind workspace-lifecycle, us2-kind and s5-overlay (`--secret id=github_token,env=GITHUB_TOKEN`). Workflow permissions stay `contents: read`. Without the secret (forks, local builds) the build is unauthenticated, as before. `tests/ghaworkflows/mise_github_token_test.go` and `local/runtime_dockerfiles_test.go` pin both sides.
+- **Workspace network sandbox: internal ranges are denied, DNS-rebind names refused** (tsk-mild-uniform-reviews, GuardDuty P0 2027-01). Workspace internet egress stays unfiltered.
+  - The workspace egress NetworkPolicy now subtracts `0.0.0.0/8` and the new `networkPolicy.clusterCIDRs` (VPC, node, pod, service, kube API) from `0.0.0.0/0`, adds `::/0` minus ULA (incl. the IPv6 IMDS `fd00:ec2::254`), link-local, loopback and multicast, and skips ports 53/853 on the internet rule.
+  - `networkPolicy.cilium.enabled` renders the CiliumNetworkPolicy `<release>-workspace-internal-deny`: `egressDeny` rules (which override every allow) for the host, remote nodes, the kube-apiserver, health/unmanaged endpoints, the internal CIDRs, every non-platform pod and DNS to the world. It renders even with `workspaceEgress.enabled=false`.
+  - Disabling the egress NetworkPolicy without `networkPolicy.cilium.enabled` or a declared `workspaceEgress.externalPolicies` fails the render. `networkPolicy.profile: production` requires the cluster CIDRs.
+  - New workspace DNS resolver (`workspaceDNS`, a dedicated CoreDNS, default on). Workspace pods get `dnsPolicy: None` pointing at it, and it answers REFUSED for names carrying a private/link-local/CGNAT address (`169.254.169.254.nip.io`, `a9fea9fe.nip.io`).
+  - Controller: `--required-sandbox-policies` holds workspace pods in Creating (condition `PodBuildFailed`, retried every 30 s) until every sandbox policy and the resolver exist. Per-workspace egress policies send DNS to the resolver.
+  - Upgrade note: pods created before the upgrade still use kube-dns. Set `workspaceDNS.legacyClusterDNSEgress: true` for the first release, recycle the workspaces, then remove it.
+  - Tests: `helm/networkpolicy_sandbox_test.go` (per-IP evaluation of every internal target, the rebind patterns), `controller/internal/workspace/sandbox_network_test.go`, and the kind + Cilium e2e `scripts/workspace-egress-sandbox-e2e.sh` (four policy modes, positive controls first).
+  - Docs: `docs/operator/networking.md` "Workspace network sandbox".
+
 - **CI: flake-nightly netlag and cpuquota cells stay on GitHub-hosted runners.** netlag runs `tc netem` on loopback, which needs CAP_NET_ADMIN. cpuquota writes the cgroup tree, and on `llmsafespaces-ci` every cpuquota cell failed with `tee: /sys/fs/cgroup/cgroup.subtree_control: Read-only file system`. The runner pods allow neither. `flake-nightly.yml` `legs` now puts `(matrix.profile == 'netlag' || matrix.profile == 'cpuquota') && 'ubuntu-24.04' ||` in front of the shared trusted `runs-on` expression, so only gomaxprocs1 follows the runner switch. `hack/ci-trusted-actor.sh sync` keeps that prefix, and `tests/ghaworkflows/self_hosted_runners_test.go` pins it: both profiles resolve to `ubuntu-24.04` for every row of the trust table.
 - **CI: `changes` prerequisites run on the trusted runner expression.** ci.yml's and secrets-integration.yml's `changes` jobs gate the heavy jobs through `needs`, so on a hosted label they put the hosted queue back in front of self-hosted work (20–46 min on 2027-01-01, after #2787 removed the selector). They now use the shared trusted expression, and `TestSelfHosted_HeavyJobsNeedNoHostedJob` pins that no heavy job needs a hosted job.
 - **CI: `tla-model-checking.yml` `changes` takes the shared trusted expression.** main was red: TestSelfHosted_HeavyJobsNeedNoHostedJob, after #2770 + #2795 merged separately. `tlc` needs `changes`, and `changes` still ran on `ubuntu-24.04`. It now uses the same `runs-on` as `tlc` (via `hack/ci-trusted-actor.sh sync`) and is in the test's `heavyJobs` pin.
@@ -96,6 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A workflow run whose API replica dies mid-run is no longer stuck
+  `running` forever (coverage audit L4). A stuck run blocked every later run
+  of the workflow, and cron fires were recorded as `already_running` skips
+  indefinitely. This happened on any rollout, not only on crashes, because
+  a canceled run could not write its own failure. The replica executing a
+  run now refreshes a heartbeat on it every 30s. Every reconciler tick, on
+  any replica, fails runs whose heartbeat is older than 5 minutes with
+  `error_code=api_restart`, the documented restart outcome that was never
+  implemented. The run's trigger fire is marked `failed`, but the run does
+  not count toward the trigger's auto-disable. A reconciler also claims
+  only as many queued runs as it can start immediately, so a claimed run
+  never waits without a heartbeat.
 - **Board-bus tests no longer flake on slow runners** (tsk-acidic-shanty-tasks).
   `TestBoardBusPublisher_OverflowFallsBack` failed in 2 of the first 3
   self-hosted PR runs (53115940479, 53097307127) and forced the
@@ -463,18 +498,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NEG_ReviewerEventWaitReaped`.
 
 ### Added
-- **Every workspace has exactly one orchestrator session** (tsk-junior-henna-wounds).
-  The pointer is `workspaces.orchestrator_session_id` (migration 000078), moved only
-  by compare-and-set. New workspaces start `pending` and get a fresh session once
-  running. Existing workspaces are backfilled on the first converge pass: the most
-  recently active eligible session when the workspace role is Orchestrator, else a
-  fresh one. Deleting or archiving the orchestrator needs `successor=<session>` or
-  `replace=fresh` (typed 409 `orchestrator_delete_needs_decision` otherwise; the UI
-  shows the choice as a dialog). The ghost reap, retention caps, routine cleanup and
-  board archive sweeps skip it, and it doesn't count toward the top-level session cap.
-  It is healed only on a definitive harness loss. New REST `GET/PUT
-  /workspaces/:id/orchestrator` and MCP `session_get_orchestrator` /
-  `session_set_orchestrator`. Model: `spec/tla/WorkspaceOrchestrator.tla`.
 
 - Real-binary IRSA credential-delivery leg
   (`TestV2CredentialDelivery_IRSAReloadNoEmptyKey`, `origin-plugin-pin`).
