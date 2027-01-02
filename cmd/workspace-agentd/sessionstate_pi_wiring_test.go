@@ -198,6 +198,10 @@ type piBridgeCapture struct {
 	next  http.Handler
 	mu    sync.Mutex
 	paths []string
+	// losePromptAnswer: the next prompt RPC reaches the bridge (pi
+	// takes it), but the admitter gets a 503 instead of its answer —
+	// the lost-ack window with no disposition known.
+	losePromptAnswer bool
 }
 
 func piAuthCaptureBridge(h http.Handler) *piBridgeCapture {
@@ -207,8 +211,28 @@ func piAuthCaptureBridge(h http.Handler) *piBridgeCapture {
 func (c *piBridgeCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.paths = append(c.paths, r.Method+" "+r.URL.RequestURI())
+	lose := c.losePromptAnswer
 	c.mu.Unlock()
+	if lose && strings.HasSuffix(r.URL.Path, "/rpc") {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"type":"prompt"`)) {
+			c.next.ServeHTTP(httptest.NewRecorder(), r)
+			c.mu.Lock()
+			c.losePromptAnswer = false
+			c.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+	}
 	c.next.ServeHTTP(w, r)
+}
+
+// loseNextPromptAnswer arms losePromptAnswer.
+func (c *piBridgeCapture) loseNextPromptAnswer() {
+	c.mu.Lock()
+	c.losePromptAnswer = true
+	c.mu.Unlock()
 }
 
 // saw reports whether a request with exactly this method+path crossed.
@@ -1301,17 +1325,38 @@ func TestPiEventPumpDoesNotSpawnIdleChildren(t *testing.T) {
 type piFlapProxy struct {
 	mu   sync.Mutex
 	down bool
-	next http.Handler
+	// losePromptAnswer: the next prompt RPC reaches the bridge (pi
+	// takes it and persists the user entry), but its answer is lost
+	// and the proxy goes down — the admitter never learns the
+	// disposition.
+	losePromptAnswer bool
+	next             http.Handler
 }
 
 func (p *piFlapProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	down := p.down
+	lose := p.losePromptAnswer
 	p.mu.Unlock()
 	if down {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"flap"}`))
 		return
+	}
+	if lose && strings.HasSuffix(r.URL.Path, "/rpc") {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"type":"prompt"`)) {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			p.next.ServeHTTP(httptest.NewRecorder(), r)
+			p.mu.Lock()
+			p.losePromptAnswer = false
+			p.down = true
+			p.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"flap"}`))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	p.next.ServeHTTP(w, r)
 }
@@ -1379,7 +1424,14 @@ func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
 	t.Cleanup(func() { _ = authority.Close() })
 	base := piAuthServe(t, authority, nil)
 
-	// t≈0: the delivery. The prompt lands (the fake persists "Hi").
+	// t≈0: the delivery. The prompt lands (the fake persists "Hi"), but
+	// its answer is lost and the bridge goes down for the whole retry
+	// ladder: the admitter never learns pi accepted it. (A prompt whose
+	// "started" answer DID arrive admits even when the settle wait
+	// expires — TestPiAdmitOutlivingAdmissionDeadlineIsDeliveredAndSupervised.)
+	proxy.mu.Lock()
+	proxy.losePromptAnswer = true
+	proxy.mu.Unlock()
 	code, state := piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-flap", 1)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
@@ -1391,11 +1443,6 @@ func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
 		}
 		return false
 	}, 10*time.Second, 50*time.Millisecond, "attempt 1's prompt must land (the entry is persisted)")
-	// (No script for this fixture: the settle never arrives — the
-	// admission blocks in the settle wait, the budget expires.)
-
-	// The flap: the bridge dies for the whole retry ladder.
-	proxy.setDown(true)
 
 	// The ladder exhausts (~6.2s of backoffs past the 600ms budget):
 	// the row fails terminally for attempt 1.

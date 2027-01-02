@@ -100,6 +100,20 @@
  * holding queued input. The pins: pkg/agent/pi/abort_requeue_test.go,
  * cmd/workspace-agentd/pi_abort_requeue_test.go, pi_queue_hold_test.go,
  * sessionstate/held_admission_test.go, queued_window_suite_test.go.
+ *
+ * Scope note (tsk-rested-sodium-pricks, PR #2776, 2026-12-31). When the
+ * admission's settle wait outlives the Admit deadline AFTER pi answered
+ * "started" (or a deduped repeat of a started forward), the row now
+ * reaches ADMITTED instead of FAILED: pi has persisted the user entry,
+ * so the prompt is delivered. This conforms the code to the model's own
+ * abstraction (queued until the boundary lands it, then delivered; no
+ * third state, no FAILED row for a delivered prompt) and leaves every
+ * invariant here unchanged. NOT modeled, pinned by tests instead: the
+ * correlation-id read from the session file on its own budget, the
+ * attempt+1 re-arm deduping onto the admitted row (admittedAnywhere),
+ * and Stop reaching the turn once the admission lock frees. The pin:
+ * cmd/workspace-agentd/admit_outlives_deadline_pi_test.go
+ * (TestPiAdmitOutlivingAdmissionDeadlineIsDeliveredAndSupervised).
  ***************************************************************************)
 
 EXTENDS Naturals, Sequences
