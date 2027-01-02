@@ -255,6 +255,36 @@ func exprCall(name string, args []any) (any, error) {
 			return false, nil
 		}
 		return strings.Contains(strings.ToLower(exprString(args[0])), strings.ToLower(exprString(args[1]))), nil
+	case "format":
+		if len(args) < 1 {
+			return nil, fmt.Errorf("format takes a format string")
+		}
+		f := exprString(args[0])
+		var b strings.Builder
+		for i := 0; i < len(f); i++ {
+			switch {
+			case strings.HasPrefix(f[i:], "{{"):
+				b.WriteByte('{')
+				i++
+			case strings.HasPrefix(f[i:], "}}"):
+				b.WriteByte('}')
+				i++
+			case f[i] == '{':
+				end := strings.IndexByte(f[i:], '}')
+				if end < 0 {
+					return nil, fmt.Errorf("format: unclosed {")
+				}
+				n, err := strconv.Atoi(f[i+1 : i+end])
+				if err != nil || n < 0 || n+1 >= len(args) {
+					return nil, fmt.Errorf("format: bad placeholder %s", f[i:i+end+1])
+				}
+				b.WriteString(exprString(args[n+1]))
+				i += end
+			default:
+				b.WriteByte(f[i])
+			}
+		}
+		return b.String(), nil
 	}
 	return nil, fmt.Errorf("unsupported function %s", name)
 }
@@ -379,6 +409,9 @@ func TestGHExprEvaluator(t *testing.T) {
 		{`contains('llmsafespaces-ci', 'SAFE')`, true},
 		{`vars.CI_RUNNER || 'ubuntu-24.04'`, "llmsafespaces-ci"},
 		{`vars.UNSET || 'ubuntu-24.04'`, "ubuntu-24.04"},
+		{`vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04'`, "llmsafespaces-ci-small"},
+		{`vars.UNSET && format('{0}-small', vars.UNSET) || 'ubuntu-24.04'`, "ubuntu-24.04"},
+		{`format('{{{0}}}-{1}', 'a', 'b')`, "{a}-b"},
 		{`(false || true) && 'z'`, "z"},
 		{`false || true && 'z'`, "z"},
 		{`'it''s'`, "it's"},
@@ -392,7 +425,7 @@ func TestGHExprEvaluator(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", c.src, got, c.want)
 		}
 	}
-	for _, bad := range []string{`(true`, `'open`, `a ==`, `nope(1)`, `true true`} {
+	for _, bad := range []string{`(true`, `'open`, `a ==`, `nope(1)`, `true true`, `format('{1}', 'a')`} {
 		if _, err := evalGHExpr(bad, ctx); err == nil {
 			t.Errorf("%s: want a parse/eval error", bad)
 		}

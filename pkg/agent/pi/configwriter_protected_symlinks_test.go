@@ -135,7 +135,7 @@ func TestConfigLandedWhereRead_FarmLinkShapeStillCertified(t *testing.T) {
 // target dir) and a uid-2000/gid-1000 child that (1) is REFUSED the
 // read through the link — fs.protected_symlinks reproduced — and (2)
 // renders + certifies the config landed off the targets. Needs root to
-// set the ownership and the child's credentials; CI's test-full job
+// set the ownership and the child's credentials; CI's test-root-seams job
 // runs it under sudo with LSS_REQUIRE_PROTECTED_SYMLINKS_REPRO=1, which
 // turns every skip into a failure.
 func TestProtectedSymlinks_RealKernel_SidecarCertifiesLandedRender(t *testing.T) {

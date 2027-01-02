@@ -1,17 +1,25 @@
 # Self-hosted CI runners: runner model, trust boundary, rollback
 
-CI can run its heavy jobs on a self-hosted runner scale set (`llmsafespaces-ci`)
-on a separate, CI-only EKS cluster (built in `llmsafespaces-aws-cdk` /
-`llmsafespaces-ops-prod`). This page covers how a job ends up on that runner,
-who can put it there, and how to switch back.
+CI can run its non-Docker heavy jobs on two self-hosted runner scale sets on
+the home cluster (lenaxia/talos-ops-prod `kubernetes/apps/actions-runner-system/
+llmsafespaces-home/`): `llmsafespaces-home` (large: 3.5-7 CPU / 12Gi) and
+`llmsafespaces-home-small` (2-4 CPU / 6Gi). Their runner pods are unprivileged:
+restricted PSA, uid 1001, no sudo, no service-account token, no Docker daemon,
+and an egress policy that allows only cluster DNS, the Athens Go proxy and the
+internet on 80/443. (The earlier AWS set `llmsafespaces-ci` still exists; only
+`ci-runner-canary.yml` names it.) This page covers how a job ends up on those
+runners, who can put it there, and how to switch back.
 
 ## Runner model
 
 | Job class | `runs-on` | Examples |
 |---|---|---|
-| **Heavy** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full`, `board-generation-suite` and their `changes` prerequisite; secrets-integration `changes`; tla-model-checking `changes`; the kind/e2e legs (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, flake-nightly, envtest); Posture gate; Workspace lifecycle; pi e2e; TLA; Secrets Integration |
-| **Heavy, hosted carve-out** | `(matrix.profile == 'netlag' \|\| matrix.profile == 'cpuquota') && 'ubuntu-24.04' \|\| ` + the shared trusted expression | flake-nightly `legs`: netlag runs `tc netem` on lo (needs CAP_NET_ADMIN) and cpuquota writes the cgroup tree (read-only in the runner pods), so both stay GitHub-hosted; gomaxprocs1 follows the switch |
-| **Pinned self-hosted** | a literal self-hosted label, gated `if:` on the shared trusted predicate | ci-runner-canary (`llmsafespaces-ci`); `lenaxia-dind-runner` lanes (shared-folder-spike, US-70 pool, dind smoke) |
+| **Heavy, large set** (self-hosted-eligible) | the shared trusted expression (below) | ci.yml `test`, `test-full` |
+| **Light, small set** (self-hosted-eligible) | the shared small-set expression (below) | ci.yml `changes`; envtest; tla-model-checking `changes` and `tlc`; flake-nightly `legs` |
+| **Small set, hosted carve-out** | `(matrix.profile == 'netlag' \|\| matrix.profile == 'cpuquota') && 'ubuntu-24.04' \|\| ` + the shared small-set expression | flake-nightly `legs`: netlag runs `tc netem` on lo (needs CAP_NET_ADMIN) and cpuquota writes the cgroup tree (read-only in the runner pods), so both stay GitHub-hosted; gomaxprocs1 follows the switch |
+| **Needs Docker** | `ubuntu-24.04`, always | every job with `services:`/`container:`, a `docker/*` or Docker-container action, or a `docker`/`buildx`/`kind`/`compose`/`podman` run line: board-generation-suite, pkg-secrets-integration, the kind/e2e lanes (e2e-nightly, e2e-attachments, us2-kind, s5-overlay, Posture gate, Workspace lifecycle, pi e2e, US-70 pool, shared-folder-spike), image builds |
+| **Needs root** | `ubuntu-24.04`, always | ci.yml `test-root-seams` (the fs.protected_symlinks reproduction runs `go test` under sudo) |
+| **Pinned self-hosted** | a literal self-hosted label, gated `if:` on the shared trusted predicate | ci-runner-canary (`llmsafespaces-ci`, the AWS set) |
 | **Publishing** | a literal GitHub-hosted label (or a matrix of them), always | image build/push and manifest merges, release.yml (all jobs), base-image, image-build, publish-relay-binaries, docs deploy, signing, SBOM, chart, SDK publishes |
 | **Everything else** | a literal GitHub-hosted label | lint, change detection, review/AI callers, bump bots, trackers |
 
@@ -20,7 +28,13 @@ in `runs-on`, with one shared expression:
 
 ```yaml
     runs-on: ${{ (<trusted>) && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # small set:
+    runs-on: ${{ (<trusted>) && vars.CI_RUNNER && format('{0}-small', vars.CI_RUNNER) || 'ubuntu-24.04' }}
 ```
+
+One variable drives both sets: with `CI_RUNNER=llmsafespaces-home`, large jobs
+land on `llmsafespaces-home` and small jobs on `llmsafespaces-home-small`;
+unset, both resolve to `ubuntu-24.04`.
 
 and each pinned self-hosted job gates on the same predicate:
 
@@ -33,10 +47,12 @@ allowlist inlined as `fromJSON('[...]')`. It is long, so nobody types it:
 `hack/ci-trusted-actor.sh` renders it from the allowlist and the workflows
 carry verbatim copies.
 
-- `hack/ci-trusted-actor.sh runs-on` / `if` prints the current expressions.
+- `hack/ci-trusted-actor.sh runs-on` / `runs-on-small` / `if` prints the
+  current expressions.
 - `hack/ci-trusted-actor.sh sync` rewrites every copy in `.github/workflows`
   (the `runs-on:` lines that read `vars.CI_RUNNER`, and the `if:` lines that
-  test `github.triggering_actor`), keeping any hosted carve-out prefix.
+  test `github.triggering_actor`), keeping any hosted carve-out prefix and
+  each line's large/small variant.
 - `hack/ci-trusted-actor.sh check` exits non-zero if any copy has drifted.
 
 The result is `vars.CI_RUNNER` when the run is trusted and the variable is set,
@@ -52,6 +68,17 @@ concurrent hosted jobs. Every heavy job also waited behind the hosted backlog
 for it. Evaluating the rule in `runs-on` costs no job and no wait.
 
 ### Runner image
+
+The home sets use the `-home` variant, the `home` stage of
+`.github/ci-runner-image/Dockerfile` (on top of the `base` stage), built in the
+same `ci-runner-image.yml` job and pushed as
+`ghcr.io/lenaxia/llmsafespaces-ci-runner:<runner>-home-<sha12>`. It bakes Go
+(toolcache), Temurin 21 (toolcache), promtool, golangci-lint, gitleaks, hurl,
+maven, the envtest 1.31.0 assets (`/opt/envtest`), postgresql-16 and
+redis-server, and removes docker, docker-compose and kind. Its digest is
+pinned by hand in talos-ops-prod.
+
+The AWS set:
 
 The `llmsafespaces-ci` runners use `ghcr.io/lenaxia/llmsafespaces-ci-runner`,
 built from `.github/ci-runner-image/Dockerfile` by `ci-runner-image.yml`
@@ -84,7 +111,8 @@ it in a step or add it to the Dockerfile **and** the toolset check in
 | Event | Rule |
 |---|---|
 | `pull_request` | the PR head repo is this repo, **and** the PR author is allowlisted, **and** the actor is allowlisted, **and** on a re-run the triggering actor is allowlisted too |
-| `push`, `merge_group`, `workflow_dispatch` | the actor and the triggering actor are allowlisted |
+| `push`, `workflow_dispatch` | the actor and the triggering actor are allowlisted |
+| `merge_group` | **never trusted**: the payload names none of the queued PRs' authors, and an approved fork PR can be queued |
 | `schedule` | always trusted, because it runs default-branch code and takes no PR input |
 | anything else (`pull_request_target`, `issue_comment`, `workflow_run`, …) | never trusted |
 
@@ -119,7 +147,14 @@ every workflow:**
    comment. First-party `./` refs are exempt. So is `lenaxia/ai-workflows@vX.Y.Z`:
    it is the owner's repo, and its propagation bot rewrites those refs to the
    new tag on every release.
-7. The allowlist is pinned. The expression text the workflows carry is run
+7. **Home-runner fitness** (`home_runners_test.go`): a job that needs Docker
+   never reads the runner variable or names a home label
+   (`TestSelfHosted_DockerJobsNeverRoutable`, with a mutation check); the
+   predicate never trusts `merge_group`; the routable jobs' `run:` lines use
+   no `sudo`, `--with-deps` or `/usr/local/bin` writes; and no Go test needs
+   Docker (no testcontainers/dockertest/moby client in `go.mod`, no `_test.go`
+   execs docker/kind/podman or reads `DOCKER_HOST`).
+8. The allowlist is pinned. The expression text the workflows carry is run
    through a small GitHub-expression evaluator (`gha_expr_test.go`) against a
    truth table: fork PRs, untrusted authors, pushers and re-runs, push to main,
    `merge_group`, `schedule`, `pull_request_target`, and an unset or empty
@@ -144,9 +179,11 @@ The hard boundary is enforced outside the repo:
 
 ## Switching and rollback
 
-- **Move heavy jobs to self-hosted:** set the repository variable
-  `CI_RUNNER=llmsafespaces-ci` (Settings → Secrets and variables → Actions →
-  Variables, or `gh variable set CI_RUNNER --body llmsafespaces-ci`).
+- **Move heavy jobs to self-hosted:** only after the home-ARC load proof
+  passes (talos-ops-prod PR, proof plan), set the repository variable
+  `CI_RUNNER=llmsafespaces-home` (Settings → Secrets and variables → Actions →
+  Variables, or `gh variable set CI_RUNNER --body llmsafespaces-home`). It is
+  unset today.
 - **Roll back right away:** delete the variable (`gh variable delete CI_RUNNER`)
   or set it to `ubuntu-24.04`. The next run is back on GitHub-hosted runners.
   No code change is needed. Runs already queued on the old label finish (or
@@ -195,6 +232,8 @@ from a self-hosted job should authenticate the same way.
 A heavy job that `needs` a GitHub-hosted job is not even created until
 that job gets a hosted slot. After #2787 removed the selector job, ci.yml's
 and secrets-integration.yml's `changes` jobs still ran hosted and held
-their heavy jobs back 20–46 minutes on 2027-01-01. Both now take the
-shared trusted expression. `TestSelfHosted_HeavyJobsNeedNoHostedJob` fails
+their heavy jobs back 20–46 minutes on 2027-01-01. ci.yml's `changes` takes
+the small-set expression; secrets-integration's `changes` is hosted again,
+because its only dependant (pkg-secrets-integration) needs Docker and runs
+hosted. `TestSelfHosted_HeavyJobsNeedNoHostedJob` fails
 when any heavy job needs a job on a hosted label.

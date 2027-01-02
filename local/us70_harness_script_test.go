@@ -963,10 +963,9 @@ func TestUS70PoolWorkflow_Pins(t *testing.T) {
 		// dwell_seconds knob (fast-iteration cycles default to 60).
 		"SUSPEND_SECONDS: ${{ inputs.dwell_seconds || '3600' }}",
 		"local/lib/gvisor.sh",
-		// The capacity-appropriate runner + full-scale leg (pool runs
-		// 10-16 proved the 2-core GitHub-hosted ceiling; the dind set
-		// is repo-scoped to this repo — see ops-prod 2baafa74).
-		"runs-on: lenaxia-dind-runner",
+		// kind needs Docker: GitHub-hosted, never a self-hosted label
+		// (the privileged lenaxia-dind-runner set is retired).
+		"runs-on: ubuntu-24.04",
 		// Calibrated 2026-09-03 (#1252): knee on the dind runner class
 		// measured ~55 concurrent gVisor workspaces across runs
 		// 33733697430/33773343318; 40 = 0.72x knee. The || '40' fallback

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **CI routing for the home-cluster ARC runners** (`llmsafespaces-home` and
+  `llmsafespaces-home-small`; `vars.CI_RUNNER` stays unset, so nothing moves
+  yet). Jobs that need Docker (services, kind, buildx) are GitHub-hosted
+  literals; `merge_group` is never trusted; light jobs take a small-set
+  expression (`format('{0}-small', vars.CI_RUNNER)`); test-full's root-only
+  protected-symlinks step is its own hosted job, `test-root-seams`; the
+  test/test-full helm and promtool installs are sudo-free. The privileged
+  `lenaxia-dind-runner` lanes (US-70 pool, shared-folder-spike) run hosted, and
+  `lenaxia-dind-smoke.yml` is deleted. Four new pins in
+  `tests/ghaworkflows/home_runners_test.go`. The runner image gains a `-home`
+  variant (the runner Dockerfile's `home` stage) with Go, Temurin 21,
+  promtool, golangci-lint, gitleaks, hurl, maven, the envtest assets,
+  postgresql-16 and redis-server baked in, and no Docker tooling.
+
 ## [0.44.85] - 2027-01-02
 
 ### Added

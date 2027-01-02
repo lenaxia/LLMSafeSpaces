@@ -5,6 +5,12 @@
 # amd64. The pushed digest is pinned by hand in llmsafespaces-ops-prod
 # ci-cluster/apps/arc-runners/helm-release.yaml; a new build changes
 # nothing in the cluster until that pin moves.
+#
+# The same job then builds the -home variant (the Dockerfile's `home`
+# stage, on top of `base`) for the home-cluster llmsafespaces-home /
+# -small scale sets; its digest is
+# pinned by hand in lenaxia/talos-ops-prod
+# kubernetes/apps/actions-runner-system/llmsafespaces-home/app/.
 name: CI runner image
 
 on:
@@ -29,7 +35,8 @@ jobs:
   build:
     name: Build and push (linux/amd64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # 60: the -home variant adds ~2.5 GB of toolchains on top of the base.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -62,6 +69,7 @@ jobs:
         id: build
         with:
           context: .github/ci-runner-image
+          target: base
           platforms: linux/amd64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
@@ -74,10 +82,42 @@ jobs:
           cache-from: type=gha,scope=ci-runner-image
           cache-to: type=gha,scope=ci-runner-image,mode=max
 
-      - name: Digest to pin in ops-prod
+      - name: Home variant tags
+        id: home-tags
+        run: |
+          runner=$(sed -n 's/^FROM ghcr\.io\/actions\/actions-runner:\([0-9.]*\)@.*/\1/p' .github/ci-runner-image/Dockerfile)
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${runner}-home-${GITHUB_SHA::12}"
+            echo "${IMAGE}:sha-${GITHUB_SHA}-home"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build-home
+        with:
+          context: .github/ci-runner-image
+          target: home
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.home-tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.description=Self-hosted runner image (-home variant) for the llmsafespaces-home ARC scale sets
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=ci-runner-image-home
+          cache-to: type=gha,scope=ci-runner-image-home,mode=max
+
+      - name: Digests to pin
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          HOME_DIGEST: ${{ steps.build-home.outputs.digest }}
         run: |
           echo "### ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
           echo "Pin this in llmsafespaces-ops-prod ci-cluster/apps/arc-runners/helm-release.yaml (runner and init-dind-externals)." >> "$GITHUB_STEP_SUMMARY"
+          echo "### -home: ${IMAGE}@${HOME_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pin this in talos-ops-prod kubernetes/apps/actions-runner-system/llmsafespaces-home/app/helmrelease*.yaml (both scale sets)." >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::${IMAGE}@${DIGEST}"
+          echo "::notice::${IMAGE}@${HOME_DIGEST} (-home)"
