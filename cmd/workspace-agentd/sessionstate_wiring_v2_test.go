@@ -87,9 +87,6 @@ func resolve2xGen(t *testing.T) (*OpenCodeClient, *ocAskGeneration) {
 	gen := newOCAskGeneration(oc)
 	require.True(t, gen.v2(context.Background()),
 		"the fake's /api/info must resolve the 2.x generation (the pin the arms dispatch on)")
-	old := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(true)
-	t.Cleanup(func() { agentdServerGeneration.Store(old) })
 	return oc, gen
 }
 
@@ -421,32 +418,12 @@ func TestOpencodeActor_V2Send_UnexpressibleModelDegrades(t *testing.T) {
 }
 
 // TestSessionInterrupter_2xPodInterrupts pins the #1342 force-path
-// interrupt's generation dispatch (review r1+r2): newSessionInterrupter
-// must route through the seam client's Abort (2.x: POST
-// /api/session/:id/interrupt; 1.x: the pinned V1 abort) AND construct
-// the client PER CALL — production's construction sites run during
-// the boot window (before /api/info answers), so a client captured at
-// closure-construction is pinned V1 for the process lifetime
-// (WithServerGeneration(false) freezes the unresolved verdict; probed:
-// Abort 405s the deleted V1 route even after the latch resolves).
-// THE ORDER IS THE PIN: the interrupter is constructed with the latch
-// UNRESOLVED (V1, the boot-window truth), the probe lands (latch →
-// true), and only then does the interrupt fire — it must reach the
-// 2.x interrupt route, never the frozen V1 verdict.
+// interrupt: newSessionInterrupter routes through the seam client's
+// Abort (POST /api/session/:id/interrupt on 2.x).
 func TestSessionInterrupter_2xPodInterrupts(t *testing.T) {
 	f := newFake2xAgent(t)
-	// The boot-window state: the latch UNRESOLVED (false — the V1
-	// verdict a boot-window construction would capture).
-	old := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(false)
-	t.Cleanup(func() { agentdServerGeneration.Store(old) })
 	interrupt := newSessionInterrupter(fake2xPassword)
 	const sid = "ses_fake2x_intr"
-
-	// The /api/info probe lands mid-process (pinServerGenerationWhenKnown
-	// converges): the latch flips true AFTER the interrupter exists —
-	// exactly production's ordering.
-	agentdServerGeneration.Store(true)
 
 	err := interrupt(context.Background(), sid)
 	require.NoError(t, err, "the force-path interrupt must reach the 2.x interrupt route (the V1 abort route 405s — the pre-fix silent failure)")

@@ -14,6 +14,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
 // envelopeOutcome decodes the full workflow envelope: error fields,
@@ -61,6 +64,7 @@ func TestExecAgentNode_FailureEnvelope_ReportsPreservedSession(t *testing.T) {
 
 	out := decodeEnvelope(t, w)
 	require.Equal(t, "script_failed", out.ErrorCode)
+	require.Equal(t, "opencode returned 500", out.Detail, "the engine's 5xx retry class keys on this detail (api/internal/workflows/engine.go)")
 	require.NotEmpty(t, out.SessionID, "preserved session must ride the error envelope")
 	require.Empty(t, h.deletes(), "preserved session must NOT be torn down on failure")
 }
@@ -75,6 +79,7 @@ func TestExecAgentNode_FailureEnvelope_EphemeralTornDownAndOmitted(t *testing.T)
 
 	out := decodeEnvelope(t, w)
 	require.Equal(t, "script_failed", out.ErrorCode)
+	require.Equal(t, "opencode returned 500", out.Detail, "the engine's 5xx retry class keys on this detail (api/internal/workflows/engine.go)")
 	require.Empty(t, out.SessionID, "torn-down ephemeral session must be omitted")
 	require.Equal(t, []string{"ses_1"}, h.deletes(), "ephemeral session must be torn down on failure")
 }
@@ -90,6 +95,7 @@ func TestExecAgentNode_FailureEnvelope_EphemeralDeleteFails_ReportsLeak(t *testi
 
 	out := decodeEnvelope(t, w)
 	require.Equal(t, "script_failed", out.ErrorCode)
+	require.Equal(t, "opencode returned 500", out.Detail, "the engine's 5xx retry class keys on this detail (api/internal/workflows/engine.go)")
 	require.Equal(t, "ses_1", out.SessionID, "a failed teardown leaks the session — the envelope must report reality")
 }
 
@@ -240,6 +246,7 @@ func TestExecAgentNode_FailureEnvelope_Delete404_CountsAsGone(t *testing.T) {
 
 	out := decodeEnvelope(t, w)
 	require.Equal(t, "script_failed", out.ErrorCode)
+	require.Equal(t, "opencode returned 500", out.Detail, "the engine's 5xx retry class keys on this detail (api/internal/workflows/engine.go)")
 	require.Empty(t, out.SessionID, "404 on DELETE = already gone; no phantom survivor")
 }
 
@@ -276,4 +283,28 @@ func TestWorkflowDeleteSessionRoute_PropagatesReality(t *testing.T) {
 
 	h.failDeletes = true
 	require.Equal(t, http.StatusBadGateway, doDelete(), "failed delete → 502 (session survives)")
+}
+
+// TestHarnessStatusOf: the typed seam error (agent.HTTPStatusError) and
+// the 2.x seam's " returned NNN" text both yield the status the frozen
+// "opencode returned N" detail carries; anything else yields none.
+func TestHarnessStatusOf(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		ok     bool
+	}{
+		{"typed", fmt.Errorf("send: %w", &agent.HTTPStatusError{Status: 503, Body: "down"}), 503, true},
+		{"2.x text", errors.New("POST /api/session returned 502: bad gateway"), 502, true},
+		{"2.x text at end", errors.New("POST /api/session returned 500"), 500, true},
+		{"no status", errors.New("dial tcp: connection refused"), 0, false},
+		{"nil", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, ok := harnessStatusOf(tc.err)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.status, status)
+		})
+	}
 }

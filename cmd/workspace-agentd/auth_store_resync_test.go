@@ -103,9 +103,6 @@ func TestSyncAuthStoreFileAfterStage_NoOpOutsideOpencodeV2(t *testing.T) {
 // live PUT fails (nothing listens on the agent port here); the pi stager
 // never touches an opencode auth store.
 func TestNewCredentialStager_ResyncsAuthFileOnOpencodeV2Only(t *testing.T) {
-	prev := agentdServerGeneration.Load()
-	agentdServerGeneration.Store(true)
-	t.Cleanup(func() { agentdServerGeneration.Store(prev) })
 
 	for _, harness := range []string{"opencode", "pi"} {
 		t.Run(harness, func(t *testing.T) {

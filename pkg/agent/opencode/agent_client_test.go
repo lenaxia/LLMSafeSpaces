@@ -53,17 +53,18 @@ func TestClient_ListModels_ServerError(t *testing.T) {
 func TestClient_PatchConfig_HappyPath(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/global/config", r.URL.Path)
+		assert.Equal(t, "/api/experimental/config", r.URL.Path)
 		assert.Equal(t, http.MethodPatch, r.Method)
 		json.NewDecoder(r.Body).Decode(&gotBody)
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "test-pw", zap.NewNop())
-	err := c.PatchConfig(context.Background(), map[string]any{"model": "claude-sonnet-4-5"})
+	err := c.PatchConfig(context.Background(), map[string]any{"model": "anthropic/claude-sonnet-4-5"})
 	require.NoError(t, err)
-	assert.Equal(t, "claude-sonnet-4-5", gotBody["model"])
+	assert.Equal(t, map[string]any{"build": map[string]any{"model": "anthropic/claude-sonnet-4-5"}}, gotBody["agents"],
+		"the 2.x default model is the build agent's model (Config.Patch)")
 }
 
 func TestClient_PatchConfig_ServerError(t *testing.T) {
@@ -150,23 +151,21 @@ func TestWorkspaceClient_PassUserID_ToResolver(t *testing.T) {
 // --- WorkspaceClient end-to-end test ---
 
 // TestWorkspaceClient_ListModels_EndToEnd verifies the full delegation
-// path: WorkspaceClient.ListModels → resolve → Client.ListModels → HTTP.
+// path: WorkspaceClient.ListModels → resolve → Client.ListModelsV2 → HTTP.
 // Uses a real listener on a dynamic port to avoid hardcoding 4096.
 func TestWorkspaceClient_ListModels_EndToEnd(t *testing.T) {
 	var gotAuth bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
 		gotAuth = ok && user == "opencode" && pass == "e2e-pw"
-		if r.URL.Path == "/api/info" {
-			// The generation probe (generation.go): this e2e models a
-			// 1.18.x pod, whose live /api/info answer is the HTML shell.
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+		if isV2InfoProbe(r) {
+			// The generation gate (generation.go): a 2.x pod.
+			writeV2Info(w)
 			return
 		}
-		assert.Equal(t, "/provider", r.URL.Path)
+		assert.Equal(t, "/api/model", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"connected":["anthropic"]}`))
+		w.Write([]byte(`{"location":{"directory":"/ws"},"data":[{"id":"anthropic/claude","modelID":"claude","providerID":"anthropic","name":"Claude","enabled":true}]}`))
 	}))
 	defer srv.Close()
 

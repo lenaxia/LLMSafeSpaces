@@ -155,6 +155,11 @@ func TestContract_ProxyRoutesSendBasicAuth(t *testing.T) {
 		nil,
 		agentoc.WithAdapterHTTPClient(httpClient),
 	))
+	// The session writes ride agentd Act: point the ABI surface at the
+	// same auth-recording backend (the Act POST carries Basic auth too).
+	handler.agentdEndpointOverride = func(context.Context, string) (string, string, error) {
+		return srv.URL, "contract-pw", nil
+	}
 
 	// Set up workspace + password
 	wsName := "ws-contract"
@@ -278,7 +283,12 @@ func TestContract_ModelsRoutesSendBasicAuth(t *testing.T) {
 		authMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, `{"connected":[],"all":[]}`)
+		if r.URL.Path == "/api/info" {
+			// The resolve seam's generation probe: an opencode 2.x pod.
+			io.WriteString(w, `{"version":"2.4.5"}`)
+			return
+		}
+		io.WriteString(w, `{"location":{},"data":[]}`)
 	}))
 	srv.Listener = listener
 	srv.Start()

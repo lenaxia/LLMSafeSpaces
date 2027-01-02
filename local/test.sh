@@ -9,8 +9,8 @@
 #   2. CRDs are installed (workspaces, sandboxes, sandboxprofiles, runtimeenvironments)
 #   3. A Workspace can be created and reaches Phase=Active (PVC binds)
 #   4. A Workspace created and reaches Phase=Active (pod schedules,
-#      opencode serve is healthy on port 4096 inside the pod — 2.x: GET /api/info
-#      returns a JSON version; 1.x fallback: GET /global/health)
+#      opencode serve is healthy on port 4096 inside the pod — GET /api/info
+#      returns a JSON version)
 #   5. Sandbox CRUD endpoints (Create / List / Get / Status / Delete) work via API
 #   6. API proxy: session create + list + prompt round-trip with assistant reply
 #   7. Verbose flag (?verbose=true) preserves "patch" parts; default strips them
@@ -235,18 +235,11 @@ ok "Workspace pod: ${POD}"
 # credential-setup init container mounts at /workspace-cfg/password. We
 # pull it from the K8s API for the test.
 #
-# DUAL-STACK health probe (2026-12-25, the e2e-nightly red 12-23/12-24
-# runs 51384336140/51625545452): the opencode 2.4.5 → 2.5.1 bump (#2350)
-# deleted the V1 /global/health route — 2.x's web-app HTML catch-all
-# answers it with the SPA shell (a 200 that is NOT a health verdict), so
-# this row died on every 2.5.1 nightly with "opencode serve did not
-# respond healthy". The probe now mirrors the supervisor's own dispatch
-# (cmd/workspace-agentd/client.go IsHealthy, the 2.4.5 port #2238):
-#   2.x verdict — GET /api/info: 200 + strict-decodable JSON with a
-#                non-empty version string (the dead-route HTML shell
-#                fails the decode, exactly like the client's decodeStrict);
-#   V1 verdict — GET /global/health: {"healthy":true,...}
-# (the 1.18.35 rollback posture stays green — the mixed-fleet arm).
+# Health probe: GET /api/info must answer 200 + JSON with a non-empty
+# version string (the supervisor's verdict, cmd/workspace-agentd/
+# client.go IsHealthy). The HTML catch-all fails the jq decode. opencode
+# 1.x (whose /global/health this row once fell back to — the e2e-nightly
+# red of 2026-12-23/24) is unsupported.
 log "  verifying opencode serve responds inside the workspace pod"
 PW_SECRET="workspace-pw-${WORKSPACE_NAME}"
 OC_PASSWORD=$(kc -n "${NS}" get secret "${PW_SECRET}" -o jsonpath='{.data.password}' 2>/dev/null \
@@ -258,22 +251,11 @@ INFO=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
     http://127.0.0.1:4096/api/info 2>&1 || true)
 OC_VERSION=$(printf '%s' "${INFO}" | jq -re '.version // empty' 2>/dev/null || true)
 if [[ -n "${OC_VERSION}" ]]; then
-    ok "opencode /api/info healthy (v${OC_VERSION}) — the 2.x health verdict"
+    ok "opencode /api/info healthy (v${OC_VERSION})"
 else
-    # 1.x posture (or /api/info unavailable): the V1 health JSON.
-    HEALTH=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
-        curl -sfm 5 -u "opencode:${OC_PASSWORD}" \
-        http://127.0.0.1:4096/global/health 2>&1 || true)
-    case "${HEALTH}" in
-        *healthy*true*)
-            ok "opencode /global/health: ${HEALTH} (the V1 health verdict)"
-            ;;
-        *)
-            warn "opencode health: /api/info='${INFO}' /global/health='${HEALTH}'"
-            kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
-            die "opencode serve did not respond healthy (dual-stack: neither the 2.x /api/info verdict nor the V1 /global/health JSON)"
-            ;;
-    esac
+    warn "opencode health: /api/info='${INFO}'"
+    kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
+    die "opencode serve did not respond healthy (GET /api/info gave no version — opencode 1.x is unsupported)"
 fi
 
 # -----------------------------------------------------------------------------

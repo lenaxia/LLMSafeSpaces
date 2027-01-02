@@ -23,7 +23,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -61,88 +60,26 @@ type opencodeStoreReader struct {
 
 // --- #2238: the fold wiring's generation dispatch -----------------------
 //
-// ocAskGeneration is the fold's construction-time server-generation
-// verdict for EVERY harness-facing store arm the wiring serves (the
-// pending-ask lists, the ask/reply routes, the live-turn registry
-// read, and the message-evidence walk): GET /api/info answered
-// 200-JSON carrying a "version" string ⇒ opencode 2.x (the rewritten
-// HttpApi); any other HTTP answer ⇒ the 1.x line (1.18.x serves the
-// web-app HTML catch-all there — the status code carries no
-// information, only the decoded body does; the capabilities.go
-// /api/info discipline, agentd-local twin). A transport failure is
-// INDEFINITE — opencode is not yet up (the supervisor spawns it after
-// the authority wires) — and leaves the pin unresolved: the interim
-// serves the V1 arms byte-identically and the next store-surface call
-// re-probes, so the verdict converges exactly when the boot reseed's
-// retry loop does (opencode answering). Only a 2.x verdict LATCHES for
-// the authority's lifetime (no 1.x server answers a versioned JSON
-// /api/info). V1 evidence is held, never final: a 2.x server's boot
-// window can answer the same shape (the 2026-12-27 e845e1d1 incident),
-// so the pin converges on the process latch and re-probes at most every
-// askGenerationReprobeEvery.
-type ocAskGeneration struct {
-	mu      sync.Mutex
-	client  *OpenCodeClient
-	verdict bool
-	done    bool
-	// lastV1Probe stamps the last V1-evidence probe: a V1 answer is
-	// never latched for good (a boot-window answer from a 2.x server
-	// looks the same), so the pin re-probes at most every
-	// askGenerationReprobeEvery while it reads V1.
-	lastV1Probe time.Time
+// ocAskGeneration is the fold's server-generation verdict for EVERY
+// harness-facing store arm the wiring serves (the pending-ask lists,
+// the ask/reply routes, the live-turn registry read, and the
+// message-evidence walk). A constant: opencode 1.x is unsupported
+// (refused at boot — server_generation.go), so every arm is the 2.x
+// HttpApi arm.
+type ocAskGeneration struct{}
+
+// newOCAskGeneration builds the verdict.
+func newOCAskGeneration(*OpenCodeClient) *ocAskGeneration {
+	return &ocAskGeneration{}
 }
 
-// askGenerationReprobeEvery bounds the V1-verdict re-probe cadence of
-// the fold's ask-surface pin (a var so tests can shorten it).
-var askGenerationReprobeEvery = 30 * time.Second
-
-// newOCAskGeneration builds the pin; newStateAuthority resolves it once
-// at the construction entry (the construction-time dispatch).
-func newOCAskGeneration(client *OpenCodeClient) *ocAskGeneration {
-	return &ocAskGeneration{client: client}
-}
-
-// v2 reports the pinned verdict, probing (bounded) while unresolved.
-// The lock spans the probe: callers are the fold's store-surface reads
-// (the reseed/lease cadence, the deny forward, the reconcile sweeps)
-// — the serialization IS the once-ness, and a latched verdict is a
-// locked bool read. One pass's arms can never mix generations: every
-// dispatch in a store read consults the same verdict under the same
-// latch discipline.
-func (g *ocAskGeneration) v2(ctx context.Context) bool {
-	if g == nil {
-		return false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.done {
-		return g.verdict
-	}
-	// The process latch flipped to 2.x (the boot resolver or its V1
-	// re-verify loop): converge without a probe of our own.
-	if agentdServerGeneration.Load() {
-		g.verdict, g.done = true, true
-		return true
-	}
-	if !g.lastV1Probe.IsZero() && time.Since(g.lastV1Probe) < askGenerationReprobeEvery {
-		return g.verdict
-	}
-	if v2, definitive := probeServerGeneration(ctx, g.client); definitive {
-		if v2 {
-			// 2.x is the only final verdict: no 1.x server answers
-			// /api/info with a versioned JSON body.
-			g.verdict, g.done = true, true
-		} else {
-			// V1 evidence: hold it, re-probe on the bounded cadence.
-			g.verdict = false
-			g.lastV1Probe = time.Now()
-		}
-	}
-	return g.verdict
+// v2 reports the verdict: always 2.x.
+func (g *ocAskGeneration) v2(context.Context) bool {
+	return true
 }
 
 // probeServerGeneration is the ONE bounded /api/info read behind the
-// pin: 200-JSON carrying a version string ⇒ 2.x (definitive); any other
+// boot refusal (server_generation.go): 200-JSON carrying a version string ⇒ 2.x (definitive); any other
 // non-5xx HTTP answer (the 1.18.x HTML catch-all, a 404, a versionless
 // body) ⇒ V1 EVIDENCE (definitive for this read only — callers confirm
 // it over time and re-verify); a 5xx (the harness boot window) or a
@@ -1184,28 +1121,17 @@ func (o opencodeAdmitter) admitV2(ctx context.Context, sessionID, messageID, tex
 }
 
 // newSessionInterrupter builds the #1342 force-path interrupt: the Act
-// interrupt verb through the opencode actor seam (V1 abort — the only
-// interrupt route on pinned versions ≥ 1.18.10, regression-pinned by
-// the US-69.9 surface). The restart path holds this seam and learns
-// nothing about opencode wire shapes (Rule 12). I7 by construction:
-// the abort mutates turn state only, never ledger/entry state.
+// interrupt verb through the opencode seam (the 2.x interrupt route).
+// The restart path holds this seam and learns nothing about opencode
+// wire shapes (Rule 12).
 func newSessionInterrupter(password string) sessionInterrupter {
-	// #2285 review r2: construct the seam client PER CALL, inside the
-	// closure (the seamV2() discipline, sessionstate_wiring.go's own
-	// note: "Constructed per call so the generation latch converges
-	// (the boot-window value is never frozen here)"). The construction
-	// sites (main.go:374, sidecar_mode.go:228) run during the boot
-	// window — BEFORE the opencode child answers /api/info — so a
-	// client captured at closure-construction time is built with
-	// WithServerGeneration(false): the unresolved V1 verdict is pinned
-	// v2ServerKnown for the process lifetime and Client.Abort keeps
-	// POSTing the deleted V1 abort route (405, probed) even after the
-	// latch resolves to 2.x. Per call, the fresh construction re-reads
-	// the latch and converges with it. The #1342 force-path interrupt
-	// (the session-aware restart's force leg, the relay kill, the
-	// wedge restart) gains the 2.x interrupt route on every 2.4.5 pod.
-	// I7 by construction: the interrupt mutates turn state only,
-	// never ledger/entry state.
+	// #2285 review r2: the seam client is constructed PER CALL, inside
+	// the closure: the construction sites (main.go, sidecar_mode.go) run
+	// before the opencode child answers, and a per-call client carries
+	// no boot-window state. Client.Abort is the 2.x interrupt route. The
+	// #1342 force-path interrupt (the session-aware restart's force leg,
+	// the relay kill, the wedge restart) rides it. I7 by construction:
+	// the interrupt mutates turn state only, never ledger/entry state.
 	return func(ctx context.Context, sessionID string) error {
 		return seamClientWithPassword(password).Abort(ctx, sessionID)
 	}

@@ -138,7 +138,7 @@ func (e *busEnv) postsTo(sessionID string) []fakePost {
 	defer e.harness.mu.Unlock()
 	var out []fakePost
 	for _, p := range e.harness.posts {
-		if p.path == "/session/"+sessionID+"/message" {
+		if p.path == "/api/session/"+sessionID+"/prompt" {
 			out = append(out, p)
 		}
 	}

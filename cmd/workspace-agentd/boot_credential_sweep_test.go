@@ -104,7 +104,7 @@ func fastSweepConfig(t *testing.T, srvURL string, isV2 func() bool) bootCredenti
 	return bootCredentialSweepConfig{
 		isV2: isV2,
 		sweeper: func() bootCredentialSweeper {
-			return opencode.NewClient(srvURL, "pw", zaptest.NewLogger(t), opencode.WithServerGeneration(true))
+			return opencode.NewClient(srvURL, "pw", zaptest.NewLogger(t))
 		},
 		bound:          500 * time.Millisecond,
 		retry:          10 * time.Millisecond,

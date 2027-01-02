@@ -4,20 +4,17 @@
 package main
 
 // workflow_dedupe_test.go — #1327 regression suite: the workflow
-// agent-node harness POST must carry the execution-derived dedupe key
-// (messageID), the same idempotency seam #1315 gave the outbox
-// admission path (PR #1323). The pinned opencode 1.18.15 harness
-// validates the msg_-prefix, uses a repeated messageID verbatim as the
-// user message's store ID, and UPSERTS on collision — so a key stable
-// across the retry/re-drive of the SAME logical node execution bounds
-// the session transcript to one message per execution. Pre-fix, every
-// retry re-POSTed keylessly and appended unconditionally (this suite
-// fails against that code by construction: the dispatch fields and the
-// keyed body did not exist).
+// agent-node harness prompt must carry the execution-derived dedupe key
+// (the 2.x prompt's idempotency id), the same idempotency seam #1315
+// gave the outbox admission path (PR #1323). The 2.x inbox is
+// idempotent by msg_-prefixed id — so a key stable across the
+// retry/re-drive of the SAME logical node execution bounds the session
+// transcript to one message per execution. Pre-fix, every retry
+// re-POSTed keylessly and appended unconditionally.
 //
-// The fake harness reproduces the G1-probed semantics: message POSTs
-// are recorded (one entry per accepted append), session create/delete
-// ride the same seam (getAgentAddr) the production calls use.
+// The fake harness records prompt POSTs (one entry per accepted POST);
+// session create/delete ride the same seam (getAgentAddr) the
+// production calls use.
 
 import (
 	"encoding/json"
@@ -33,24 +30,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dedupeHarness is a minimal opencode twin for the agent-node flow:
-// POST /session mints ses_N, POST /session/{id}/message records the
-// body (the transcript append), DELETE /session/{id} records the
-// teardown. failMessages makes the message POST return 500 (the
-// retry-path leg). messageStatus (when non-zero and failMessages is
-// off) overrides the message response status — 404 drives the
-// session_not_found leg, 5xx the script_failed leg (#1470 envelope
-// tests). garbageBody returns a 200 the strict decode must reject
-// (script_output_invalid). failDeletes makes the teardown DELETE fail
-// (the leaked-ephemeral reality #1470's envelope contract reports);
-// deleteStatus narrows that to an exact status (404 = already gone).
-// blockMessages parks the message POST for 2s — outliving a short
-// dispatch timeout so the script_timeout leg's teardown runs under a
-// dead context (#1470 WithoutCancel pin); the sleep precedes the mutex
-// so teardown DELETEs never queue behind it.
+// dedupeHarness is a minimal opencode 2.x twin for the agent-node flow:
+// POST /api/session mints ses_N, POST /api/session/{id}/agent records
+// the session's routed agent (the 2.x per-turn agent selection), POST
+// /api/session/{id}/prompt records the body (the transcript append —
+// the inbox id is the dedupe key) and mints the turn, GET
+// /api/session/{id}/message serves the transcript the turn-await
+// reads, DELETE /api/session/{id} records the teardown. failMessages
+// makes the prompt POST return 500 (the retry-path leg). messageStatus
+// (when non-zero and failMessages is off) overrides the prompt response
+// status — 404 drives the session_not_found leg, 5xx the script_failed
+// leg (#1470 envelope tests). garbageBody returns a 200 the strict
+// decode must reject (script_output_invalid). failDeletes makes the
+// teardown DELETE fail (the leaked-ephemeral reality #1470's envelope
+// contract reports); deleteStatus narrows that to an exact status (404
+// = already gone). blockMessages parks the prompt POST for 2s —
+// outliving a short dispatch timeout so the script_timeout leg's
+// teardown runs under a dead context (#1470 WithoutCancel pin); the
+// sleep precedes the mutex so teardown DELETEs never queue behind it.
 type dedupeHarness struct {
 	mu             sync.Mutex
 	nextSession    int
+	seq            int
 	messages       []dedupeHarnessMessage // one per accepted POST
 	createdSess    int
 	deletedSess    []string
@@ -61,8 +62,10 @@ type dedupeHarness struct {
 	deleteStatus   int
 	blockMessages  bool
 	agentNames     []string // extra A8 registry names beyond "build"
-	agentListProbe int      // GET /agent reads served
-	// providerCatalog, when set, is the GET /provider body — the
+	agentListProbe int      // GET /api/agent reads served
+	sessionAgent   map[string]string
+	transcript     map[string][]string // sid -> raw V2 messages, newest first
+	// providerCatalog, when set, is the GET /api/model body — the
 	// harness image's live model catalog (the model gate's leg-(c)/(c2)
 	// probe target; the stamp pins' dispatch-level arm serves the
 	// catalog so the gate's verdict is the catalog's).
@@ -72,6 +75,7 @@ type dedupeHarness struct {
 
 type dedupeHarnessMessage struct {
 	sessionID string
+	agent     string // the session's routed agent when the prompt landed
 	body      map[string]any
 	raw       string
 }
@@ -87,15 +91,16 @@ func newDedupeHarness(t *testing.T) *dedupeHarness {
 		agentRegistryCache.names = nil
 		agentRegistryCache.Unlock()
 	})
-	h := &dedupeHarness{}
+	h := &dedupeHarness{sessionAgent: map[string]string{}, transcript: map[string][]string{}}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.blockMessages && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
+		if h.blockMessages && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt") {
 			time.Sleep(2 * time.Second)
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		sid, action := apiSessionPath(r.URL.Path)
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/agent":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/agent":
 			// A8 pre-validation source: the harness serves opencode's
 			// live registry (build always; extra names via agentNames).
 			// NOTE: h.mu is already held by the outer handler.
@@ -105,10 +110,10 @@ func newDedupeHarness(t *testing.T) *dedupeHarness {
 			names = append(names, "build")
 			entries := make([]string, 0, len(names))
 			for _, n := range names {
-				entries = append(entries, fmt.Sprintf(`{"name":%q}`, n))
+				entries = append(entries, fmt.Sprintf(`{"id":%q}`, n))
 			}
-			fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+			fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(entries, ","))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			// The harness image's live model catalog (the model gate's
 			// probe target) when the test arms one.
 			if h.providerCatalog == "" {
@@ -116,16 +121,22 @@ func newDedupeHarness(t *testing.T) *dedupeHarness {
 				return
 			}
 			_, _ = w.Write([]byte(h.providerCatalog))
-		case r.Method == http.MethodPost && r.URL.Path == "/session":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			h.createdSess++
 			h.nextSession++
-			fmt.Fprintf(w, `{"id":"ses_%d"}`, h.nextSession)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
+			fmt.Fprintf(w, `{"data":{"id":"ses_%d","title":"","time":{"created":1}}}`, h.nextSession)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/session/") && action == "agent":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			h.sessionAgent[sid] = body["agent"]
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/session/") && action == "prompt":
 			raw, _ := io.ReadAll(r.Body)
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
 			h.messages = append(h.messages, dedupeHarnessMessage{
-				sessionID: r.URL.Path[len("/session/") : len(r.URL.Path)-len("/message")],
+				sessionID: sid,
+				agent:     h.sessionAgent[sid],
 				body:      body,
 				raw:       string(raw),
 			})
@@ -143,12 +154,31 @@ func newDedupeHarness(t *testing.T) *dedupeHarness {
 				_, _ = w.Write([]byte(`not-json{`))
 				return
 			}
-			// The pinned V1 shape execAgentNode strictly decodes.
-			_, _ = w.Write([]byte(`{"info":{"id":"msg_asst_1","agent":"build","tokens":{"input":1,"output":2,"total":3}},"parts":[{"type":"text","text":"done"}]}`))
-		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/session/"):
-			h.deletedSess = append(h.deletedSess, strings.TrimPrefix(r.URL.Path, "/session/"))
+			h.seq++
+			anchor, _ := body["id"].(string)
+			if anchor == "" {
+				anchor = fmt.Sprintf("msg_u_%d", h.seq)
+			}
+			agentName := h.sessionAgent[sid]
+			if agentName == "" {
+				agentName = "build"
+			}
+			text, _ := body["text"].(string)
+			h.transcript[sid] = append([]string{
+				fmt.Sprintf(`{"id":"msg_asst_%d","type":"assistant","time":{"created":%d,"completed":%d},"agent":%q,"content":[{"type":"text","text":"done"}],"finish":"stop","tokens":{"input":1,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}`, h.seq, h.seq*10+2, h.seq*10+3, agentName),
+				fmt.Sprintf(`{"id":%q,"type":"user","time":{"created":%d},"text":%q}`, anchor, h.seq*10+1, text),
+			}, h.transcript[sid]...)
+			fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":%d}}}`, anchor, sid, h.seq*10+1)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && action == "message":
+			fmt.Fprintf(w, `{"data":[%s],"cursor":{"previous":null,"next":null}}`, strings.Join(h.transcript[sid], ","))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/") && action == "":
+			h.deletedSess = append(h.deletedSess, sid)
 			if h.deleteStatus != 0 {
 				w.WriteHeader(h.deleteStatus)
+				if h.deleteStatus == http.StatusNotFound {
+					// The 2.x typed miss (already gone).
+					_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"not found"}`))
+				}
 				return
 			}
 			if h.failDeletes {
@@ -169,7 +199,7 @@ func (h *dedupeHarness) messageIDs() []string {
 	defer h.mu.Unlock()
 	out := make([]string, len(h.messages))
 	for i, m := range h.messages {
-		if id, ok := m.body["messageID"].(string); ok {
+		if id, ok := m.body["id"].(string); ok {
 			out[i] = id
 		}
 	}
@@ -204,7 +234,7 @@ func (h *dedupeHarness) deletes() []string {
 	return out
 }
 
-// created reports how many POST /session creates the harness served.
+// created reports how many POST /api/session creates the harness served.
 func (h *dedupeHarness) created() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -220,7 +250,7 @@ func (h *dedupeHarness) acceptedMessages() []dedupeHarnessMessage {
 	return out
 }
 
-// agentListReads counts GET /agent probes the harness served.
+// agentListReads counts GET /api/agent probes the harness served.
 func (h *dedupeHarness) agentListReads() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -287,19 +317,15 @@ func TestExecAgentNode_DedupeKeyGolden(t *testing.T) {
 	// the production code under test.
 	require.Equal(t, "msg_wf_wf-1_n1_run-1-5a812c0d", ids[0])
 
-	// The keyed body carries exactly the fields the harness expects:
-	// messageID (the dedupe key), agentID, parts.
+	// The keyed body carries exactly the fields the 2.x prompt expects:
+	// id (the dedupe key — the inbox's idempotency id), text, delivery;
+	// the agent rides the session-agent route (the 2.x routing).
 	var body map[string]any
 	require.NoError(t, json.Unmarshal([]byte(h.rawBodies()[0]), &body))
 	require.Len(t, body, 3)
-	require.Equal(t, "build", body["agentID"])
-	parts, ok := body["parts"].([]any)
-	require.True(t, ok, "parts must be an array: %v", body["parts"])
-	require.Len(t, parts, 1)
-	part, ok := parts[0].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "text", part["type"])
-	require.Equal(t, "summarize kv", part["text"])
+	require.Equal(t, "summarize kv", body["text"])
+	require.Equal(t, "steer", body["delivery"])
+	require.Equal(t, "build", h.acceptedMessages()[0].agent, "the turn is routed to the spec's agent")
 }
 
 // TestExecAgentNode_RetryRepostsSameKey is the #1327 core regression:
@@ -342,7 +368,7 @@ func TestExecAgentNode_DistinctRunsGetDistinctKeys(t *testing.T) {
 
 // TestExecAgentNode_NoIdentityStaysKeyless pins the mixed-fleet compat
 // shape: a dispatch from an older API server (no workflowId/runId)
-// must POST the exact pre-#1327 keyless body — no messageID field.
+// must POST the exact pre-#1327 keyless body — no id field.
 func TestExecAgentNode_NoIdentityStaysKeyless(t *testing.T) {
 	h := newDedupeHarness(t)
 	pointAgentAddrAt(t, h.srv.URL)
@@ -354,9 +380,9 @@ func TestExecAgentNode_NoIdentityStaysKeyless(t *testing.T) {
 	require.Len(t, raws, 1)
 	var body map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raws[0]), &body))
-	require.NotContains(t, body, "messageID", "identity-less dispatch must stay keyless")
-	require.Equal(t, "build", body["agentID"])
-	require.Contains(t, body, "parts")
+	require.NotContains(t, body, "id", "identity-less dispatch must stay keyless")
+	require.Equal(t, "build", h.acceptedMessages()[0].agent)
+	require.Contains(t, body, "text")
 }
 
 // TestExecAgentNode_PartialIdentityStaysKeyless: one identity component
@@ -379,7 +405,7 @@ func TestExecAgentNode_PartialIdentityStaysKeyless(t *testing.T) {
 			require.Len(t, raws, 1)
 			var body map[string]any
 			require.NoError(t, json.Unmarshal([]byte(raws[0]), &body))
-			require.NotContains(t, body, "messageID", "partial identity must stay keyless")
+			require.NotContains(t, body, "id", "partial identity must stay keyless")
 		})
 	}
 }

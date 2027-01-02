@@ -235,15 +235,12 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 	// (1.x floor: the mixed-fleet posture; 2.x: the /api/* routes).
 	// Restored at cleanup so same-process legs (the V1-only #1722 repro)
 	// never inherit this test's verdict.
-	prevGen := agentdServerGeneration.Load()
-	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
-	agentdServerGeneration.Store(srv.ResolvedGeneration())
+	require.True(t, srv.ResolvedGeneration(), "opencode 1.x is unsupported — the booted binary must answer as 2.x")
 
 	// StartIntegrationServer already waits for /global/health. The
 	// client carries the resolved generation pin (the pod wiring's
 	// WithServerGeneration-from-the-latch shape).
-	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword,
-		opencode.WithServerGeneration(agentdServerGeneration.Load())), toolResults, provider
+	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider
 }
 
 // TestOriginE2E_RealHarnessRealAgentd — the full production chain.

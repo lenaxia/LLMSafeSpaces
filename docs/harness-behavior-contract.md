@@ -72,7 +72,7 @@ The harness vocabulary is the ONE registry (`pkg/agent/harness_registry.go` — 
 | Harness | Runtime shape (the adapter's supervision burden) | Delivery shape (the adapter's translation) | Settle witness (what the adapter reads) | Compaction translation |
 |---|---|---|---|---|
 | **pi** (`pkg/agent/pi`) | one child process per live session (`pi --mode rpc`), supervised; transcript is the durable `.jsonl` witness | prompt write → subscribe → settle; queued input persists at the NEXT turn boundary | `agent_settled` is the ONLY idle transition (`agent_end` is not completion — retries resume) | synchronous summarization RPC (the response arrives only after the summarization LLM turn); busy sessions answer `scheduled` (the boundary watcher fires at the turn's end) |
-| **opencode** (`pkg/agent/opencode`) | ONE multi-session server process; sessions are records (they survive the process) | V1 synchronous POST (`/session/:id/message` returns the finished message); the V2 queue route is DEAD on the 1.18.x floor (#755, CLOSED SEV1 — and #1959's root cause) | the synchronous response / `session.updated` SSE stream | the summarize route queues server-side and completes at the turn boundary (the promise keeps itself) |
+| **opencode** (`pkg/agent/opencode`) | ONE multi-session server process; sessions are records (they survive the process) | inbox admission (`POST /api/session/:id/prompt` returns the admitted item; opencode 2.x only — 1.x is refused at boot) | the message store's terminal turn record / the `/api/event` stream | the compact route queues server-side and completes at the turn boundary (the promise keeps itself) |
 
 The guarantee the directive demands: **consistent behavior for all harnesses AT THE INTERFACE**. The legs differ deliberately in HOW they satisfy it — those differences are exactly the §1.3 registry's entries, and NOTHING else. The contract holds the SAME behaviors against both.
 
@@ -353,7 +353,7 @@ Both wiring proofs run through ONE reusable harness (`credential_gate_probe_test
 
 **Adapter translation witnesses.** pi: the FILE surface (the durable `.jsonl` — never a one-shot RPC page; the read-turn-tail classifier consumes the walked tail). opencode: the paged history walk to the empty page (the `verifydelivery` cursor walk).
 
-**Existing pins:** the pagination/cursor-walk pins (`api/internal/handlers/proxy_history_pagination_test.go`, `api/internal/handlers/paginate_contract_history_test.go`, the opencode verify-delivery cursor walk `pkg/agent/opencode/verifydelivery_test.go`), the delivery-oracle completeness pins, `CountMessages`-on-the-interface (the #1127 lesson). **Completing suites:** B4's chain supplies the large-session fixture for the L3 arms.
+**Existing pins:** the pagination/cursor-walk pins (`api/internal/handlers/proxy_history_pagination_test.go`, `api/internal/handlers/paginate_contract_history_test.go`, the opencode 2.x paged history walk `pkg/agent/opencode/adapter_v2_remaining_test.go` `TestAdapterV2Arms_GetHistory_Paged`), `CountMessages`-on-the-interface (the #1127 lesson). **Completing suites:** B4's chain supplies the large-session fixture for the L3 arms.
 
 ### 2.9 The render seam (L4): the per-behavior arms
 

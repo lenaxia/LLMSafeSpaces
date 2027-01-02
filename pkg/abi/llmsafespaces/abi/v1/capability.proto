@@ -14,7 +14,7 @@ option go_package = "github.com/lenaxia/llmsafespaces/pkg/abi/v1;abi";
 
 // Provenance is the 0054 provenance predicate relocated into the report
 // (M4): only PLATFORM_PINNED pods with the state-authority surface may arm
-// AGENTD_STATE_AUTHORITY; the wiring rejects the rest.
+// the agentd delivery terminus; the wiring rejects the rest.
 enum Provenance {
   PROVENANCE_UNSPECIFIED = 0;
   PROVENANCE_PLATFORM_PINNED = 1;

@@ -4,10 +4,8 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,24 +32,9 @@ func TestE2E_MessageHistory_PaginationFullWalk(t *testing.T) {
 	const total = 84
 	const pageSize = 50
 
-	// Build the upstream fixture once; reuse across the two requests
-	// the test will make.
-	upstream := buildHistoryFixture(total)
-
-	// Ported to the adapter harness (#828 batch 2): GetHistory is
-	// adapter-only; the fixture serves opencode-shaped JSON the adapter
-	// parses into contract messages. The cursor contract is unchanged.
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The API owns pagination semantics: `before` is NEVER forwarded
-		// to the agent. `limit` IS forwarded on the first-page native
-		// fetch (#971 — GetHistoryPage's agent-side pagination); the
-		// cursor itself stays API-owned.
-		assert.NotContains(t, r.URL.RawQuery, "before=")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(upstream))
-	}))
-	defer backend.Close()
+	// The fake opencode 2.x store serves the session; the adapter walks
+	// its cursored message route and the API owns the contract cursor.
+	backend, store := newV2StoreBackend(t, buildHistoryFixture(total))
 	env := newE2EEnv(t, backend)
 
 	// ---- Page 1: GET .../message?limit=50 ----
@@ -88,6 +71,12 @@ func TestE2E_MessageHistory_PaginationFullWalk(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("msg_%04d", i), combined[i],
 			"chronological reconstruction must equal the original upstream order")
 	}
+
+	// The API owns pagination semantics: `before` is NEVER forwarded to
+	// the agent (the adapter pages the store with its own cursor).
+	for _, q := range store.hits() {
+		assert.NotContains(t, q, "before=")
+	}
 }
 
 // TestE2E_MessageHistory_FirstMessagePresent specifically guards the
@@ -95,13 +84,7 @@ func TestE2E_MessageHistory_PaginationFullWalk(t *testing.T) {
 // be reachable. Before the fix, the frontend stalled on page 1 (the
 // last 50 messages) and msg_0000 was effectively orphaned.
 func TestE2E_MessageHistory_FirstMessagePresent(t *testing.T) {
-	upstream := buildHistoryFixture(84)
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(upstream))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(84))
 	env := newE2EEnv(t, backend)
 
 	// Walk all the way back to the start.
@@ -130,6 +113,5 @@ func TestE2E_MessageHistory_FirstMessagePresent(t *testing.T) {
 
 	// THE bug-replication assertion: the FIRST user message is the oldest
 	// (index 0) — it must be the very first element after a full back-walk.
-	require.NoError(t, json.Unmarshal([]byte(upstream), &[]json.RawMessage{}))
 	assert.Equal(t, "msg_0000", seen[0], "the original first user message must be reachable")
 }

@@ -218,11 +218,6 @@ func attemptOf(n int) uint32 {
 	return uint32(n) //nolint:gosec // G115: bounded by retry policy
 }
 
-func isAmbiguous(err error) bool {
-	_, ok := err.(*outbox.AmbiguousError)
-	return ok
-}
-
 // The Connect-protocol JSON transport (unary POST + response envelope),
 // matching what the generated clients emit — kept dependency-light here so
 // the deliverer has zero generated-code coupling in the API binary path.
@@ -336,14 +331,4 @@ func pollToCompletion(ctx context.Context, hc *http.Client, base, pw, entryID st
 		case <-time.After(every):
 		}
 	}
-}
-
-// ValidateDeliveryFlags enforces the M4 flag matrix at wiring time (D4:
-// single regime — the illegal combination is a boot error, never a
-// supported dual-delivery mode).
-func ValidateDeliveryFlags(stateAuthority, v2Delivery bool) error {
-	if stateAuthority && !v2Delivery {
-		return fmt.Errorf("AGENTD_STATE_AUTHORITY requires OPENCODE_V2_DELIVERY (design 0055 M4: authority-on with V2-off is an illegal combination — single delivery regime)")
-	}
-	return nil
 }

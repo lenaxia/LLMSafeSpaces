@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -450,7 +451,11 @@ func (c *Client) MessagesV2(ctx context.Context, sessionID string) ([]V2Message,
 }
 
 // postModel sets the session's default model (POST /api/session/:sid/model,
-// body {"model": <Model.Ref>} in the capability-selected wire shape).
+// body {"model": <Model.Ref>} in the capability-selected wire shape). A
+// typed 2.x not-found answer (classifyV2Error's verdict) declares
+// agent.SessionNotFoundError — the route is session-addressed, so a
+// mistyped id must classify gone (#2190) on every arm that sets the
+// model first (send, summarize, set-model).
 func (c *Client) postModel(ctx context.Context, sessionID string, wire any) error {
 	payload, err := json.Marshal(map[string]any{"model": wire})
 	if err != nil {
@@ -470,7 +475,12 @@ func (c *Client) postModel(ctx context.Context, sessionID string, wire any) erro
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%w: POST /api/session/%s/model returned %d: %s", agent.ErrHTTPStatus, sessionID, resp.StatusCode, string(errBody))
+		err := fmt.Errorf("%w: POST /api/session/%s/model returned %d: %s", agent.ErrHTTPStatus, sessionID, resp.StatusCode, string(errBody))
+		var snf *agent.SessionNotFoundError
+		if errors.As(classifyV2Error("", resp.StatusCode, errBody), &snf) {
+			return &agent.SessionNotFoundError{Err: err}
+		}
+		return err
 	}
 	return nil
 }

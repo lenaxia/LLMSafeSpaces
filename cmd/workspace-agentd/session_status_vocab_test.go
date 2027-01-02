@@ -50,7 +50,9 @@ import (
 // observation: the abort's clear burst is session.error THEN
 // session.status idle, so error is pre-idle, not post-turn), and
 // compacting (a compaction turn is a turn) all mean a turn is in
-// flight. A value the table does not know is never busy evidence.
+// flight. "running" is the 2.x active map's presence word (GET
+// /api/session/active entries; the seam renders it verbatim). A value
+// the table does not know is never busy evidence.
 var d9Expected = []struct {
 	status   string
 	liveTurn bool
@@ -59,6 +61,7 @@ var d9Expected = []struct {
 	{"retry", true},
 	{"error", true},
 	{"compacting", true},
+	{"running", true},
 	{"idle", false},
 	{"wire-drift-unknown", false},
 }
@@ -72,15 +75,22 @@ var d9Expected = []struct {
 // publication) — no leg reads the shared table directly, so a surface
 // that stops consuming the table fails here even if the table itself
 // stays correct.
+//
+// The 2.x opencode wire is presence-only (absence = idle): the idle row
+// is served ABSENT, every other row PRESENT carrying its word. The
+// unknown-word row is pinned on the raw-word surfaces only (the presence
+// row and the table): the statusz floor reads presence alone, so an
+// unknown word that is present on the active map is a live turn there.
 func TestPin_D9_OneBusyAnswerPerStatusValue(t *testing.T) {
 	for _, tc := range d9Expected {
 		t.Run(tc.status, func(t *testing.T) {
-			floor := d9StatuszFloorAnswer(t, tc.status)
-			metadata := d9SessionMetadataBusyAnswer(t, tc.status)
 			presenceBusy := d9PresenceRowAnswer(t, tc.status) == sessionstate.PresenceStateMidTurn
-
-			assert.Equal(t, tc.liveTurn, floor,
-				"P-D9 statusz registry floor: %q must answer live-turn=%v", tc.status, tc.liveTurn)
+			if tc.status != "wire-drift-unknown" {
+				floor := d9StatuszFloorAnswer(t, tc.status)
+				assert.Equal(t, tc.liveTurn, floor,
+					"P-D9 statusz registry floor: %q must answer live-turn=%v", tc.status, tc.liveTurn)
+			}
+			metadata := d9SessionMetadataBusyAnswer(t, tc.status)
 			assert.Equal(t, tc.liveTurn, metadata,
 				"P-D9 MCP session_metadata busy: %q must answer live-turn=%v", tc.status, tc.liveTurn)
 			assert.Equal(t, tc.liveTurn, presenceBusy,
@@ -101,14 +111,14 @@ func TestPin_D9_OneBusyAnswerPerStatusValue(t *testing.T) {
 // session is live while mcpCompact compacts it inline against a
 // tearing-down turn) can no longer return silently.
 func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
-	for _, st := range []string{"busy", "retry", "error", "compacting"} {
+	for _, st := range []string{"busy", "retry", "error", "compacting", "running"} {
 		t.Run(st, func(t *testing.T) {
 			f := newFakeAgent()
 			s1 := f.newSession("d9-" + st)
 			caller := f.newSession("caller")
 			withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/session/status" {
-					fmt.Fprintf(w, `{"%s":{"type":%q}}`, s1, st)
+				if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+					fmt.Fprintf(w, `{"data":{"%s":{"type":%q}}}`, s1, st)
 					return
 				}
 				f.handler(t)(w, r)
@@ -187,15 +197,20 @@ func d9StatuszFloorAnswer(t *testing.T, status string) bool {
 }
 
 // d9SessionMetadataBusyAnswer drives the real mcpSessionMetadata tool
-// against the fake harness with the status under test served from
-// /session/status — the tool's busy field is the MCP surface's answer.
+// against the fake harness with the status under test served on the 2.x
+// active map (GET /api/session/active; "idle" = absent) — the tool's
+// busy field is the MCP surface's answer.
 func d9SessionMetadataBusyAnswer(t *testing.T, status string) bool {
 	t.Helper()
 	f := newFakeAgent()
 	s1 := f.newSession("d9")
 	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/session/status" {
-			fmt.Fprintf(w, `{"%s":{"type":%q}}`, s1, status)
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			if status == "idle" {
+				_, _ = w.Write([]byte(`{"data":{}}`))
+				return
+			}
+			fmt.Fprintf(w, `{"data":{"%s":{"type":%q}}}`, s1, status)
 			return
 		}
 		f.handler(t)(w, r)

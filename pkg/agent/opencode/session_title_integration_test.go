@@ -161,7 +161,7 @@ func TestV2SessionTitle_UntitledCreateGetsGeneratedTitle(t *testing.T) {
 	// A generous HTTP timeout: the binary's first prompt boots the
 	// project's location services before it answers (observed >10s, the
 	// client default, on a loaded shared node).
-	c := NewClient(srv.IntegrationBaseURL(), "test-password", nil, WithServerGeneration(true),
+	c := NewClient(srv.IntegrationBaseURL(), "test-password", nil,
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
 
@@ -324,7 +324,7 @@ func TestV2SessionParent_SubagentChildCarriesParentLink(t *testing.T) {
 	}`, titleMockPort)
 	srv := StartIntegrationServer(t, 40976, configJSON)
 	base := srv.IntegrationBaseURL()
-	c := NewClient(base, "test-password", nil, WithServerGeneration(true),
+	c := NewClient(base, "test-password", nil,
 		WithHTTPClient(&http.Client{Timeout: 60 * time.Second}))
 	ctx := context.Background()
 	caps, err := c.Capabilities(ctx)

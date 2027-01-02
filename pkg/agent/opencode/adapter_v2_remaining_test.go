@@ -7,17 +7,10 @@ package opencode
 // verbs' generation-dispatched V2 arms (the remaining-verbs story).
 // The gate (pin_gate_test.go, full-surface since #2269) proves every
 // verb SURVIVES a 2.x server; these pins prove the WIRE each ported
-// verb speaks — route, payload, and response mapping — plus the V1
-// byte-identity half of the story's contract:
-//
-//   - every V2 arm is reached through the REAL dispatch (the adapter
-//     resolves via resolveWorkspaceClient → the /api/info body-read
-//     probe pins the client 2.x — no hand-pinned construction), so
-//     what is under test is the production path exactly;
-//   - the V1 path for 1.x pods is BYTE-IDENTICAL to the pre-port
-//     posture (TestAdapterV1Path_RemainingVerbs): same routes, same
-//     order, same bodies, with the ONE generation probe at the resolve
-//     and nothing else added (the rollback state unaffected).
+// verb speaks — route, payload, and response mapping. Every V2 arm is
+// reached through the REAL resolve (resolveWorkspaceClient → the
+// /api/info body-read generation gate), so what is under test is the
+// production path exactly.
 //
 // The fixture (v2WireFake) and its discipline are
 // adapter_v2_arms_test.go's.
@@ -49,9 +42,8 @@ const (
 )
 
 // registerAskRoutes arms the fake with the 2.x pending-ask surface:
-// the global form + permission lists (session ses_v2), the
-// session-scoped reply/cancel routes, and the 1.x dialect's V1
-// ask-surface twins (the rollback wire).
+// the global form + permission lists (session ses_v2) and the
+// session-scoped reply/cancel routes.
 func registerAskRoutes(f *v2WireFake) {
 	f.respond["GET /api/form"] = func(w http.ResponseWriter, _ string) {
 		writeJSON(w, http.StatusOK, `{"location":{"directory":"/ws"},"data":[`+
@@ -73,23 +65,6 @@ func registerAskRoutes(f *v2WireFake) {
 	}
 	f.respond["POST /api/session/ses_v2/permission/"+armPermissionID+"/reply"] = func(w http.ResponseWriter, _ string) {
 		w.WriteHeader(http.StatusNoContent)
-	}
-	// The 1.x dialect's ask-surface wire (V1 shapes: bare arrays, the
-	// que_ prefix, the sessionless reply/reject routes).
-	f.respond["GET /question"] = func(w http.ResponseWriter, _ string) {
-		writeJSON(w, http.StatusOK, `[{"id":"que_1","sessionID":"ses_v1","questions":[{"question":"Pick?","header":"Pick","options":[{"label":"Yes","description":""}]}]}]`)
-	}
-	f.respond["GET /permission"] = func(w http.ResponseWriter, _ string) {
-		writeJSON(w, http.StatusOK, `[{"id":"per_1","sessionID":"ses_v1","permission":"bash","patterns":["**"]}]`)
-	}
-	f.respond["POST /question/que_1/reply"] = func(w http.ResponseWriter, _ string) {
-		w.WriteHeader(http.StatusOK)
-	}
-	f.respond["POST /question/que_1/reject"] = func(w http.ResponseWriter, _ string) {
-		w.WriteHeader(http.StatusOK)
-	}
-	f.respond["POST /permission/per_1/reply"] = func(w http.ResponseWriter, _ string) {
-		w.WriteHeader(http.StatusOK)
 	}
 }
 
@@ -365,32 +340,6 @@ func TestAdapterV2Arms_RejectInput(t *testing.T) {
 			{http.MethodPost, "/api/session/ses_v2/permission/req_plain/reply", `{"decision":"reject"}`},
 		}, f.wire())
 	})
-}
-
-// TestAdapterV2Arms_VerifyDelivery pins the delivery oracle's 2.x
-// store read: GET /api/session/:id/message (the V2 store), the user
-// anchor matching ⇒ delivered, everything older than the window ⇒
-// definitively absent.
-func TestAdapterV2Arms_VerifyDelivery(t *testing.T) {
-	f := newV2WireFake(t, true)
-	a := adapterAt(t, f)
-	ctx := context.Background()
-	delivered, definitive, err := a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.True(t, delivered, "the anchor user message 'hello' is in the V2 store")
-	assert.True(t, definitive)
-	// The newest exchange (msg_a, created=2) precedes the window start
-	// at UnixMilli(4): absence is definitive, delivered=false.
-	delivered, definitive, err = a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(4).Add(2*time.Minute+time.Second))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.True(t, definitive, "everything in the store predates the window — absence is proven")
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-	}, f.wire())
 }
 
 // TestAdapterV2Arms_Stream pins the SSE arm: the subscription lands
@@ -674,136 +623,6 @@ func TestClientV2Arms_ListModels(t *testing.T) {
 	assert.Equal(t, []string{"prov2"}, cat.Connected, "connected = the providers with enabled models")
 }
 
-// --- V1 byte-identity (the rollback state's wire) ------------------
-
-// TestAdapterV1Path_RemainingVerbs pins the rollback state's wire for
-// the #2269 verbs on a 1.x pod: story 1's ONE generation probe at the
-// resolve, then the V1 routes in the pre-port order and byte shape —
-// NOTHING added by the 2.x arms (the five story-2 verbs' equivalent
-// is TestAdapterV1Path_ByteIdentical).
-func TestAdapterV1Path_RemainingVerbs(t *testing.T) {
-	f := newV2WireFake(t, false)
-	registerAskRoutes(f)
-	f.respond["PATCH /session/ses_v1"] = func(w http.ResponseWriter, _ string) {
-		w.WriteHeader(http.StatusOK)
-	}
-	f.respond["DELETE /session/ses_v1"] = func(w http.ResponseWriter, _ string) {
-		w.WriteHeader(http.StatusOK)
-	}
-	f.respond["GET /session/ses_v1/message"] = func(w http.ResponseWriter, _ string) {
-		// V1 store shape: a BARE array, newest-first, with the
-		// X-Next-Cursor header contract (absent = exhausted).
-		writeJSON(w, http.StatusOK, `[{"id":"m1","info":{"role":"user","time":{"created":1700000000000}},"parts":[{"type":"text","text":"hello"}]}]`)
-	}
-	f.respond["GET /event"] = func(w http.ResponseWriter, _ string) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"id\":\"e1\",\"type\":\"session.status\",\"properties\":{\"sessionID\":\"ses_v1\",\"status\":{\"type\":\"idle\"}}}\n\n"))
-	}
-	a := adapterAt(t, f)
-	ctx := context.Background()
-
-	t.Run("RenameSession", func(t *testing.T) {
-		before := len(f.wire())
-		require.NoError(t, a.RenameSession(ctx, "u-1", "ws-1", "ses_v1", "t1"))
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodPatch, "/session/ses_v1", `{"title":"t1"}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("DeleteSession", func(t *testing.T) {
-		before := len(f.wire())
-		require.NoError(t, a.DeleteSession(ctx, "u-1", "ws-1", "ses_v1"))
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodDelete, "/session/ses_v1", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("CountMessages", func(t *testing.T) {
-		before := len(f.wire())
-		n, err := a.CountMessages(ctx, "u-1", "ws-1", "ses_v1")
-		require.NoError(t, err)
-		assert.Equal(t, 1, n)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session/ses_v1/message?limit=500", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("ListPending", func(t *testing.T) {
-		before := len(f.wire())
-		pending, err := a.ListPending(ctx, "u-1", "ws-1", "ses_v1")
-		require.NoError(t, err)
-		require.Len(t, pending, 2)
-		assert.Equal(t, "que_1", pending[0].ID)
-		assert.Equal(t, "per_1", pending[1].ID)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/question", ""},
-			{http.MethodGet, "/permission", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("AnswerQuestion", func(t *testing.T) {
-		before := len(f.wire())
-		require.NoError(t, a.AnswerQuestion(ctx, "u-1", "ws-1", "que_1", [][]string{{"Yes"}}))
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodPost, "/question/que_1/reply", `{"answers":[["Yes"]]}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("ReplyPermission", func(t *testing.T) {
-		before := len(f.wire())
-		require.NoError(t, a.ReplyPermission(ctx, "u-1", "ws-1", "per_1", "once", "m"))
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodPost, "/permission/per_1/reply", `{"message":"m","reply":"once"}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("RejectInput", func(t *testing.T) {
-		before := len(f.wire())
-		require.NoError(t, a.RejectInput(ctx, "u-1", "ws-1", "que_1"))
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodPost, "/question/que_1/reject", `{}`},
-		}, f.wire()[before:])
-	})
-
-	t.Run("Stream", func(t *testing.T) {
-		before := len(f.wire())
-		ch, err := a.Stream(ctx, "u-1", "ws-1", "ses_v1")
-		require.NoError(t, err)
-		timeout := time.After(5 * time.Second)
-		select {
-		case evt, ok := <-ch:
-			require.True(t, ok)
-			assert.Equal(t, session.EventSessionStatus, evt.Type)
-			assert.Equal(t, session.StatusIdle, evt.Status)
-		case <-timeout:
-			t.Fatal("the V1 stream did not deliver its frame within 5s")
-		}
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/event", ""},
-		}, f.wire()[before:])
-	})
-
-	t.Run("VerifyDelivery", func(t *testing.T) {
-		before := len(f.wire())
-		delivered, definitive, err := a.VerifyDelivery(ctx, "u-1", "ws-1", "ses_v1", "hello", time.UnixMilli(0))
-		require.NoError(t, err)
-		assert.True(t, delivered)
-		assert.True(t, definitive)
-		assert.Equal(t, []wireRecord{
-			probeRecord,
-			{http.MethodGet, "/session/ses_v1/message?limit=500", ""},
-		}, f.wire()[before:])
-	})
-}
-
 // TestSessionMessagesRawV2_ClampsToRouteLimit pins the seam's wire
 // legality: the 2.x message route validates limit ≤ 200 (typed 400
 // above — the 0.44.36 evidence: the count walk's V1-era 500 page
@@ -824,7 +643,7 @@ func TestSessionMessagesRawV2_ClampsToRouteLimit(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":null}}`)
 		},
 	}
-	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client())).withServerGeneration(true)
+	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client()))
 	raw, next, err := c.sessionMessagesRawV2(context.Background(), "ses_v2", 500, "")
 	require.NoError(t, err, "the seam must clamp the V1-era 500 to the route's 200 hard max — the 0.44.36 count walk 400'd every page")
 	require.NotEmpty(t, raw)
@@ -889,54 +708,6 @@ func TestAdapterV2Arms_GetHistory_Paged(t *testing.T) {
 	}, f2.wire(), "two pages collect ≥ limit rows — the walk stops there (page 3 is not needed)")
 }
 
-// TestAdapterV2Arms_VerifyDelivery_Paged pins the delivery oracle's
-// paged walk: the anchor sits on the SECOND page (a delivery burst
-// pushed it past the first page — the one-shot read would have
-// falsely proven absence and re-sent), and the floor-crossing
-// shortcut ends the walk after ONE page when the whole page predates
-// the send window.
-func TestAdapterV2Arms_VerifyDelivery_Paged(t *testing.T) {
-	paging := func(w http.ResponseWriter, q url.Values, _ string) {
-		switch q.Get("cursor") {
-		case "":
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m5","type":"assistant","time":{"created":5}},{"id":"m4","type":"assistant","time":{"created":4}}],"cursor":{"next":"c1"}}`)
-		case "c1":
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_hello","type":"user","time":{"created":2},"text":"hello"},{"id":"m1","type":"assistant","time":{"created":1}}],"cursor":{"next":null}}`)
-		}
-	}
-	f := newV2WireFake(t, true)
-	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": paging,
-	}
-	a := adapterAt(t, f)
-	// The anchor is on page 2: the walk must page to find it.
-	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.True(t, delivered, "the anchor on the second page must verify as delivered")
-	assert.True(t, definitive)
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
-	}, f.wire(), "the oracle pages past the first page to reach the in-window anchor")
-
-	// The whole first page predates the window: absence is proven
-	// after ONE page — the walk does not page further.
-	f2 := newV2WireFake(t, true)
-	f2.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": paging,
-	}
-	a2 := adapterAt(t, f2)
-	delivered, definitive, err = a2.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(4).Add(2*time.Minute+time.Second))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.True(t, definitive, "the page's oldest row predates the window — absence is proven without paging on")
-	assert.Equal(t, []wireRecord{
-		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
-	}, f2.wire(), "the floor-crossing ends the walk after the first page")
-}
-
 // TestSessionMessagesRawV2_PreservesOpaqueCursor pins the cursor's
 // round-trip: the 2.x cursor is OPAQUE (the OpenAPI marks it a bare
 // string — no charset guarantee), and cursor-following is load-bearing
@@ -952,7 +723,7 @@ func TestSessionMessagesRawV2_PreservesOpaqueCursor(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":null}}`)
 		},
 	}
-	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client())).withServerGeneration(true)
+	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client()))
 	const opaque = "eyJpZCI6Im1zZ19vYm8rMTIzJmlkPTQmJSM/NTYiLCJvcmRlciI6ImRlc2MifQ"
 	_, _, err := c.sessionMessagesRawV2(context.Background(), "ses_v2", 20, opaque)
 	require.NoError(t, err)
@@ -992,23 +763,4 @@ func TestAdapterV2Arms_CountMessages_Ceiling(t *testing.T) {
 	n, err := a.CountMessages(context.Background(), "u-1", "ws-1", "ses_v2")
 	require.ErrorIs(t, err, agent.ErrMessageCountTruncated, "the budget exhaustion is the #1481 floor verdict, never a silent undercount")
 	assert.Equal(t, 100, n, "one row per page across the 100-page budget — the floor the caller may keep")
-}
-
-// TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive pins the 2.x
-// delivery oracle's budget verdict: an always-continuing in-window
-// store ends INCONCLUSIVE (delivered=false, definitive=false) — never
-// a guessed absence (a false definitive would re-send and duplicate
-// the message, #987/#2275).
-func TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive(t *testing.T) {
-	f := newV2WireFake(t, true)
-	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
-		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
-			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
-		},
-	}
-	a := adapterAt(t, f)
-	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
-	require.NoError(t, err)
-	assert.False(t, delivered)
-	assert.False(t, definitive, "budget exhaustion is inconclusive — a guessed absence re-sends and duplicates")
 }

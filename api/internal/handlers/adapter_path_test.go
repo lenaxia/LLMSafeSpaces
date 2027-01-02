@@ -152,45 +152,6 @@ func TestRunParentBackfill_Adapter_Error_ClearsBackfillGate(t *testing.T) {
 		"adapter error must clear the backfill gate so a retry can fire")
 }
 
-// --- autoApprovePermission via adapter (flag-off regime) ---
-//
-// S1 (#1302): under flag-off the headless auto-approve uses the typed
-// adapter method (ReplyPermission, the PermissionReply path) — never the
-// legacy Resolve probe.
-
-func TestAutoApprovePermission_Adapter_HappyPath(t *testing.T) {
-	h := newProxyHandlerForAdapterTest(t)
-	replied := false
-	h.adapter = &mockAdapter{
-		replyPermissionFn: func(_ context.Context, _, _, rid, reply, message string) error {
-			replied = true
-			assert.Equal(t, "per_1", rid)
-			assert.Equal(t, "always", reply)
-			assert.Equal(t, "", message)
-			return nil
-		},
-	}
-
-	h.autoApprovePermission("ws-1", "per_1")
-	assert.True(t, replied, "adapter.ReplyPermission must be called (the typed PermissionReply path)")
-	// The never-Resolve half of the pin is structural: Adapter.Resolve is
-	// DELETED from the interface (zero production callers after the S1
-	// migration) — no caller can reach a legacy probe.
-}
-
-func TestAutoApprovePermission_Adapter_Error_NoPanic(t *testing.T) {
-	h := newProxyHandlerForAdapterTest(t)
-	h.adapter = &mockAdapter{
-		replyPermissionFn: func(_ context.Context, _, _, _, _, _ string) error {
-			return fmt.Errorf("network error")
-		},
-	}
-
-	assert.NotPanics(t, func() {
-		h.autoApprovePermission("ws-1", "per_1")
-	})
-}
-
 // --- emitPendingInputRequests via adapter ---
 //
 // emitPendingInputRequests publishes SSE events via userBroker. Tests
@@ -412,6 +373,7 @@ func newProxyHandlerForAdapterTest(t *testing.T) *ProxyHandler {
 
 	h, err := NewProxyHandler(k8sMock, &testLogger{}, "default", nil, newLenientMockAdapter())
 	require.NoError(t, err)
+	bridgeActToMock(t, h)
 	return h
 }
 
@@ -920,56 +882,6 @@ func TestSendPromptAsync_AdapterPath_SessionNotFound_ReturnsTyped410(t *testing.
 	h.SendPromptAsync(c)
 	assert.Equal(t, http.StatusGone, w.Code,
 		"a definitively-absent target answers the typed gone surface, not the raw 502 (#1889 F2)")
-}
-
-// TestE2E_Adapter_SendPromptAsync_UsesV1SendNotV2Queue is the regression
-// test for #755 (messages disappear). SendPromptAsync must use V1
-// synchronous POST /session/:id/message, NOT the V2 queue endpoint
-// POST /api/session/:id/prompt. On opencode 1.18.10 the V2 queue is
-// admitted but never drained — messages vanish.
-//
-// This test makes three positive assertions that all must hold:
-//  1. The V1 endpoint is hit exactly once.
-//  2. The V2 endpoint is NEVER hit.
-//  3. The HTTP response carries the contract-shaped assistant message
-//     (proving the synchronous Send return value flows back to the client).
-//
-// A revert to adapter.SendAsync (V2) would fail all three: V2 hit >0,
-// V1 hit ==0, and the response body would not contain the assistant
-// message ID returned by the V1 backend.
-func TestE2E_Adapter_SendPromptAsync_UsesV1SendNotV2Queue(t *testing.T) {
-	var v1Hits, v2Hits int
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message"):
-			v1Hits++
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"info":{"role":"assistant","id":"msg_v1_reply","time":{"created":1786400000000}},"parts":[{"type":"text","text":"V1 reply"}]}`))
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
-			v2Hits++
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"data":{"id":"msg_v2_admit","admittedSeq":1}}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(backend.Close)
-
-	env := newE2EEnv(t, backend)
-
-	body := strings.NewReader(`{"parts":[{"type":"text","text":"async hello"}]}`)
-	w := env.do(http.MethodPost, "/api/v1/workspaces/ws-1/sessions/ses_1/prompt", body)
-
-	require.Equal(t, http.StatusOK, w.Code, "SendPromptAsync must return 200 via synchronous Send (#755)")
-	assert.Equal(t, 1, v1Hits, "V1 POST /session/:id/message must be called exactly once")
-	assert.Equal(t, 0, v2Hits, "V2 POST /api/session/:id/prompt must NEVER be called (messages vanish, #755)")
-
-	var msg session.Message
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &msg), "response must be the contract-shaped assistant message")
-	assert.Equal(t, "msg_v1_reply", msg.ID, "response must carry the V1 assistant message ID, not a V2 admit receipt")
-	assert.Equal(t, session.MessageAssistant, msg.Type)
-	require.Len(t, msg.Parts, 1)
-	assert.Equal(t, "V1 reply", msg.Parts[0].Text)
 }
 
 // --- DeleteSession adapter path ---
@@ -1551,121 +1463,57 @@ func TestSendPromptAsync_ModelAxis_TailAccepted(t *testing.T) {
 
 // --- #971: native first-page history pagination ---
 
-// mkHistMsg builds one opencode-wire user message for the paged-history
-// fixtures.
-func mkHistMsg(i int) string {
-	return fmt.Sprintf(`{"info":{"id":"msg_%03d","role":"user","time":{"created":%d}},"parts":[{"type":"text","text":"m%d"}]}`, i, 1786400000000+int64(i)*1000, i)
+// mkHistRecords builds n opencode 2.x user records (chronological) for
+// the paged-history fixtures.
+func mkHistRecords(n int) []string {
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, v2UserRecord(fmt.Sprintf("msg_%03d", i), fmt.Sprintf("m%d", i), 1786400000000+int64(i)*1000))
+	}
+	return out
 }
 
 // TestE2E_GetHistory_FirstPage_UsesNativeLimit proves the session-load
-// hot path fetches ONLY the newest page from opencode (?limit=N) instead
-// of the full transcript (#971): a 120-message session serving limit=50
-// must hit ?limit=50 exactly, never the unbounded URL.
+// hot path fetches ONLY the newest page from opencode instead of
+// walking the full transcript (#971): a 300-message store (two native
+// 200-row pages) serving limit=50 must read exactly ONE store page.
 func TestE2E_GetHistory_FirstPage_UsesNativeLimit(t *testing.T) {
-	var mu sync.Mutex
-	fullHits, pagedHits := 0, 0
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.URL.Path == "/api/info" {
-			// The resolve seam's generation probe (generation.go):
-			// resolution traffic, not transcript traffic — uncounted by
-			// either bucket. The 1.18.x HTML shell is the live /api/info
-			// answer (this backend models a 1.x pod).
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
-			return
-		}
-		if r.URL.Query().Get("limit") != "" {
-			pagedHits++
-			// Native shape: limit=N returns the NEWEST N, ascending.
-			n := 120
-			lo := n - 50
-			if lo < 0 {
-				lo = 0
-			}
-			var b strings.Builder
-			b.WriteString("[")
-			for i := lo; i < n; i++ {
-				if i > lo {
-					b.WriteString(",")
-				}
-				b.WriteString(mkHistMsg(i))
-			}
-			b.WriteString("]")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(b.String()))
-			return
-		}
-		fullHits++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	t.Cleanup(backend.Close)
+	backend, store := newV2StoreBackend(t, mkHistRecords(300))
 	env := newE2EEnv(t, backend)
 
 	w := env.do(http.MethodGet, "/api/v1/workspaces/ws-1/sessions/ses_1/message?limit=50", nil)
 	require.Equal(t, http.StatusOK, w.Code)
 
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, 1, pagedHits, "first page must use the native ?limit fetch")
-	assert.Zero(t, fullHits, "first page must NOT fetch the full transcript (#971)")
+	hits := store.hits()
+	require.Len(t, hits, 1, "first page must read ONE native store page, never walk the full transcript (#971)")
+	assert.Contains(t, hits[0], "limit=", "the store read is a native limited page")
+	assert.NotContains(t, hits[0], "cursor=", "the first page starts at the newest record")
 
 	// The page is the newest 50, ascending; cursor = oldest of the page.
 	var page []map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 	require.Len(t, page, 50)
-	assert.Equal(t, "msg_070", page[0]["id"], "oldest of the newest-50 page")
-	assert.Equal(t, "msg_119", page[49]["id"], "newest message last")
-	assert.Equal(t, "msg_070", w.Header().Get("X-Next-Cursor"), "cursor points at the page's oldest for back-pagination")
+	assert.Equal(t, "msg_250", page[0]["id"], "oldest of the newest-50 page")
+	assert.Equal(t, "msg_299", page[49]["id"], "newest message last")
+	assert.Equal(t, "msg_250", w.Header().Get("X-Next-Cursor"), "cursor points at the page's oldest for back-pagination")
 }
 
-// TestE2E_GetHistory_BackPage_FallsBackToFull proves older pages (before
-// cursor present) keep the full-fetch path: opencode 1.18.10's cursor
-// params are unusable (verified live: before= 400s every shape; cursor=
-// ignored), so slicing the full list is the only correct back-pagination.
-func TestE2E_GetHistory_BackPage_FallsBackToFull(t *testing.T) {
-	var mu sync.Mutex
-	fullHits, pagedHits := 0, 0
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.URL.Path == "/api/info" {
-			// The resolve seam's generation probe: resolution traffic,
-			// not transcript traffic — uncounted by either bucket (the
-			// 1.18.x HTML shell answers it).
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
-			return
-		}
-		if r.URL.Query().Get("limit") != "" {
-			pagedHits++
-		} else {
-			fullHits++
-		}
-		var b strings.Builder
-		b.WriteString("[")
-		for i := 0; i < 120; i++ {
-			if i > 0 {
-				b.WriteString(",")
-			}
-			b.WriteString(mkHistMsg(i))
-		}
-		b.WriteString("]")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(b.String()))
-	}))
-	t.Cleanup(backend.Close)
+// TestE2E_GetHistory_BackPage_WalksFullStore proves older pages (before
+// cursor present) read the WHOLE transcript — the store's cursored walk
+// to its empty terminal page — and slice strictly older than the
+// cursor: the API-owned cursor is a message id, never forwarded.
+func TestE2E_GetHistory_BackPage_WalksFullStore(t *testing.T) {
+	backend, store := newV2StoreBackend(t, mkHistRecords(300))
 	env := newE2EEnv(t, backend)
 
 	w := env.do(http.MethodGet, "/api/v1/workspaces/ws-1/sessions/ses_1/message?limit=50&before=msg_070", nil)
 	require.Equal(t, http.StatusOK, w.Code)
 
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, 1, fullHits, "back page must fetch the full transcript (only correct back-pagination)")
-	assert.Zero(t, pagedHits)
+	hits := store.hits()
+	require.Len(t, hits, 3, "back page walks every store page to the empty terminal page (200 + 100 + 0 rows)")
+	for _, q := range hits {
+		assert.NotContains(t, q, "before=", "the API-owned cursor is never forwarded to the agent")
+	}
 
 	var page []map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
@@ -1678,21 +1526,7 @@ func TestE2E_GetHistory_BackPage_FallsBackToFull(t *testing.T) {
 // TestE2E_GetHistory_ShortSession_NoCursorHeader: when the native page
 // already holds the whole session there is nothing older — no cursor.
 func TestE2E_GetHistory_ShortSession_NoCursorHeader(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// limit=50 requested; serve all 10 (native shape handles it).
-		var b strings.Builder
-		b.WriteString("[")
-		for i := 0; i < 10; i++ {
-			if i > 0 {
-				b.WriteString(",")
-			}
-			b.WriteString(mkHistMsg(i))
-		}
-		b.WriteString("]")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(b.String()))
-	}))
-	t.Cleanup(backend.Close)
+	backend, _ := newV2StoreBackend(t, mkHistRecords(10))
 	env := newE2EEnv(t, backend)
 
 	w := env.do(http.MethodGet, "/api/v1/workspaces/ws-1/sessions/ses_1/message", nil)

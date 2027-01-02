@@ -11,10 +11,11 @@ name: opencode-version-bump
 # What it does (weekly + on demand):
 #   1. Reads the pinned version from runtimes/opencode/Dockerfile.
 #   2. Queries the latest anomalyco/opencode release.
-#   3. Refuses to bump into a KNOWN-BAD window (see SKIP_VERSIONS —
-#      e.g. v1.18.16–.18 break v1-format session databases, upstream
-#      #42444). Skipped windows are documented in the Dockerfile comment
-#      too; the workflow waits for the next release past the window.
+#   3. Refuses a target below opencode 2.x (1.x is unsupported — agentd
+#      refuses a 1.x binary at boot) and any KNOWN-BAD window (see
+#      SKIP_VERSIONS; none today). Skipped windows are documented in the
+#      Dockerfile comment too; the workflow waits for the next release
+#      past the window.
 #   4. Opens/updates PR chore/opencode-bump-<version> updating the
 #      Dockerfile ARG + local/bootstrap.sh default, with the release
 #      notes linked and the fixture-refresh runbook front and center.
@@ -34,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       target_version:
-        description: 'Explicit version (e.g. 1.18.19) — defaults to latest release'
+        description: 'Explicit version (e.g. 2.5.2) — defaults to latest release'
         required: false
         type: string
 
@@ -76,13 +77,15 @@ jobs:
 
           # Known-bad windows the pin must never traverse. Each entry:
           #   <floor_inclusive>..<ceiling_inclusive>|<reason-citation>
-          # v1.18.16–.18: v1-DB-breaking projector change (upstream
-          # #42444 fixed it in .19); existing pod session volumes would
-          # cross the broken migration.
-          SKIP_VERSIONS='1.18.16..1.18.18|upstream #42444 v1-DB breakage'
+          # None today (the 1.x windows went with 1.x support).
+          SKIP_VERSIONS=''
 
           skip=0
           reason=""
+          # opencode 1.x is unsupported: agentd refuses a 1.x binary at boot.
+          if [ "${TARGET%%.*}" -lt 2 ]; then
+            skip=1; reason="opencode 1.x is unsupported"
+          fi
           while IFS='|' read -r range why; do
             [ -z "$range" ] && continue
             lo="${range%..*}"; hi="${range#*..}"
@@ -152,13 +155,13 @@ jobs:
              \`opencode serve\` capture). Keep prior-version fixtures unless the
              surface is provably gone.
           2. **Pinned-surface diff** the tags upstream: \`packages/schema\`,
-             config schema, V1 routes, SSE taxonomy — extend
+             config schema, the /api routes, SSE taxonomy — extend
              \`wire.IsKnownEventType\` for any new event types.
           3. **V2 drain spot-check** (the #755 class): admit two
              \`delivery:"queue"\` prompts behind a running turn; both must
              promote FIFO with the right texts.
-          4. **Known-bad check**: the workflow refuses v1.18.16–.18
-             (v1-DB breakage, upstream #42444) — extend the skip list in
+          4. **Known-bad check**: the workflow refuses 1.x targets and any
+             window in its skip list — extend the skip list in
              \`.github/workflows/opencode-version-bump.yml\` if a NEW bad window
              is discovered, and record it in the Dockerfile comment.
           EOF

@@ -339,7 +339,7 @@ func TestV2LifecycleIntegration(t *testing.T) {
 	// pinned client drives the loopback seam surface itself — the full
 	// SessionSend flow (prompt + await + SendResult) through the
 	// dispatched V2 route set, against the real binary + mock turn. ---
-	seamC := NewClient(base, "test-password", nil, WithServerGeneration(true))
+	seamC := NewClient(base, "test-password", nil)
 	seamID, err := seamC.SessionCreate(ctx, "leg4-seam-dispatch")
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(seamID, "ses_"), "seam dispatch create id %q", seamID)
