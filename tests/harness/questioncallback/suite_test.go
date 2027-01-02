@@ -1034,7 +1034,9 @@ func cellWaitRefusals(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) {
 		// stage-personas opt-out). The claim's token+lease end here.
 		_, err := w.svc.MoveStage(context.Background(), w.worker(), "", w.task.ShortID, board.StageInReview, "evidence", "")
 		require.NoError(t, err)
-		// The wedge class: board_wait enters a wait from in_progress ONLY.
+		// The wedge class: a USER-wait enters from in_progress ONLY (an
+		// in_review reviewer claim may declare an EVENT-wait —
+		// tsk-tonal-sitar-generates; the user-wait refusal is unchanged).
 		_, err = w.svc.DeclareWait(context.Background(), w.worker(), "", w.task.ShortID, board.WaitOnUser, "the reviewer needs a scope call", "", "")
 		require.Error(t, err)
 		var guard *board.GuardError
@@ -1165,8 +1167,9 @@ func cellWaitRefusals(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) {
 }
 
 // cellEventWaitConversions: the event-wait's lifecycle — declare-and-sit
-// (pending_input stays FALSE: an event-wait is a full ladder citizen,
-// the ladder does NOT freeze it), and the two conversions (the flag
+// (pending_input stays FALSE: an event-wait is not a flag — the lease
+// hold of pkg/board/event_wait_hold.go keys on wait_on, not on the
+// flag), and the two conversions (the flag
 // wins over the event-wait; the event-wait wins over the flag), each
 // audited on the plane.
 func cellEventWaitConversions(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) {
@@ -1185,7 +1188,7 @@ func cellEventWaitConversions(t *testing.T, pool *pgxpool.Pool, leg harnessLeg) 
 	require.Equal(t, "event", *row.WaitOn)
 	require.NotNil(t, row.WaitReason)
 	require.Equal(t, theGoldenEventWait, *row.WaitReason)
-	require.False(t, row.PendingInput, "an event-wait is NOT a pending_input flag — the ladder stays a citizen")
+	require.False(t, row.PendingInput, "an event-wait is NOT a pending_input flag — the flag stays false")
 	require.NotNil(t, row.ClaimToken)
 	require.Equal(t, token, *row.ClaimToken, "the claim held")
 	require.Equal(t, 1, w.trailCount("wait_declared"), "the declaration committed to the trail (the broker's documented surface)")

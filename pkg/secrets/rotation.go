@@ -5,8 +5,16 @@ package secrets
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
+
+// ErrRotationRowChanged is returned by RotationStore.UpdateRotationRow when
+// the row no longer holds the ciphertext the coordinator listed: a concurrent
+// writer (the live API) changed it between the read and the re-wrap. The
+// re-wrap is refused rather than overwriting the newer value with the stale
+// plaintext; the row stays below the target version, so a re-run rotates it.
+var ErrRotationRowChanged = errors.New("row changed concurrently since it was listed; not overwritten — re-run the rotation to re-wrap it")
 
 // RotationRow is a generic row from any KEK-protected table. The coordinator
 // re-wraps Ciphertext from oldKeyVersion to newKeyVersion.
@@ -54,8 +62,11 @@ type RotationStore interface {
 	ListRotationRows(ctx context.Context, table, resumeFromID string, targetVersion, limit int) ([]RotationRow, error)
 
 	// UpdateRotationRow re-wraps a single row: writes newCiphertext and
-	// newKeyVersion atomically. Each call is its own transaction.
-	UpdateRotationRow(ctx context.Context, table, rowID string, newCiphertext []byte, newKeyVersion int) error
+	// newKeyVersion atomically, compare-and-swap on oldCiphertext (the value
+	// the coordinator listed). If the row no longer holds oldCiphertext it
+	// writes nothing and returns ErrRotationRowChanged. Each call is its own
+	// transaction.
+	UpdateRotationRow(ctx context.Context, table, rowID string, oldCiphertext, newCiphertext []byte, newKeyVersion int) error
 
 	// FlushDEKCache flushes the Redis DEK cache so stale DEKs (wrapped under
 	// the old KEK) are evicted.
@@ -187,7 +198,7 @@ func (c *RotationCoordinator) RotateTable(ctx context.Context, table, resumeFrom
 				continue
 			}
 
-			if err := c.store.UpdateRotationRow(ctx, table, row.ID, newCT, targetVersion); err != nil {
+			if err := c.store.UpdateRotationRow(ctx, table, row.ID, row.Ciphertext, newCT, targetVersion); err != nil {
 				cursorFrozen = true
 				result.Failed++
 				result.Errors = append(result.Errors, KEKRotationError{

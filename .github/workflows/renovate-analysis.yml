@@ -33,14 +33,16 @@ on:
         type: string
 
 permissions:
-  id-token: write
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 jobs:
   analyze-prs:
     uses: lenaxia/ai-workflows/.github/workflows/renovate-analysis.yml@v0.2.31
+    permissions:
+      id-token: write
+      contents: write
+      issues: write
+      pull-requests: write
     secrets: inherit
     with:
       project_name: LLMSafeSpaces

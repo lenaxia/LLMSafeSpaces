@@ -55,7 +55,7 @@ func TestCharterPrompt_RendersSalvageHandoff(t *testing.T) {
 			Branch: "feat/sprint-board-story-vocabulary",
 			PR:     "1997",
 			Head:   "65e4d9dcd",
-			State:  "full rename sweep pushed; worklog 1237, CHANGELOG, COORDINATE row",
+			State:  "full rename sweep pushed; worklog 1237, CHANGELOG entry",
 			Note:   "verify against the criteria, then open the PR and iterate with the reviewer",
 		},
 	}
@@ -66,7 +66,7 @@ func TestCharterPrompt_RendersSalvageHandoff(t *testing.T) {
 		"Branch: feat/sprint-board-story-vocabulary",
 		"PR: 1997",
 		"Last known head: 65e4d9dcd",
-		"Last known state: full rename sweep pushed; worklog 1237, CHANGELOG, COORDINATE row",
+		"Last known state: full rename sweep pushed; worklog 1237, CHANGELOG entry",
 		"Note from the orchestrator: verify against the criteria",
 		"never as verified truth",
 	} {

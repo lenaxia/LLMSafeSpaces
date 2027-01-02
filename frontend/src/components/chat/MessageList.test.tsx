@@ -138,11 +138,12 @@ describe("MessageList", () => {
     expect(document.querySelector(".animate-spin")).toBeInTheDocument();
   });
 
-  describe("load-earlier discoverability (#440)", () => {
+  describe("load-earlier discoverability (PR #441)", () => {
     // The button is rendered at the top of the (potentially very long)
-    // scrolled message list. On a fresh load the view auto-scrolls to the
-    // bottom — so without a sticky/visible cue, users with long histories
-    // never see the affordance and believe earlier messages are missing.
+    // scrolled message list. PR #441 originally made it sticky for
+    // discoverability; the owner later required it to appear ONLY when the
+    // reader reaches the top of loaded history (see the visibility block
+    // below). Placement and a11y pins remain.
     it("renders the load-earlier button inside the scroll container at the top", () => {
       const { container } = render(
         <MessageList messages={messages} hasOlderMessages={true} />,
@@ -164,21 +165,137 @@ describe("MessageList", () => {
       expect(btn).toBeInTheDocument();
     });
 
-    it("button container is sticky at top of scroll viewport when older history exists", () => {
+    it("does not render the anchor when hasOlderMessages is false", () => {
+      const { container } = render(<MessageList messages={messages} />);
+      expect(container.querySelector("[data-testid='load-earlier-anchor']")).toBeNull();
+    });
+
+    it("anchor is no longer sticky (it only shows at the top now)", () => {
       const { container } = render(
         <MessageList messages={messages} hasOlderMessages={true} />,
       );
-      // Sticky positioning ensures the affordance remains visible while the
-      // user is anywhere in the upper portion of the conversation.
-      const stickyEl = container.querySelector("[data-testid='load-earlier-anchor']");
-      expect(stickyEl).not.toBeNull();
-      expect(stickyEl!.className).toMatch(/sticky/);
-      expect(stickyEl!.className).toMatch(/top-0/);
+      const anchor = container.querySelector("[data-testid='load-earlier-anchor']");
+      expect(anchor).not.toBeNull();
+      expect(anchor!.className).not.toMatch(/sticky/);
+    });
+  });
+
+  // ── Load-earlier visibility: only at the top of loaded history ───────
+  //
+  // Owner report: the bar was pinned (sticky) over the conversation at
+  // every scroll position. Contract: it is shown only when the reader is
+  // scrolled all the way up (scrollTop <= 8px, or the list is too short
+  // to scroll) AND older messages exist. jsdom has no layout, so the
+  // scroll geometry is driven explicitly.
+  describe("load-earlier visibility (only at top with older history)", () => {
+    function setScrollDims(el: HTMLElement, scrollHeight: number, scrollTop: number, clientHeight = 200) {
+      Object.defineProperty(el, "scrollHeight", { value: scrollHeight, configurable: true });
+      Object.defineProperty(el, "clientHeight", { value: clientHeight, configurable: true });
+      Object.defineProperty(el, "scrollTop", { value: scrollTop, writable: true, configurable: true });
+    }
+    const loadEarlier = () => screen.queryByRole("button", { name: /load earlier messages/i });
+
+    // RED on the sticky implementation: it rendered whenever
+    // hasOlderMessages was true, regardless of scroll position.
+    it("is hidden when the list is scrolled away from the top", () => {
+      render(<MessageList messages={messages} hasOlderMessages={true} />);
+      const el = screen.getByRole("log");
+      setScrollDims(el, 1000, 400);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).not.toBeInTheDocument();
     });
 
-    it("does not render the sticky anchor when hasOlderMessages is false", () => {
-      const { container } = render(<MessageList messages={messages} />);
-      expect(container.querySelector("[data-testid='load-earlier-anchor']")).toBeNull();
+    it("is hidden just past the 8px top threshold and shown within it", () => {
+      render(<MessageList messages={messages} hasOlderMessages={true} />);
+      const el = screen.getByRole("log");
+      setScrollDims(el, 1000, 9);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).not.toBeInTheDocument();
+      setScrollDims(el, 1000, 8);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).toBeInTheDocument();
+    });
+
+    it("is shown at the top when older messages exist (after scrolling up)", () => {
+      render(<MessageList messages={messages} hasOlderMessages={true} />);
+      const el = screen.getByRole("log");
+      setScrollDims(el, 1000, 400);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).not.toBeInTheDocument();
+      setScrollDims(el, 1000, 0);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).toBeInTheDocument();
+    });
+
+    it("is hidden at the top when no older messages exist", () => {
+      render(<MessageList messages={messages} hasOlderMessages={false} />);
+      const el = screen.getByRole("log");
+      setScrollDims(el, 1000, 0);
+      fireEvent.scroll(el);
+      expect(loadEarlier()).not.toBeInTheDocument();
+    });
+
+    it("is shown for a short non-scrollable list with older history (no scroll event)", () => {
+      const { rerender } = render(<MessageList messages={messages} hasOlderMessages={false} />);
+      const el = screen.getByRole("log");
+      // Content fits the viewport: no scroll is possible, so it counts as
+      // at-top. The scrollTop value is irrelevant when nothing scrolls.
+      setScrollDims(el, 150, 0, 200);
+      rerender(<MessageList messages={messages} hasOlderMessages={true} />);
+      expect(loadEarlier()).toBeInTheDocument();
+    });
+
+    it("recomputes on content change: a long history snapped to the bottom on mount hides it", () => {
+      const { rerender } = render(<MessageList messages={messages.slice(0, 1)} hasOlderMessages={true} />);
+      const el = screen.getByRole("log");
+      expect(loadEarlier()).toBeInTheDocument();
+      // History grows past the viewport; the armed tail snaps to the bottom
+      // (programmatic scroll — still must hide the affordance).
+      setScrollDims(el, 1000, 0);
+      rerender(<MessageList messages={messages} hasOlderMessages={true} />);
+      expect(el.scrollTop).toBe(1000);
+      expect(loadEarlier()).not.toBeInTheDocument();
+    });
+
+    it("spinner state is unchanged: loading shows the spinner, not the button", () => {
+      render(<MessageList messages={messages} hasOlderMessages={true} loadingOlder={true} />);
+      expect(loadEarlier()).not.toBeInTheDocument();
+      expect(document.querySelector(".animate-spin")).toBeInTheDocument();
+    });
+
+    it("hides after a completed load re-anchors the reader away from the top", async () => {
+      const initialMsgs: Message[] = [
+        { id: "m3", role: "user", parts: [{ type: "text", text: "page1" }] },
+        { id: "m4", role: "assistant", parts: [{ type: "text", text: "reply" }] },
+      ];
+      const { rerender } = render(<MessageList messages={[...initialMsgs]} hasOlderMessages={true} />);
+      const el = screen.getByRole("log");
+      // Reader scrolls up to the very top → bar shown; tail disarmed.
+      setScrollDims(el, 1000, 0);
+      fireEvent.scroll(el);
+      await waitFor(() => {
+        expect(screen.getByLabelText("Scroll to bottom")).toBeInTheDocument();
+      });
+      expect(loadEarlier()).toBeInTheDocument();
+      // Refresh the anchoring baseline (prevScrollHeight=1000) with a
+      // same-first-id append, as in the scroll-anchoring suite; the tail is
+      // disarmed so this does not snap.
+      initialMsgs.push({ id: "m5", role: "user", parts: [{ type: "text", text: "append" }] });
+      rerender(<MessageList messages={[...initialMsgs]} hasOlderMessages={true} />);
+      expect(el.scrollTop).toBe(0);
+      expect(loadEarlier()).toBeInTheDocument();
+      // Clicking starts a load → spinner.
+      rerender(<MessageList messages={[...initialMsgs]} hasOlderMessages={true} loadingOlder={true} />);
+      expect(document.querySelector(".animate-spin")).toBeInTheDocument();
+      // Older page prepends (+500px): the anchor keeps the reader's place,
+      // which is no longer the top → the bar hides.
+      Object.defineProperty(el, "scrollHeight", { value: 1500, configurable: true });
+      rerender(<MessageList messages={[
+        { id: "m1", role: "user", parts: [{ type: "text", text: "older" }] },
+        ...initialMsgs,
+      ]} hasOlderMessages={true} loadingOlder={false} />);
+      expect(el.scrollTop).toBe(500);
+      expect(loadEarlier()).not.toBeInTheDocument();
     });
   });
 

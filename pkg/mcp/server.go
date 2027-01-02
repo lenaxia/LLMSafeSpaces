@@ -45,6 +45,8 @@ func NewServer(client APIClient, defaultTimeout time.Duration) *server.MCPServer
 		server.ServerTool{Tool: bedrockStatusTool, Handler: h.bedrockStatus},
 		server.ServerTool{Tool: orgBedrockModelsListTool, Handler: h.orgBedrockModelsList},
 		server.ServerTool{Tool: orgBedrockModelsSetTool, Handler: h.orgBedrockModelsSet},
+		server.ServerTool{Tool: harnessListTool, Handler: h.harnessList},
+		server.ServerTool{Tool: harnessEnabledSetTool, Handler: h.harnessEnabledSet},
 		server.ServerTool{Tool: modelListTool, Handler: h.modelList},
 		server.ServerTool{Tool: modelSetTool, Handler: h.modelSet},
 	)

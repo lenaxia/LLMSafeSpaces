@@ -367,10 +367,26 @@ func (m *apiKeyAwareDB) DeleteSessionIndex(context.Context, string) error { retu
 func (m *apiKeyAwareDB) DeleteSessionTree(context.Context, string, string) error {
 	return nil
 }
-func (m *apiKeyAwareDB) MarkSessionIndexDeleted(context.Context, string, string) error {
-	return nil
+func (m *apiKeyAwareDB) TombstoneSessionRow(context.Context, string, string) error { return nil }
+func (m *apiKeyAwareDB) EnsureSessionPhrase(context.Context, string, string) (string, error) {
+	return "", nil
 }
-func (m *fullMockDB) MarkSessionIndexDeleted(context.Context, string, string) error { return nil }
+func (m *apiKeyAwareDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (m *apiKeyAwareDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
+}
+func (m *fullMockDB) TombstoneSessionRow(context.Context, string, string) error { return nil }
+func (m *fullMockDB) EnsureSessionPhrase(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (m *fullMockDB) TombstoneSessionTree(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+func (m *fullMockDB) CleanTombstonedSessionRows(context.Context, string) (int64, error) {
+	return 0, nil
+}
 
 func (m *fullMockDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
@@ -536,7 +552,7 @@ func (c *capturingKeyService) CacheDEK(ctx context.Context, sessionID string, de
 
 // Design 0066 (#1691): the new DatabaseService registration/resolution
 // surface — no-op stubs for this fixture (it exercises auth flows).
-func (m *apiKeyAwareDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+func (m *apiKeyAwareDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	return "", nil
 }
 
@@ -558,7 +574,7 @@ func (m *apiKeyAwareDB) FindRefCandidatesAcrossWorkspaces(ctx context.Context, w
 
 // Design 0066 (#1691): the new DatabaseService registration/resolution
 // surface — no-op stubs for this fixture.
-func (m *fullMockDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error) {
+func (m *fullMockDB) EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error) {
 	return "", nil
 }
 

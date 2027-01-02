@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -87,6 +88,12 @@ type ImageFactoryStore interface {
 	MarkBuildFailed(ctx context.Context, id, failureReason, explanation string) error
 	TransitionBuildSucceeded(ctx context.Context, buildID, configID, imageRef, digest string) error
 	TransitionBuildFailed(ctx context.Context, buildID, configID string, kf imagefactory.KnownFailure) error
+	TransitionBuildFailedClass(ctx context.Context, buildID, configID, class, failureReason, explanation string) error
+
+	// ── Reconciler (image-factory design §3.5) ───────────────────────
+	ClaimDueBuilds(ctx context.Context, providerName string, now time.Time, lease time.Duration, limit int) ([]imagefactory.Build, error)
+	SetBuildPollState(ctx context.Context, buildID string, nextPollAt time.Time, misses int) error
+	ListStaleForeignBuilds(ctx context.Context, activeProvider string, startedBefore time.Time, limit int) ([]imagefactory.Build, error)
 }
 
 // Assert *Service satisfies the interface at compile time.
@@ -507,13 +514,18 @@ func (s *Service) CreateConfigAndBuild(ctx context.Context, c *imagefactory.Conf
 	if b.OrgID != nil {
 		buildOrgID = *b.OrgID
 	}
+	// Provider columns (000071): an empty Provider keeps the column
+	// default (the pre-seam GitHub Actions path); empty ref/logs are NULL.
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO image_factory_builds
 		     (id, config_id, hash, base_name, base_version, resolved_values, architectures,
-		      status, gh_run_id, callback_token, triggered_by, scope, org_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		      status, gh_run_id, callback_token, triggered_by, scope, org_id,
+		      provider, provider_ref, logs_url, deadline_at, next_poll_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+		         COALESCE(NULLIF($14, ''), '`+legacyBuildProvider+`'), NULLIF($15, ''), NULLIF($16, ''), $17, $18)`,
 		b.ID, b.ConfigID, b.Hash, b.BaseName, b.BaseVersion, rvJSONBuild, pgarray.New(b.Architectures),
 		string(b.Status), b.GHRunID, b.CallbackToken, triggeredBy, string(b.Scope), buildOrgID,
+		b.Provider, b.ProviderRef, b.LogsURL, nullTime(b.DeadlineAt), nullTime(b.NextPollAt),
 	)
 	if err != nil {
 		return fmt.Errorf("create config+build: insert build: %w", err)
@@ -779,7 +791,20 @@ func (s *Service) RenameConfig(ctx context.Context, id, newName string) error {
 
 // ── Builds ──────────────────────────────────────────────────────────────
 
-const buildColumns = `id, config_id, hash, base_name, base_version, resolved_values, architectures, image_ref, digest, status, gh_run_id, callback_token, failure_reason, explanation, triggered_by, started_at, finished_at, scope, org_id`
+const buildColumns = `id, config_id, hash, base_name, base_version, resolved_values, architectures, image_ref, digest, status, gh_run_id, callback_token, failure_reason, explanation, triggered_by, started_at, finished_at, scope, org_id, ` +
+	`provider, provider_ref, logs_url, failure_class, deadline_at, next_poll_at, poll_misses, verify_pending_since`
+
+// legacyBuildProvider is migration 000071's column default: every build
+// row written before the provider seam came from the GitHub Actions path.
+const legacyBuildProvider = "github-runner"
+
+// nullTime maps a nil *time.Time to SQL NULL.
+func nullTime(t *time.Time) interface{} {
+	if t == nil {
+		return nil
+	}
+	return *t
+}
 
 func (s *Service) GetBuild(ctx context.Context, id string) (imagefactory.Build, error) {
 	row := s.DB.QueryRowContext(ctx,
@@ -928,18 +953,36 @@ func (s *Service) MarkBuildFailed(ctx context.Context, id, failureReason, explan
 	return nil
 }
 
-// TransitionBuildSucceeded atomically marks a build succeeded and its
-// config ready. Single tx — no partial state if one write fails.
+// The build transitions below are GUARDED (image-factory design §3.5 step
+// 4, §7): each is a single UPDATE … WHERE id = $1 AND status =
+// 'dispatched' whose WHERE clause is the TLA+ model action's enabling
+// condition. Zero rows affected means another path (a racing push or
+// poll observation, a cancel, a deadline) already moved the build; the
+// transaction is rolled back with NO side effect (no config flip, no
+// known_failure row) and imagefactory.ErrBuildNotOpen is returned. Under
+// READ COMMITTED a concurrent second UPDATE blocks on the row lock, then
+// re-evaluates the WHERE clause against the committed winner and matches
+// nothing — so exactly one transition wins. The unguarded predecessor let
+// a late callback re-open a published build (model NEG_Unguarded*).
+
+// TransitionBuildSucceeded atomically marks a dispatched build succeeded
+// and its config ready. Single tx — no partial state if one write fails.
 func (s *Service) TransitionBuildSucceeded(ctx context.Context, buildID, configID, imageRef, digest string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("transition succeeded: begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE image_factory_builds SET status = 'succeeded', image_ref = $1, digest = $2, finished_at = now() WHERE id = $3`,
-		imageRef, digest, buildID); err != nil {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE image_factory_builds SET status = 'succeeded', image_ref = $1, digest = $2, finished_at = now(),
+		        next_poll_at = NULL, verify_pending_since = NULL
+		  WHERE id = $3 AND status = 'dispatched'`,
+		imageRef, digest, buildID)
+	if err != nil {
 		return fmt.Errorf("transition succeeded: update build: %w", err)
+	}
+	if err := requireOneRow(res, "transition succeeded"); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE image_factory_configs SET status = 'ready', updated_at = now() WHERE id = $1`,
@@ -949,19 +992,30 @@ func (s *Service) TransitionBuildSucceeded(ctx context.Context, buildID, configI
 	return tx.Commit()
 }
 
-// TransitionBuildFailed atomically marks a build failed, records the
-// known failure, and flips the config to rejected. Single tx — no
-// partial state.
+// TransitionBuildFailed atomically marks a dispatched build failed with
+// class 'build' (the selection's fault), records the known failure, and
+// flips the config to rejected. Single tx — no partial state, and a lost
+// race writes no known_failure row. A class-'build' failure is only ever
+// an observation of the backend, so it is also guarded on
+// verify_pending_since IS NULL: a row already `verifying` (the backend
+// reported success) accepts no further observation — the model's guarded
+// Observe — and can never gain a known_failure row.
 func (s *Service) TransitionBuildFailed(ctx context.Context, buildID, configID string, kf imagefactory.KnownFailure) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("transition failed: begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE image_factory_builds SET status = 'failed', failure_reason = $1, explanation = $2, finished_at = now() WHERE id = $3`,
-		kf.FailureReason, kf.Explanation, buildID); err != nil {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE image_factory_builds SET status = 'failed', failure_reason = $1, explanation = $2, finished_at = now(),
+		        failure_class = 'build', next_poll_at = NULL, verify_pending_since = NULL
+		  WHERE id = $3 AND status = 'dispatched' AND verify_pending_since IS NULL`,
+		kf.FailureReason, kf.Explanation, buildID)
+	if err != nil {
 		return fmt.Errorf("transition failed: update build: %w", err)
+	}
+	if err := requireOneRow(res, "transition failed"); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO image_factory_known_failures (selection_hash, selection, base_name, explanation, failure_reason, detected_at, retriable)
@@ -977,6 +1031,171 @@ func (s *Service) TransitionBuildFailed(ctx context.Context, buildID, configID s
 		return fmt.Errorf("transition failed: update config: %w", err)
 	}
 	return tx.Commit()
+}
+
+// TransitionBuildFailedClass atomically marks a dispatched build failed
+// with a NON-build class (infra, timeout, canceled) and flips the config
+// to rejected. It writes NO known_failure row: the failure is not the
+// selection's fault, so it must not grey the combination out (design
+// §3.5 step 5, §3.11).
+func (s *Service) TransitionBuildFailedClass(ctx context.Context, buildID, configID, class, failureReason, explanation string) error {
+	if class == "" || class == "build" {
+		return fmt.Errorf("transition failed (class): class %q must be a non-build class", class)
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("transition failed (class): begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE image_factory_builds SET status = 'failed', failure_reason = $1, explanation = $2, finished_at = now(),
+		        failure_class = $3, next_poll_at = NULL, verify_pending_since = NULL
+		  WHERE id = $4 AND status = 'dispatched'`,
+		failureReason, explanation, class, buildID)
+	if err != nil {
+		return fmt.Errorf("transition failed (class): update build: %w", err)
+	}
+	if err := requireOneRow(res, "transition failed (class)"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE image_factory_configs SET status = 'rejected', updated_at = now() WHERE id = $1`,
+		configID); err != nil {
+		return fmt.Errorf("transition failed (class): update config: %w", err)
+	}
+	return tx.Commit()
+}
+
+// MarkBuildVerifyPending is the model's Observe(succeeded) under the
+// verify gate (image-factory design §3.5 step 2, §7): a dispatched build
+// whose provider reported success enters `verifying` = status
+// 'dispatched' + verify_pending_since. next_poll_at schedules the
+// reconciler's retry of the verification, so a registry outage never
+// strands the row (it is claimed again at nextCheckAt; deadline_at still
+// bounds it). Guarded on status = 'dispatched' AND verify_pending_since IS
+// NULL: a row another observer already moved to verifying, or any
+// terminal row, matches nothing and imagefactory.ErrBuildNotOpen is
+// returned with no side effect.
+func (s *Service) MarkBuildVerifyPending(ctx context.Context, buildID string, at, nextCheckAt time.Time) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE image_factory_builds SET verify_pending_since = $1, next_poll_at = $2
+		  WHERE id = $3 AND status = 'dispatched' AND verify_pending_since IS NULL`,
+		at, nextCheckAt, buildID)
+	if err != nil {
+		return fmt.Errorf("mark build verify pending: %w", err)
+	}
+	return requireOneRow(res, "mark build verify pending")
+}
+
+// requireOneRow maps a guarded UPDATE's zero-rows result to ErrBuildNotOpen.
+func requireOneRow(res sql.Result, op string) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: rows affected: %w", op, err)
+	}
+	if n == 0 {
+		return imagefactory.ErrBuildNotOpen
+	}
+	return nil
+}
+
+// ── Reconciler queries (image-factory design §3.5) ──────────────────────
+
+// ClaimDueBuilds claims up to limit in-flight builds of one provider that
+// are due at now: a poll is due (next_poll_at <= now) or the core
+// deadline has passed (deadline_at <= now). The claim pushes next_poll_at
+// to now+lease in the same statement, under FOR UPDATE SKIP LOCKED, so
+// concurrent replicas partition the due set without leader election and
+// without holding a lock across the provider call. The guarded
+// transitions make a double-claim harmless anyway.
+func (s *Service) ClaimDueBuilds(ctx context.Context, providerName string, now time.Time, lease time.Duration, limit int) ([]imagefactory.Build, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`UPDATE image_factory_builds SET next_poll_at = $2::timestamptz + make_interval(secs => $3)
+		  WHERE id IN (
+		        SELECT id FROM image_factory_builds
+		         WHERE status = 'dispatched' AND provider = $1
+		           AND ((next_poll_at IS NOT NULL AND next_poll_at <= $2)
+		             OR (deadline_at  IS NOT NULL AND deadline_at  <= $2))
+		         ORDER BY LEAST(next_poll_at, deadline_at), id -- LEAST ignores NULLs
+		         LIMIT $4
+		         FOR UPDATE SKIP LOCKED)
+		 RETURNING `+buildColumns,
+		providerName, now, lease.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("claim due builds: %w", err)
+	}
+	return scanBuilds(rows, "claim due builds")
+}
+
+// SetBuildPollState records the outcome of a non-terminal Status call:
+// the next poll time and the consecutive not-found count. Guarded like
+// the transitions; a row that left 'dispatched' meanwhile is a no-op.
+func (s *Service) SetBuildPollState(ctx context.Context, buildID string, nextPollAt time.Time, misses int) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE image_factory_builds SET next_poll_at = $1, poll_misses = $2
+		  WHERE id = $3 AND status = 'dispatched'`,
+		nextPollAt, misses, buildID); err != nil {
+		return fmt.Errorf("set build poll state: %w", err)
+	}
+	return nil
+}
+
+// ListStaleForeignBuilds returns up to limit in-flight builds whose
+// provider is NOT the active one and that started before startedBefore:
+// the provider was switched while they were in flight, and nothing can
+// observe them any more (design §3.5, bounded provider switches).
+func (s *Service) ListStaleForeignBuilds(ctx context.Context, activeProvider string, startedBefore time.Time, limit int) ([]imagefactory.Build, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+buildColumns+` FROM image_factory_builds
+		  WHERE status = 'dispatched' AND provider <> $1 AND started_at < $2
+		  ORDER BY started_at, id
+		  LIMIT $3`,
+		activeProvider, startedBefore, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list stale foreign builds: %w", err)
+	}
+	return scanBuilds(rows, "list stale foreign builds")
+}
+
+// CountInFlightBuilds counts builds still in 'dispatched', across every
+// provider (the admin factory health view, image-factory design §8 S5).
+func (s *Service) CountInFlightBuilds(ctx context.Context) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM image_factory_builds WHERE status = 'dispatched'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count in-flight builds: %w", err)
+	}
+	return n, nil
+}
+
+// ListRecentBuilds returns up to limit builds, newest first (the admin
+// build view; it carries the admin-only columns, so its only caller is
+// an AdminGuard'd route).
+func (s *Service) ListRecentBuilds(ctx context.Context, limit int) ([]imagefactory.Build, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+buildColumns+` FROM image_factory_builds
+		  ORDER BY started_at DESC, id
+		  LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent builds: %w", err)
+	}
+	return scanBuilds(rows, "list recent builds")
+}
+
+func scanBuilds(rows *sql.Rows, op string) ([]imagefactory.Build, error) {
+	defer func() { _ = rows.Close() }()
+	var out []imagefactory.Build
+	for rows.Next() {
+		b, err := scanBuild(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%s: scan: %w", op, err)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return out, nil
 }
 
 // ── scanners ────────────────────────────────────────────────────────────
@@ -1056,12 +1275,22 @@ func scanBuild(sc rowScanner) (imagefactory.Build, error) {
 	var triggeredBy sql.NullString
 	var finishedAt sql.NullTime
 	var scope, buildOrgID sql.NullString
+	var providerRef, logsURL, failureClass sql.NullString
+	var deadlineAt, nextPollAt, verifyPendingSince sql.NullTime
 	if err := sc.Scan(&b.ID, &b.ConfigID, &b.Hash, &b.BaseName, &b.BaseVersion,
 		&rvRaw, pgarray.New(&b.Architectures), &imageRef, &digest, &statusStr,
 		&ghRunID, &callbackToken, &failureReason, &explanation, &triggeredBy,
-		&b.StartedAt, &finishedAt, &scope, &buildOrgID); err != nil {
+		&b.StartedAt, &finishedAt, &scope, &buildOrgID,
+		&b.Provider, &providerRef, &logsURL, &failureClass, &deadlineAt, &nextPollAt,
+		&b.PollMisses, &verifyPendingSince); err != nil {
 		return imagefactory.Build{}, err
 	}
+	b.ProviderRef = providerRef.String
+	b.LogsURL = logsURL.String
+	b.FailureClass = failureClass.String
+	b.DeadlineAt = timePtr(deadlineAt)
+	b.NextPollAt = timePtr(nextPollAt)
+	b.VerifyPendingSince = timePtr(verifyPendingSince)
 	b.Status = imagefactory.BuildStatus(statusStr)
 	b.ImageRef = imageRef.String
 	b.Digest = digest.String
@@ -1089,6 +1318,14 @@ func scanBuild(sc rowScanner) (imagefactory.Build, error) {
 		return imagefactory.Build{}, fmt.Errorf("scan build: unmarshal resolved_values: %w", err)
 	}
 	return b, nil
+}
+
+func timePtr(t sql.NullTime) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	v := t.Time
+	return &v
 }
 
 // sqlStateError is satisfied by both Postgres drivers' error types

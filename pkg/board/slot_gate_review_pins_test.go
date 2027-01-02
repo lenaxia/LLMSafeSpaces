@@ -410,13 +410,14 @@ func (s *BoardSuite) TestSlotGate_ReviewBounceOnDeadImplementerSpawnsFreshWorker
 	}, "")
 	s.Require().NoError(err)
 	require.True(s.T(), v.Applied, "the fail verdict applied")
+	s.reclaimRequeued(s.svc, ws, task) // the re-queued story's next claim (tsk-torrid-pulley-types)
 
-	// The bounce landed in_progress WITHOUT a corpse claim: the mint
+	// The claim landed in_progress WITHOUT a corpse claim: the mint
 	// took the fresh-spawn arm — the fresh worker's OWN identity stamps
 	// (born-alive; the suite's spawn seam is synchronous), never the
 	// dead implementer's.
 	row = s.rawTask(task.ID)
-	require.Equal(s.T(), board.StageInProgress, row.Stage, "the fail verdict bounced the row")
+	require.Equal(s.T(), board.StageInProgress, row.Stage, "the re-queued story was claimed")
 	require.NotNil(s.T(), row.Assignee, "the fresh spawn stamped its own identity")
 	require.NotEqual(s.T(), implementer, *row.Assignee, "no corpse identity rides the re-claim")
 	require.NotNil(s.T(), row.ClaimToken, "the re-claim holds a fresh token")
@@ -474,9 +475,10 @@ func (s *BoardSuite) TestSlotGate_ReviewBounceOnUnregisteredImplementerRedispatc
 	}, "")
 	s.Require().NoError(err)
 	require.True(s.T(), v.Applied, "the fail verdict applied")
+	s.reclaimRequeued(s.svc, ws, task)
 
 	row = s.rawTask(task.ID)
-	require.Equal(s.T(), board.StageInProgress, row.Stage, "the bounce re-claim landed")
+	require.Equal(s.T(), board.StageInProgress, row.Stage, "the re-queued story's claim landed")
 	require.NotNil(s.T(), row.Assignee, "the legacy mint stamps the implementer identity")
 	require.Equal(s.T(), implementer, *row.Assignee, "the re-claim is the ORIGINAL implementer's")
 	require.Len(s.T(), redispatch.to, 1, "the re-dispatch turn reached the original implementer")

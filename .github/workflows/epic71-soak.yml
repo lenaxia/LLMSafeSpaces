@@ -27,14 +27,17 @@ on:
         default: "1"
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   soak:
     name: faultmatrix soak (N x lambda, zero violations)
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true

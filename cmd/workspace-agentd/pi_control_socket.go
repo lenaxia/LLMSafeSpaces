@@ -81,6 +81,10 @@ func newPiControlSocketServer(addr string, sup *piSupervisor, uploadEngine *uplo
 	})
 	// #1808: the zero-fill corruption scan over the same RW PVC view.
 	srv.fsAudit = newFsAuditEngine()
+	// tsk-rainy-gondola-exhales parity: pi pods have no opencode data
+	// dir, so the engine reports present:false and frees nothing — but
+	// the method is answered (the #2261 parity gate).
+	srv.ocStorage = localOpencodeStorage()
 	// #2348: the boot link pass's typed conflicts ride the status
 	// method to the sidecar's healthz mirror (the same seam pattern
 	// as the scrub report below): the supervisor's store is local to

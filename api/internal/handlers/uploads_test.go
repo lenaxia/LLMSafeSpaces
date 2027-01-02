@@ -31,6 +31,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
@@ -131,6 +132,10 @@ type fakeAgentdRecording struct {
 	// declaredBodyBytes captures X-LLS-Declared-Body-Bytes — the design
 	// 0060 §4.1 admission-input header the API hop must carry.
 	declaredBodyBytes string
+	// uploadMaxBytes / uploadTimeoutMs capture the live upload limits
+	// the API hop forwards (S8: instance settings, not agentd env).
+	uploadMaxBytes  string
+	uploadTimeoutMs string
 }
 
 // newFakeAgentd serves PUT /v1/files the way the real agentd endpoint does:
@@ -156,6 +161,8 @@ func newFakeAgentd(t *testing.T, status int, respBody string) (*fakeAgentdRecord
 		rec.basicUser = user
 		rec.basicPass = pass
 		rec.declaredBodyBytes = r.Header.Get("X-LLS-Declared-Body-Bytes")
+		rec.uploadMaxBytes = r.Header.Get(agentd.UploadMaxBytesHeader)
+		rec.uploadTimeoutMs = r.Header.Get(agentd.UploadTimeoutMsHeader)
 		rec.mu.Unlock()
 
 		if user != "opencode" || pass != "test-password" {

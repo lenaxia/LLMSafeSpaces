@@ -104,6 +104,8 @@ var workspaceRoutes = []struct {
 	{http.MethodPost, "/api/v1/workspaces/ws-1/suspend"},
 	{http.MethodPost, "/api/v1/workspaces/ws-1/restart"},
 	{http.MethodPost, "/api/v1/workspaces/ws-1/refresh-compute"},
+	{http.MethodGet, "/api/v1/workspaces/ws-1/resources"},
+	{http.MethodPatch, "/api/v1/workspaces/ws-1/resources"},
 	{http.MethodGet, "/api/v1/workspaces/ws-1/status"},
 	{http.MethodPut, "/api/v1/workspaces/ws-1"},
 }
@@ -139,6 +141,10 @@ func TestWorkspaceRoutes_Exist(t *testing.T) {
 				Return(assert.AnError).Maybe()
 			svc.workspace.On("RefreshWorkspaceCompute", mock.Anything, mock.Anything, mock.Anything).
 				Return((*types.RefreshWorkspaceResult)(nil), assert.AnError).Maybe()
+			svc.workspace.On("GetWorkspaceResources", mock.Anything, mock.Anything, mock.Anything).
+				Return((*types.WorkspaceResourcesResult)(nil), assert.AnError).Maybe()
+			svc.workspace.On("UpdateWorkspaceResources", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				Return((*types.WorkspaceResourcesResult)(nil), assert.AnError).Maybe()
 
 			req, _ := http.NewRequest(rt.method, rt.path, nil)
 			req.Header.Set("Authorization", "Bearer testtoken")

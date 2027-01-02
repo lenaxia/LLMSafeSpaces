@@ -161,6 +161,7 @@ func (f *replayFakeHarness) firesFor(sessionID string) []fakeResumeFire {
 func runBootReplayPass(t *testing.T, client *OpenCodeClient, hint PendingTurnHint, hasHint bool) *turnResumeSupervisor {
 	t.Helper()
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake: these tests exercise boot-replay behavior, not the credential gate (PR #2533 review round 1 finding)
 	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, hasHint, supervisor))
 	return supervisor
 }
@@ -207,6 +208,7 @@ func TestPin_RR_RefreshCutReplaysOnce(t *testing.T) {
 	// caller; the sweep covers the cut worker.
 	hint := PendingTurnHint{SessionID: "ses_refresh", InstructionID: "msg_0007"}
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, supervisor),
 		"the boot pass completes (the sweep's own summary log)")
 
@@ -237,7 +239,11 @@ func TestPin_RR_RefreshCutReplaysOnce(t *testing.T) {
 	// fresh in-memory budget) re-observing the same dangling
 	// instruction re-POSTs the SAME id — one replay per lost turn,
 	// durable (the server-side dedup, not a second loss).
-	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, newTurnResumeSupervisor(client)))
+	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, func() *turnResumeSupervisor {
+		sup := newTurnResumeSupervisor(client)
+		sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
+		return sup
+	}()))
 	refreshFires := harness.firesFor("ses_refresh")
 	require.Len(t, refreshFires, 2)
 	assert.Equal(t, refreshFires[0].ResumeID, refreshFires[1].ResumeID,
@@ -284,7 +290,11 @@ func TestPin_RR_UserReengagement_NeverReplayed(t *testing.T) {
 	bootReplayHarnessWait = 100 * time.Millisecond
 	t.Cleanup(func() { bootReplayHarnessWait = origWait })
 	hintFail := PendingTurnHint{SessionID: "ses_unverifiable", InstructionID: "msg_0007"}
-	require.Error(t, runBootTurnReplay(context.Background(), failClient, hintFail, true, newTurnResumeSupervisor(failClient)),
+	require.Error(t, runBootTurnReplay(context.Background(), failClient, hintFail, true, func() *turnResumeSupervisor {
+		sup := newTurnResumeSupervisor(failClient)
+		sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
+		return sup
+	}()),
 		"the bounded harness wait gives up LOUDLY against a wedged harness — never a silent hang")
 	assert.Equal(t, 0, harness.fireCount("ses_unverifiable"),
 		"an unverifiable transcript is never replayed (an error is never read as absence)")
@@ -438,7 +448,11 @@ func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
 	// startBootTurnReplay with the switch on starts NOTHING: the check
 	// precedes the goroutine, so the zero-fire assert is deterministic.
 	startBootTurnReplay(context.Background(), client,
-		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, newTurnResumeSupervisor(client))
+		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, func() *turnResumeSupervisor {
+			sup := newTurnResumeSupervisor(client)
+			sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
+			return sup
+		}())
 	assert.Equal(t, 0, harness.fireCount("ses_switched"),
 		"AGENTD_TURN_AUTO_RESUME=0 rolls the boot replay back with the runtime arm (the wiring edge refuses)")
 
@@ -446,7 +460,11 @@ func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
 	// gate is the switch, not the wiring).
 	bootReplayKillSwitchEnvValue = func(string) string { return "" }
 	startBootTurnReplay(context.Background(), client,
-		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, newTurnResumeSupervisor(client))
+		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, func() *turnResumeSupervisor {
+			sup := newTurnResumeSupervisor(client)
+			sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
+			return sup
+		}())
 	require.Eventually(t, func() bool { return harness.fireCount("ses_switched") == 1 }, 3*time.Second, 20*time.Millisecond,
 		"with the switch off the wiring edge starts the sweep and the replay lands")
 }
@@ -520,6 +538,7 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 
 	// THE eviction-shaped boot: no marker hint at all.
 	supervisor := newTurnResumeSupervisor(client)
+	supervisor.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, supervisor),
 		"the boot pass completes with the hint arm contributing nothing (no marker survives an eviction kill)")
 
@@ -556,7 +575,11 @@ func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
 	// replacement boots): a fresh supervisor re-observing the same
 	// dangling instruction re-POSTs the SAME id (the durable dedup —
 	// one replay per lost turn, never a second loss).
-	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, newTurnResumeSupervisor(client)))
+	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, func() *turnResumeSupervisor {
+		sup := newTurnResumeSupervisor(client)
+		sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
+		return sup
+	}()))
 	restartFires := harness.firesFor("ses_evicted")
 	require.Len(t, restartFires, 2)
 	assert.Equal(t, restartFires[0].ResumeID, restartFires[1].ResumeID,

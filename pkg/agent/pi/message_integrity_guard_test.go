@@ -170,6 +170,8 @@ var contractInventory = map[string]fieldClass{
 	"Event.Error":             internalCarrier,
 	"Event.InternalSessionID": internalCarrier,
 	"Event.BoardTurnEnd":      internalCarrier,
+	// Design 0081 §3A W2: the folded turn identity (an int ordinal — no text).
+	"Event.SessionTurnSeq": internalCarrier,
 }
 
 // contractTypes is the type set the inventory covers: the three

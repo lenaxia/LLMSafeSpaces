@@ -405,7 +405,15 @@ func boardAllowCases() []boardToolCase {
 			name: "board_resume_story", tool: "board_resume_story",
 			args: map[string]any{"task_id": "tsk-cccc3333"},
 			mock: func(m *MockAPIClient) {
-				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "").
+				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", false).
+					Return(`{"paused":false}`, nil)
+			},
+		},
+		{
+			name: "board_resume_story rerun", tool: "board_resume_story",
+			args: map[string]any{"task_id": "tsk-cccc3333", "rerun": true},
+			mock: func(m *MockAPIClient) {
+				m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", true).
 					Return(`{"paused":false}`, nil)
 			},
 		},
@@ -601,7 +609,7 @@ func TestBoardTools_GuardPassThrough(t *testing.T) {
 // pinned live by the parity harness (real REST router); this pin holds
 // the projection's fidelity: add nothing, interpret nothing.
 func TestBoardTools_ForeignRowNotDisclosed(t *testing.T) {
-	foreign := `{"error":"board: project not found"}`
+	foreign := `{"error":"board: project \"prj-aaaa1111\" not found","suggestions":[]}` // the unscoped-miss body (PR #2644: foreign == miss)
 	m := &MockAPIClient{}
 	m.On("BoardGetProject", mock.Anything, "prj-aaaa1111").Return("", fmt__error("API error 404: "+foreign))
 	h := &handlers{client: m, timeout: 30 * time.Second}
@@ -611,7 +619,7 @@ func TestBoardTools_ForeignRowNotDisclosed(t *testing.T) {
 	text := boardResultText(res)
 	assert.Contains(t, text, "API error 404")
 	assert.Contains(t, text, foreign, "the API's plain-404 body rides verbatim")
-	assert.NotContains(t, text, "suggestions", "foreign rows never carry did-you-mean suggestions (0066 §4.7 scoping)")
+	assert.NotContains(t, text, `"suggestions":["`, "foreign rows never carry did-you-mean suggestions (0066 §4.7 scoping)")
 	assert.NotContains(t, text, "someone-else", "the foreign owner's identity is never disclosed")
 	m.AssertExpectations(t)
 }
@@ -1274,7 +1282,7 @@ func TestBoardStoryRenameAliases_AliasPathE2E(t *testing.T) {
 	}).Return(`{"short_id":"tsk-cccc3333","title":"T1"}`, nil)
 	m.On("BoardPauseStory", mock.Anything, "tsk-cccc3333", "req-2").
 		Return(`{"short_id":"tsk-cccc3333","paused":true}`, nil)
-	m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "").
+	m.On("BoardResumeStory", mock.Anything, "tsk-cccc3333", "", false).
 		Return(`{"short_id":"tsk-cccc3333","paused":false}`, nil)
 
 	srv := NewServer(m, 30*time.Second)

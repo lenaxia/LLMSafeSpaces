@@ -538,7 +538,14 @@ type SessionSnapshot struct {
 	// components) — an errored session does nothing autonomously; the
 	// residual parts stay REPORTED as data. Consumers must read busy,
 	// never recompute it from this formula.
-	Busy          *BusyComponents `protobuf:"bytes,6,opt,name=busy,proto3" json:"busy,omitempty"`
+	Busy *BusyComponents `protobuf:"bytes,6,opt,name=busy,proto3" json:"busy,omitempty"`
+	// Design 0081 §3A: revision is the authority seq of the LAST event
+	// folded for this session (monotonic, persisted with the cursor) — a
+	// requester's InterruptAction.if_revision is checked against it.
+	Revision uint64 `protobuf:"varint,8,opt,name=revision,proto3" json:"revision,omitempty"`
+	// turn_seq is the session's turn ordinal (busy→idle edges folded); the
+	// in-flight turn while busy. InterruptAction.if_turn_seq targets it.
+	TurnSeq       int64 `protobuf:"varint,9,opt,name=turn_seq,json=turnSeq,proto3" json:"turn_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -620,6 +627,20 @@ func (x *SessionSnapshot) GetBusy() *BusyComponents {
 		return x.Busy
 	}
 	return nil
+}
+
+func (x *SessionSnapshot) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *SessionSnapshot) GetTurnSeq() int64 {
+	if x != nil {
+		return x.TurnSeq
+	}
+	return 0
 }
 
 // BusyComponents is the #1574 single busy definition, computed once in
@@ -740,7 +761,7 @@ const file_llmsafespaces_abi_v1_abi_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\x0e2\".llmsafespaces.abi.v1.ReseedReasonR\x06reason\"3\n" +
 	"\x12GetSnapshotRequest\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\x87\x03\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xbe\x03\n" +
 	"\x0fSessionSnapshot\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12;\n" +
@@ -750,7 +771,9 @@ const file_llmsafespaces_abi_v1_abi_proto_rawDesc = "" +
 	"queueDepth\x12I\n" +
 	"\x0epending_inputs\x18\x05 \x03(\v2\".llmsafespaces.abi.v1.InputRequestR\rpendingInputs\x12.\n" +
 	"\x13internal_session_id\x18\a \x01(\tR\x11internalSessionId\x128\n" +
-	"\x04busy\x18\x06 \x01(\v2$.llmsafespaces.abi.v1.BusyComponentsR\x04busy\"\xbb\x01\n" +
+	"\x04busy\x18\x06 \x01(\v2$.llmsafespaces.abi.v1.BusyComponentsR\x04busy\x12\x1a\n" +
+	"\brevision\x18\b \x01(\x04R\brevision\x12\x19\n" +
+	"\bturn_seq\x18\t \x01(\x03R\aturnSeq\"\xbb\x01\n" +
 	"\x0eBusyComponents\x12\x1c\n" +
 	"\tstreaming\x18\x01 \x01(\bR\tstreaming\x12&\n" +
 	"\x0fin_flight_parts\x18\x02 \x01(\x05R\rinFlightParts\x12\x1f\n" +

@@ -245,7 +245,7 @@ const bedrockDefaultRegionForStatus = "us-west-2"
 // pieces are:
 //
 //  1. Validation at the generic write path (policies.go's
-//     PolicyHandler.rejectedBedrockModelIDs / isBedrockModelID): reject
+//     PolicyHandler.rejectedBedrockModelIDs / secrets.IsBedrockModelID): reject
 //     a submitted allowed_models value that includes a Bedrock model ID
 //     NOT in resolveBedrockInvokeModelIDs()'s result, while leaving
 //     every non-Bedrock entry and in-set narrowing unaffected.

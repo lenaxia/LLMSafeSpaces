@@ -101,26 +101,36 @@ type boardWakeDB interface {
 	// DiscoverWorkspaces lists every workspace carrying a board
 	// project (DiscoverBoardWorkspaces).
 	DiscoverWorkspaces(ctx context.Context) ([]string, error)
-	// DeleteSubscriberEdges drops a dead subscriber's every board edge
-	// (§8: a dead session takes no wake-up turns ever again).
-	DeleteSubscriberEdges(ctx context.Context, subscriber string) (int64, error)
+	// DropDeadSubscriber executes the provably-dead verdict in one
+	// transaction: the subscriber's every board edge drops (§8: a dead
+	// session takes no wake-up turns ever again) and every active
+	// event-wait its claims hold in the workspace is cleared (audited
+	// wait_cleared {cleared: subscriber_dead}) so the chain check reaps
+	// them on its next sweep instead of sheltering them for
+	// EventWaitMax (board.Service.DropDeadSubscriber).
+	DropDeadSubscriber(ctx context.Context, workspaceID, subscriber string) (board.DeadSubscriberDrop, error)
 	// SweepOrphanEdges drops orphaned edges (entity gone or terminal,
 	// project archived) — the registry's litter bound.
 	SweepOrphanEdges(ctx context.Context) (int64, error)
 }
 
 // boardWakePoolDB binds the worker's production seam over the board
-// pool (discovery + the registry's subscriber-edge sweep).
+// pool (discovery + the registry's subscriber-edge sweep) and the
+// engine (the dead-subscriber drop's event-wait release).
 type boardWakePoolDB struct {
 	discover func(context.Context) ([]string, error)
 	store    *board.SubscriptionStore
+	svc      *board.Service
 }
 
-// newBoardWakeDB binds the production seam.
-func newBoardWakeDB(pool *pgxpool.Pool) *boardWakePoolDB {
+// newBoardWakeDB binds the production seam. A nil svc degrades the
+// dead-subscriber drop to the edge drop alone (the pre-release
+// behavior: the event-wait is then ended by EventWaitMax).
+func newBoardWakeDB(pool *pgxpool.Pool, svc *board.Service) *boardWakePoolDB {
 	return &boardWakePoolDB{
 		discover: DiscoverBoardWorkspaces(pool),
 		store:    board.NewSubscriptionStore(pool),
+		svc:      svc,
 	}
 }
 
@@ -129,9 +139,14 @@ func (d *boardWakePoolDB) DiscoverWorkspaces(ctx context.Context) ([]string, err
 	return d.discover(ctx)
 }
 
-// DeleteSubscriberEdges drops a dead subscriber's every board edge.
-func (d *boardWakePoolDB) DeleteSubscriberEdges(ctx context.Context, subscriber string) (int64, error) {
-	return d.store.DeleteSubscriberEdges(ctx, subscriber)
+// DropDeadSubscriber drops a dead subscriber's every board edge and
+// releases its claims' event-waits in one transaction.
+func (d *boardWakePoolDB) DropDeadSubscriber(ctx context.Context, workspaceID, subscriber string) (board.DeadSubscriberDrop, error) {
+	if d.svc == nil {
+		n, err := d.store.DeleteSubscriberEdges(ctx, subscriber)
+		return board.DeadSubscriberDrop{EdgesDropped: n}, err
+	}
+	return d.svc.DropDeadSubscriber(ctx, workspaceID, subscriber)
 }
 
 // SweepOrphanEdges drops orphaned edges.
@@ -356,10 +371,15 @@ func (w *boardWakeWorker) deliver(ctx context.Context, workspaceID string, rec b
 	boardWakeAttempts.Add(1)
 	resolved, err := w.sender.ResolveSessionRef(ctx, workspaceID, rec.Subscriber)
 	if err != nil {
-		// The subscriber is stored CANONICAL RAW (passes through);
-		// a resolution failure here means the ref resolves to no live
-		// session — the provably-dead verdict (§8).
-		w.deadSubscriber(ctx, workspaceID, rec, attempts, err)
+		// The subscriber is stored CANONICAL RAW (passes through); a
+		// phrase that misses the session index (absent or tombstoned)
+		// is the provably-dead verdict (§8). A registry outage is NOT:
+		// it takes the bounded wait like any ambiguous failure.
+		if isProvablyDeadSession(err) {
+			w.deadSubscriber(ctx, workspaceID, rec, attempts, err)
+			return
+		}
+		w.bookFailedAttempt(ctx, workspaceID, rec, attempts, err)
 		return
 	}
 	text := composeBoardWake(rec)
@@ -373,15 +393,7 @@ func (w *boardWakeWorker) deliver(ctx context.Context, workspaceID string, rec b
 			w.deadSubscriber(ctx, workspaceID, rec, attempts, err)
 			return
 		}
-		boardWakeFailed.Add(1)
-		if err := w.store.Book(ctx, workspaceID, rec.Key, boardsubwake.AttemptResult{
-			Attempts:      attempts,
-			LastAttemptAt: time.Now().UTC(),
-			LastError:     boundedErr(err),
-			NextAttemptAt: time.Now().UTC().Add(boardsubwake.NextBackoff(attempts)),
-		}); err != nil {
-			w.logger.Warn("board wake: attempt booking failed", "workspace", workspaceID, "record", rec.Key, "error", err.Error())
-		}
+		w.bookFailedAttempt(ctx, workspaceID, rec, attempts, err)
 		return
 	}
 	boardWakeDelivered.Add(1)
@@ -394,23 +406,41 @@ func (w *boardWakeWorker) deliver(ctx context.Context, workspaceID string, rec b
 	}
 }
 
+// bookFailedAttempt books an ambiguous failure: the bounded wait
+// (backoff/MaxAttempts/TTL). The edge and any event-wait survive.
+func (w *boardWakeWorker) bookFailedAttempt(ctx context.Context, workspaceID string, rec boardsubwake.Record, attempts int, cause error) {
+	boardWakeFailed.Add(1)
+	if err := w.store.Book(ctx, workspaceID, rec.Key, boardsubwake.AttemptResult{
+		Attempts:      attempts,
+		LastAttemptAt: time.Now().UTC(),
+		LastError:     boundedErr(cause),
+		NextAttemptAt: time.Now().UTC().Add(boardsubwake.NextBackoff(attempts)),
+	}); err != nil {
+		w.logger.Warn("board wake: attempt booking failed", "workspace", workspaceID, "record", rec.Key, "error", err.Error())
+	}
+}
+
 // deadSubscriber executes §8's drop: the record terminalizes expired
 // IMMEDIATELY (no backoff burn into a void — the #2152
 // TTL-against-a-wall class), the subscriber's EVERY board edge drops,
-// and the loss is LOUD (warn + expvar).
+// its claims' event-waits are released in the same transaction (the
+// #2699 residual: the chain check reaps them on its next sweep instead
+// of sheltering a dead session's claim until EventWaitMax), and the
+// loss is LOUD (warn + expvar).
 func (w *boardWakeWorker) deadSubscriber(ctx context.Context, workspaceID string, rec boardsubwake.Record, attempts int, cause error) {
 	boardWakeDeadDropped.Add(1)
 	if _, err := w.store.Drop(ctx, workspaceID, rec.Key, boardsubwake.DropDeadSubscriber); err != nil {
 		w.logger.Warn("board wake: dead-subscriber drop booking failed", "workspace", workspaceID, "record", rec.Key, "error", err.Error())
 	}
-	dropped, err := w.db.DeleteSubscriberEdges(ctx, rec.Subscriber)
+	drop, err := w.db.DropDeadSubscriber(ctx, workspaceID, rec.Subscriber)
 	if err != nil {
-		w.logger.Warn("board wake: dead-subscriber edge drop failed — the lazy sweep converges",
+		w.logger.Warn("board wake: dead-subscriber drop failed — the lazy sweep converges the edges, EventWaitMax bounds the wait",
 			"workspace", workspaceID, "subscriber", rec.Subscriber, "error", err.Error())
 	}
-	w.logger.Warn("board wake: provably dead subscriber — wake dropped, every board edge dropped",
+	w.logger.Warn("board wake: provably dead subscriber — wake dropped, every board edge dropped, its event-waits released",
 		"workspace", workspaceID, "subscriber", rec.Subscriber, "event", rec.EventID,
-		"entity", rec.EntityShortID, "attempts", attempts, "edges_dropped", dropped,
+		"entity", rec.EntityShortID, "attempts", attempts, "edges_dropped", drop.EdgesDropped,
+		"waits_cleared", strings.Join(drop.WaitsCleared, ","),
 		"cause", boundedErr(cause))
 }
 
@@ -429,7 +459,9 @@ func (w *boardWakeWorker) sweepArm(ctx context.Context) {
 
 // isProvablyDeadSession classifies the provably-dead verdict: the
 // definitive not-found sentinel (#2190's errors.Is contract — never
-// error-text matching), or the typed HTTP 404/410 on the V1 route.
+// error-text matching), a phrase ref that misses the session index
+// (boardSessionRefMissError — absent or tombstoned), or the typed HTTP
+// 404/410 on the V1 route.
 // Everything else (timeouts, 5xx, a pod restarting) is AMBIGUOUS —
 // the bounded wait.
 func isProvablyDeadSession(err error) bool {
@@ -437,6 +469,10 @@ func isProvablyDeadSession(err error) bool {
 		return false
 	}
 	if errors.Is(err, agent.ErrSessionNotFound) {
+		return true
+	}
+	var miss *boardSessionRefMissError
+	if errors.As(err, &miss) {
 		return true
 	}
 	var httpErr *agent.HTTPStatusError

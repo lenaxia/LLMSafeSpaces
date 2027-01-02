@@ -6,6 +6,7 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -26,6 +27,23 @@ type InstanceStore interface {
 // UX gets a clear "this setting is managed by Helm" signal.
 var ErrReadOnly = fmt.Errorf("setting is managed by Helm and cannot be changed via the API")
 
+// ErrValueRejected marks a ValueValidator verdict that the value itself is
+// wrong (e.g. a StorageClass that does not exist). The settings handler
+// maps it to HTTP 422 Unprocessable Entity. Settings audit S5 / F10.
+var ErrValueRejected = errors.New("setting value rejected")
+
+// ErrValidatorUnavailable marks a ValueValidator that could not reach a
+// verdict (e.g. the apiserver lookup failed). Set fails closed — nothing
+// is persisted — and the handler maps it to HTTP 503.
+var ErrValidatorUnavailable = errors.New("setting validator unavailable")
+
+// ValueValidator is a save-time check for one key that needs runtime
+// context the static schema (pattern/min/max) cannot express. It receives
+// the normalized, schema-valid value. It must return nil, or an error
+// wrapping ErrValueRejected or ErrValidatorUnavailable; any other error is
+// treated as ErrValidatorUnavailable (fail closed).
+type ValueValidator func(ctx context.Context, value any) error
+
 // InstanceService implements InstanceSettingsService with a full-map cache
 // and singleflight to prevent thundering herd on TTL expiry.
 type InstanceService struct {
@@ -40,6 +58,10 @@ type InstanceService struct {
 
 	index         map[string]SettingDef
 	helmOverrides map[string]any // key → helm-provided value; presence = read-only
+	// resourceCaps are the cluster maxima for the workspace resource
+	// defaults (SetResourceCaps; zero = uncapped).
+	resourceCaps ResourceCaps
+	validators   map[string]ValueValidator
 }
 
 // NewInstanceService creates a new instance settings service.
@@ -50,7 +72,47 @@ func NewInstanceService(store InstanceStore, logger pkginterfaces.LoggerInterfac
 		ttl:           60 * time.Second,
 		index:         InstanceSettingIndex(),
 		helmOverrides: map[string]any{},
+		validators:    map[string]ValueValidator{},
 	}
+}
+
+// SetValueValidator registers a save-time ValueValidator for key, run by
+// Set after the schema Validate and before persisting. Like
+// SetHelmOverrides it is boot-time wiring: call it before serving
+// requests. Unknown keys are ignored (logged), mirroring SetHelmOverrides.
+func (s *InstanceService) SetValueValidator(key string, fn ValueValidator) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.index[key]; !ok {
+		if s.logger != nil {
+			s.logger.Warn("value_validator_ignored_unknown_key", "key", key)
+		}
+		return
+	}
+	s.validators[key] = fn
+}
+
+// HelmPinnedString reports whether a string-typed key is helm-managed
+// (Tier 1) and, if so, the pinned value. Consumers that must treat a pin as
+// POLICY rather than a default (e.g. the workspace service rejecting a
+// differing request-body storage class) use this instead of comparing
+// against GetString, which cannot tell a pin from a DB value.
+//
+// A pinned value that is not a string is an error, not ("", true): callers
+// enforcing the pin must fail closed rather than read a wrong-typed
+// override as "no pin".
+func (s *InstanceService) HelmPinnedString(key string) (string, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v, ok := s.helmOverrides[key]
+	if !ok {
+		return "", false, nil
+	}
+	str, isStr := v.(string)
+	if !isStr {
+		return "", true, fmt.Errorf("helm override for %q has type %T, want string", key, v)
+	}
+	return str, true, nil
 }
 
 // SetHelmOverrides marks the given keys as helm-managed (Tier 1) and pins
@@ -201,9 +263,29 @@ func (s *InstanceService) Set(ctx context.Context, key string, value any) error 
 	if !ok {
 		return fmt.Errorf("unknown instance setting key: %q", key)
 	}
+	// A statically ReadOnly key is a Helm projection (email.*): refused
+	// whether or not Helm configured a value.
+	if def.ReadOnly {
+		return ErrReadOnly
+	}
 	normalized := Normalize(def, value)
 	if err := Validate(def, normalized); err != nil {
 		return err
+	}
+	// Cross-key: the resource guarantee/maximum pair and the cluster caps.
+	if err := s.validateResourcePair(ctx, key, normalized); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	validator := s.validators[key]
+	s.mu.RUnlock()
+	if validator != nil {
+		if err := validator(ctx, normalized); err != nil {
+			if errors.Is(err, ErrValueRejected) || errors.Is(err, ErrValidatorUnavailable) {
+				return err
+			}
+			return fmt.Errorf("%w: key %q: %w", ErrValidatorUnavailable, key, err)
+		}
 	}
 
 	raw, err := json.Marshal(normalized)

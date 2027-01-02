@@ -136,11 +136,12 @@ test.describe("sidebar full-edge gesture (#1629)", () => {
     // `DIV.fixed.inset-0` = backdrop; fail runs tapped the drawer's
     // "Safe Space" heading and the drawer stayed open → the CI flake,
     // ~170ms crossover, slow runners fail consistently). The backdrop's
-    // onClick IS the deterministic touch close affordance; tap it well
-    // right of the 256px drawer and outside the 30px edge band.
+    // onClick IS the deterministic touch close affordance; tap it inside
+    // the uncovered 10% strip right of the 90vw drawer (390px viewport →
+    // drawer ends at 351px; tap at 375) and outside the 30px edge band.
     const vp = page.viewportSize();
     if (!vp) throw new Error("viewport size unavailable");
-    await page.touchscreen.tap(vp.width - 60, vp.height / 2);
+    await page.touchscreen.tap(vp.width - 15, vp.height / 2);
     await expect(page.getByRole("button", { name: "Open menu" })).toBeVisible({ timeout: 5000 });
 
     // The drawer slides out over 200ms: wait until the hamburger's box is
@@ -155,5 +156,34 @@ test.describe("sidebar full-edge gesture (#1629)", () => {
     );
     await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await expect(page.getByRole("button", { name: "Close menu" })).toBeVisible({ timeout: 5000 });
+  });
+
+  test("the open drawer is 90% of the viewport width and the remaining 10% backdrop closes it", async ({ page }) => {
+    await mockAuthenticated(page);
+    await page.goto("/chat/ws-1/sess-1");
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await expect(page.getByRole("button", { name: "Close menu" })).toBeVisible({ timeout: 5000 });
+
+    const vp = page.viewportSize();
+    if (!vp) throw new Error("viewport size unavailable");
+    const drawer = page.locator('div[aria-label="Navigation"]');
+    // Wait out the 200ms slide-in, then pin the geometry: 0.9 * 390 = 351.
+    await expect.poll(async () => (await drawer.boundingBox())?.x ?? -1).toBe(0);
+    const box = await drawer.boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.width)).toBe(Math.round(vp.width * 0.9));
+    // The inner <aside> fills the drawer (not the desktop 16rem column).
+    const aside = await page.locator('aside[aria-label="Navigation"]').boundingBox();
+    expect(Math.round(aside!.width)).toBe(Math.round(vp.width * 0.9));
+
+    // The uncovered strip hit-tests to the backdrop, and tapping it closes.
+    const tapX = vp.width - Math.floor((vp.width * 0.1) / 2);
+    const hit = await page.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x ?? 0, y ?? 0);
+      return el?.classList.contains("inset-0") ?? false;
+    }, [tapX, vp.height / 2]);
+    expect(hit).toBe(true);
+    await page.touchscreen.tap(tapX, vp.height / 2);
+    await expect(page.getByRole("button", { name: "Open menu" })).toBeVisible({ timeout: 5000 });
   });
 });

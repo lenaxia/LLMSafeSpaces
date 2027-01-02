@@ -262,6 +262,12 @@ func (r *WorkspaceReconciler) clearHarnessBindingPending(ws *v1.Workspace) {
 			c.Status = "False"
 			c.Reason = "HarnessBound"
 			c.Message = "harness bound; workspace is harness-immutable for its lifetime"
+			// The parked status message goes with it (2026-12-27
+			// e845e1d1: "waiting for harness selection" outlived the
+			// bind and masked the real pod-create refusal).
+			if ws.Status.Message == "waiting for harness selection" {
+				ws.Status.Message = ""
+			}
 		}
 	}
 }

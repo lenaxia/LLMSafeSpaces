@@ -121,9 +121,11 @@ func TestSetHelmOverrides_IgnoresUnknownKeys(t *testing.T) {
 		"email.nonexistent": "value",
 	})
 	// Should not panic; the unknown key is simply not tracked.
+	// Only the statically ReadOnly projections (email.*) stay read-only.
+	static := InstanceSettingIndex()
 	schema := svc.Schema()
 	for _, def := range schema {
-		assert.False(t, def.ReadOnly, "no key should be ReadOnly after setting only an unknown key")
+		assert.Equal(t, static[def.Key].ReadOnly, def.ReadOnly, "an unknown override key must not make %q read-only", def.Key)
 	}
 }
 

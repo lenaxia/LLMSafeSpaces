@@ -134,13 +134,15 @@ var manifests = map[string]Manifest{
 	// topology (pod_builder.go): GOPATH=/workspace/.local/share/go,
 	// CARGO_HOME=/workspace/.local/share/cargo,
 	// MISE_DATA_DIR=/workspace/.local/share/mise, $HOME=/home/sandbox,
-	// /tmp = PVC "tmp" subpath. Since #1758 the platform env sets
-	// GOCACHE/GOTMPDIR to a dedicated emptyDir (/sandbox-cache/*), so
-	// the HOME-side go-build/gotmp classes below are LEGACY-DEBRIS
-	// sweepers: pre-#1758 pods and lanes that override the env still
-	// fill these PVC paths; fresh default pods do not. GOMODCACHE
-	// remains unset in the pod env (GOPATH's pkg/mod — the durable
-	// module cache, deliberately PVC-backed per #1758's ruling).
+	// /tmp = PVC "tmp" subpath. The platform env sets
+	// GOCACHE=/home/sandbox/.cache/go-build and GOTMPDIR=/tmp — both on
+	// the PVC (the #1758/#2420 /sandbox-cache emptyDir is gone), so the
+	// go-build-cache class below is THE live Go build cache (its steady
+	// size is bounded by agentd's pkg/gocachetrim; this class is the
+	// pressure-time full reclaim) and tmp-build-residue sweeps GOTMPDIR's
+	// go-build* corpses. GOMODCACHE remains unset in the pod env
+	// (GOPATH's pkg/mod — the durable module cache, deliberately
+	// PVC-backed per #1758's ruling).
 	"opencode": {
 		Base: "opencode",
 		Roots: []CacheRoot{

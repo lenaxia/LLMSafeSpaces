@@ -181,7 +181,15 @@ export function useChatStream(workspaceId: string | undefined, sessionId: string
         };
         onComplete(msg);
       } catch (err: unknown) {
-        if (err instanceof ApiClientError && err.status === 429) {
+        if (err instanceof ApiClientError && err.status === 429 && isUsageQuotaExceeded(err)) {
+          // A usage-quota refusal (coverage audit S11) is NOT the
+          // active-session cap: it lasts until the quota period resets.
+          // The at-cap banner said "Session limit reached — retrying in
+          // 60s" and then just disappeared (nothing is re-sent), so the
+          // user was told the wrong cause and a retry that never came.
+          // Say what happened.
+          setError(usageQuotaMessage(err.body.event_type));
+        } else if (err instanceof ApiClientError && err.status === 429) {
           const retryAfter = Number(err.body.retryAfter ?? 60);
           setAtCapRetryAfter(isNaN(retryAfter) ? 60 : retryAfter);
         } else if (err instanceof ApiClientError && err.status === 503) {
@@ -192,7 +200,9 @@ export function useChatStream(workspaceId: string | undefined, sessionId: string
           setError(
             typeof apiMessage === "string" && apiMessage.length > 0
               ? apiMessage
-              : "The agent is not responding. Please try again in a moment.",
+              : isQuotaCheckUnavailable(err)
+                ? "Usage quota check is temporarily unavailable, so the message was not sent. Please try again in a moment."
+                : "The agent is not responding. Please try again in a moment.",
           );
         } else {
           const message = err instanceof Error ? err.message : "Failed to send message";
@@ -227,4 +237,26 @@ export function useChatStream(workspaceId: string | undefined, sessionId: string
     streamTimedOut,
     clearStreamTimedOut,
   };
+}
+
+// The proxy's usage-quota gate (api/internal/handlers/proxy.go
+// checkProxyQuota): 429 {"error":"quota exceeded","event_type":...} when
+// the period's quota is used up, 503 {"error":"quota check unavailable,
+// please retry"} when enforcement cannot reach its data (fail closed).
+function isUsageQuotaExceeded(err: ApiClientError): boolean {
+  return err.body?.error === "quota exceeded";
+}
+
+function isQuotaCheckUnavailable(err: ApiClientError): boolean {
+  return typeof err.body?.error === "string" && err.body.error.startsWith("quota check unavailable");
+}
+
+const QUOTA_EVENT_LABELS: Record<string, string> = {
+  llm_tokens: "LLM token",
+  llm_request: "LLM request",
+};
+
+function usageQuotaMessage(eventType?: string): string {
+  const label = eventType ? QUOTA_EVENT_LABELS[eventType] ?? eventType : "";
+  return `Usage quota reached${label ? ` (${label} limit)` : ""}. Messages can't be sent until your quota resets. Ask an administrator to raise the limit if you need more.`;
 }

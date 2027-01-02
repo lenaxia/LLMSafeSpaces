@@ -15,8 +15,8 @@ import (
 
 // BoardPendingWork is the pending-work answer for one workspace as it
 // crosses the controller seam (the wire shape of pkg/board's
-// WorkspacePendingWork): the non-terminal row counts across EVERY project
-// targeting the workspace. The field breakdown is the deliverable's
+// WorkspacePendingWork): the pending row counts across EVERY active,
+// unpaused project targeting the workspace. The field breakdown is the deliverable's
 // observable why-not-suspended surface — the controller logs/records these
 // counts verbatim when they defer an idle-suspend.
 //
@@ -28,9 +28,10 @@ import (
 // the pod and burned every worker's claim.
 //
 // The fix direction (owner-approved): the AUTOMATIC idle path must consult
-// the board before it fires. A workspace with any non-terminal board row
-// (backlog / in_progress / in_review / failed — pending work in ANY project
-// targeting the workspace) is NOT idle and its idle timer DEFERS. The
+// the board before it fires. A workspace with pending board work (claimable
+// backlog, in_progress rows, live reviewer claims — settings audit S3
+// narrowed failed, unclaimed in_review, paused and archived rows out) is
+// NOT idle and its idle timer DEFERS, up to the deferral max-age. The
 // manual path is untouched: an explicit owner suspend (Spec.Suspend=true)
 // is honored before this consult ever runs — the owner decides; the veto
 // only guards the automatic path.
@@ -55,8 +56,7 @@ type BoardPendingWork struct {
 	Total        int `json:"total"`
 	Backlog      int `json:"backlog"`
 	InProgress   int `json:"inProgress"`
-	InReview     int `json:"inReview"`
-	Failed       int `json:"failed"`
+	ReviewClaims int `json:"reviewClaims"`
 	PendingInput int `json:"pendingInput"`
 	Projects     int `json:"projects"`
 }

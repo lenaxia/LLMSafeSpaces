@@ -365,25 +365,94 @@ func TestPolicyHandler_Put_AllowedModels_EmptyBedrockAllowlist_FailsOpen(t *test
 	}
 }
 
-func TestIsBedrockModelID(t *testing.T) {
-	cases := []struct {
-		id   string
-		want bool
-	}{
-		{"anthropic.claude-sonnet-5-5", true},
-		{"us.anthropic.claude-sonnet-5-5", true},
-		{"eu.anthropic.claude-opus-5-6", true},
-		{"apac.anthropic.claude-haiku-5-5", true},
-		{"claude-sonnet-5-5", false},            // bare, no vendor prefix — direct Anthropic API shape
-		{"gpt-4o", false},                       // OpenAI
-		{"litellm/custom-model", false},         // custom endpoint, slash-shaped
-		{"openai_compatible.claude-5-5", false}, // not a real region prefix
-		{"anthropic.", false},                   // vendor prefix with nothing after
-		{"", false},
+// --- Vendor-agnostic Bedrock IDs (OpenAI-on-Bedrock, 2026-12-27) ---
+//
+// The shape test (secrets.IsBedrockModelID, table-tested in pkg/secrets)
+// used to recognize only the "anthropic." vendor, so an OpenAI-on-Bedrock
+// inference profile like global.openai.gpt-6.3-astra was classed
+// non-Bedrock and bypassed the IAM-derived subset validation entirely:
+// an org could write a Bedrock ID IAM does not permit. These exercise the
+// real PUT path end to end.
+
+var fakeMixedVendorBedrockInvokeModelIDs = []string{
+	"us.anthropic.claude-sonnet-5-5",
+	"global.anthropic.claude-fable-5-2",
+	"global.openai.gpt-6.2-sol",
+}
+
+func TestPolicyHandler_Put_AllowedModels_OpenAIBedrockIDsInAllowlist_Accepted(t *testing.T) {
+	store := newMockPolicyStore()
+	h := setupPolicyRouter(t, store)
+	h.SetBedrockModelSource(func() []string { return fakeMixedVendorBedrockInvokeModelIDs })
+
+	w := doRequest(setupPolicyTestRouter(h), "PUT", "/api/v1/orgs/org-1/policies/allowed_models",
+		`["global.openai.gpt-6.2-sol", "global.anthropic.claude-fable-5-2", "gpt-6.2-sol"]`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for in-allowlist OpenAI/Anthropic Bedrock IDs plus a direct-OpenAI ID, got %d: %s", w.Code, w.Body.String())
 	}
-	for _, tc := range cases {
-		if got := isBedrockModelID(tc.id); got != tc.want {
-			t.Errorf("isBedrockModelID(%q) = %v, want %v", tc.id, got, tc.want)
-		}
+	store.mu.Lock()
+	_, stored := store.policies["org-1"][types.PolicyAllowedModels]
+	store.mu.Unlock()
+	if !stored {
+		t.Error("accepted write must reach the store")
+	}
+}
+
+func TestPolicyHandler_Put_AllowedModels_OpenAIBedrockIDOutsideAllowlist_Rejected(t *testing.T) {
+	store := newMockPolicyStore()
+	h := setupPolicyRouter(t, store)
+	h.SetBedrockModelSource(func() []string { return fakeMixedVendorBedrockInvokeModelIDs })
+
+	// gpt-6.3-astra is a real Bedrock profile but NOT in this fake
+	// invokable set — the org must not be able to widen to it. The
+	// direct-OpenAI "gpt-6.3-astra" (no vendor/region prefix) is a
+	// different provider's ID and must be left alone.
+	w := doRequest(setupPolicyTestRouter(h), "PUT", "/api/v1/orgs/org-1/policies/allowed_models",
+		`["global.openai.gpt-6.2-sol", "global.openai.gpt-6.3-astra", "us.openai.gpt-6.2-sol", "gpt-6.3-astra"]`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for OpenAI Bedrock IDs outside the invokable set, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Rejected []string `json:"rejected"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := []string{"global.openai.gpt-6.3-astra", "us.openai.gpt-6.2-sol"}
+	if len(resp.Rejected) != len(want) || resp.Rejected[0] != want[0] || resp.Rejected[1] != want[1] {
+		t.Errorf("expected rejected=%v (direct-OpenAI gpt-6.3-astra untouched), got %v", want, resp.Rejected)
+	}
+	store.mu.Lock()
+	_, stored := store.policies["org-1"][types.PolicyAllowedModels]
+	store.mu.Unlock()
+	if stored {
+		t.Error("rejected write must not reach the store")
+	}
+}
+
+func TestPolicyHandler_Put_AllowedModels_BareOpenAIFoundationID_Rejected(t *testing.T) {
+	store := newMockPolicyStore()
+	h := setupPolicyRouter(t, store)
+	h.SetBedrockModelSource(func() []string { return fakeMixedVendorBedrockInvokeModelIDs })
+
+	// The bare foundation-model form is Bedrock-shaped but never in the
+	// IAM invokable set (only inference profiles are) — same trap the
+	// models handler filters for anthropic.* bare IDs.
+	w := doRequest(setupPolicyTestRouter(h), "PUT", "/api/v1/orgs/org-1/policies/allowed_models",
+		`["openai.gpt-6.2-sol"]`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a bare openai.* foundation ID outside the invokable set, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPolicyHandler_Put_AllowedModels_DirectOpenAIIDs_Untouched(t *testing.T) {
+	store := newMockPolicyStore()
+	h := setupPolicyRouter(t, store)
+	h.SetBedrockModelSource(func() []string { return fakeMixedVendorBedrockInvokeModelIDs })
+
+	w := doRequest(setupPolicyTestRouter(h), "PUT", "/api/v1/orgs/org-1/policies/allowed_models",
+		`["gpt-6.2-sol", "gpt-6.3-astra", "openai/gpt-6.2-sol"]`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 — direct-OpenAI / router IDs are not Bedrock and must pass through, got %d: %s", w.Code, w.Body.String())
 	}
 }

@@ -38,7 +38,7 @@ A `Workspace` is the unit of lifecycle management. It owns a PVC and (when activ
 | `storage` | [WorkspaceStorageConfig](#workspacestorageconfig) | *required* | PVC configuration. |
 | `networkAccess` | [WorkspaceNetworkAccess](#workspacenetworkaccess) | *nil* | Network access rules. `securityPolicy.network` supersedes. |
 | `autoSuspend` | [WorkspaceAutoSuspend](#workspaceautosuspend) | *nil* | Auto-suspend after idle. |
-| `ttlSecondsAfterSuspended` | int64 | `0` | Seconds before a Suspended workspace is auto-deleted. `0` = never. |
+| `ttlSecondsAfterSuspended` | int64 | `0` | Seconds before a Suspended workspace is auto-deleted, including its PVC (all workspace data). Held while board work targets the workspace (`TTLDeletionDeferred` condition). `0` = never. |
 | `packages` | [][WorkspacePackageSet](#workspacepackageset) | *nil* | Runtime-specific packages installed by init container on every pod start. Idempotent. |
 | `initScript` | string | *nil* | Shell script run by the `workspace-setup` init container before the main container starts. Runs on every pod start (including resume). |
 | `maxActiveSessions` | int32 | `5` | Max concurrent active sessions (in-flight or open connections). Range 1–20. Enforced by the API proxy. |

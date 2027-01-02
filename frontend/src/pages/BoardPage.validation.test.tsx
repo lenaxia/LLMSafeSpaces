@@ -7,6 +7,7 @@ import {
   renderBoard,
   seedBoard,
   mockCreateProject,
+  mockGetUserBoardConfig,
   mockCreateEpic,
   mockCreateTask,
   mockUpdateTask,
@@ -134,6 +135,34 @@ describe("BoardPage — OR4 pr:N tag validation (create/edit surfaces)", () => {
         expect.objectContaining({ name: "New", targetWorkspaceId: "ws-1", workerSlots: 3 }),
       ),
     );
+  });
+
+  // F20: "Default worker slots" in Board defaults was dead from the UI —
+  // the New project form always sent a hard-coded 2.
+  it("new project slots are seeded from the stored Board default and submitted untouched", async () => {
+    mockCreateProject.mockResolvedValue({});
+    mockGetUserBoardConfig.mockResolvedValue({ reviewColumn: "auto", autoAssignReviewer: true, defaultWorkerSlots: 5 });
+    renderBoard();
+    await screen.findByTestId("swimlane-prj-aaaa1111");
+    fireEvent.click(screen.getByTestId("new-project-button"));
+    await waitFor(() => expect((screen.getByTestId("project-slots") as HTMLInputElement).value).toBe("5"));
+    await waitFor(() =>
+      expect((screen.getByTestId("project-workspace") as HTMLSelectElement).querySelector('option[value="ws-1"]')).not.toBeNull(),
+    );
+    fireEvent.change(screen.getByTestId("project-name"), { target: { value: "New" } });
+    fireEvent.change(screen.getByTestId("project-workspace"), { target: { value: "ws-1" } });
+    fireEvent.click(screen.getByTestId("project-create"));
+    await waitFor(() =>
+      expect(mockCreateProject).toHaveBeenCalledWith(expect.objectContaining({ workerSlots: 5 })),
+    );
+  });
+
+  it("new project slots fall back to 2 when the Board defaults cannot be read", async () => {
+    mockGetUserBoardConfig.mockRejectedValue(new Error("down"));
+    renderBoard();
+    await screen.findByTestId("swimlane-prj-aaaa1111");
+    fireEvent.click(screen.getByTestId("new-project-button"));
+    expect((screen.getByTestId("project-slots") as HTMLInputElement).value).toBe("2");
   });
 
   it("renders the dependency 409 with guard code + did-you-mean suggestions (R4a)", async () => {

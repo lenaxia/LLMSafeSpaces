@@ -48,18 +48,34 @@ func TestListSessionIndex_ExcludesDeletedRows(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// TestMarkSessionIndexDeleted_MarksTree: the durable death mark covers
-// the session AND its descendants (the DeleteSessionTree shape) — a
-// soft-deleted parent must not leave orphan children rendering.
-func TestMarkSessionIndexDeleted_MarksTree(t *testing.T) {
+// TestTombstoneSessionTree_OneStatement: the S4 commit point is ONE
+// statement — the tombstone insert and the row delete cannot land
+// apart, so a nil error means the tombstone is durable.
+func TestTombstoneSessionTree_OneStatement(t *testing.T) {
 	svc, mock, cleanup := setupMockDB(t)
 	defer cleanup()
 
-	mock.ExpectExec(regexp.QuoteMeta(`WITH RECURSIVE descendants`)).
+	mock.ExpectQuery(`(?s)WITH RECURSIVE descendants.*INSERT INTO session_tombstones.*DELETE FROM session_index`).
 		WithArgs("ws-1", "ses_gone").
-		WillReturnResult(sqlmock.NewResult(0, 2))
+		WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow("ses_gone").AddRow("ses_child"))
 
-	err := svc.MarkSessionIndexDeleted(context.Background(), "ws-1", "ses_gone")
+	ids, err := svc.TombstoneSessionTree(context.Background(), "ws-1", "ses_gone")
 	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ses_gone", "ses_child"}, ids)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestTombstoneSessionTree_DBFaultIsError: a DB fault surfaces — the
+// caller must not report the delete done (S4 criterion 2).
+func TestTombstoneSessionTree_DBFaultIsError(t *testing.T) {
+	svc, mock, cleanup := setupMockDB(t)
+	defer cleanup()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`WITH RECURSIVE descendants`)).
+		WithArgs("ws-1", "ses_gone").
+		WillReturnError(assert.AnError)
+
+	_, err := svc.TombstoneSessionTree(context.Background(), "ws-1", "ses_gone")
+	require.ErrorIs(t, err, assert.AnError)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

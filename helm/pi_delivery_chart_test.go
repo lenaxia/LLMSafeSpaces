@@ -96,6 +96,7 @@ func TestPiDelivery_OneSidedHashOverrideFailsRender(t *testing.T) {
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"-f", valuesPath,
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -119,6 +120,7 @@ func TestPiDelivery_OneSidedArm64OverrideFailsRender(t *testing.T) {
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"-f", valuesPath,
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"--set-string", "controller.opencodeDelivery.image=ghcr.io/lenaxia/llmsafespaces/opencode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -144,7 +146,8 @@ func TestPiDelivery_HashesWithoutImageFailsRender(t *testing.T) {
     binarySHA256Arm64: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
-		"--kube-version", testKubeVersion, "-f", valuesPath)
+		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid", "-f", valuesPath)
 	out, err := cmd.CombinedOutput()
 	require.Error(t, err, "hashes without an image must fail the render; output: %s", out)
 	// The pi mandatory gate fires first (render order): both messages

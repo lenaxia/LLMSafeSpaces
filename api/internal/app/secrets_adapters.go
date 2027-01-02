@@ -1243,7 +1243,10 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 		ModelAllowlist: append([]string(nil), modelIDs...),
 	}
 	for _, id := range modelIDs {
-		pd.Models = append(pd.Models, secrets.LLMModelConfig{ID: id})
+		// The IAM allowlist carries IDs only; the declared name and
+		// limits come from the platform's per-model table (a bare ID
+		// reaches pi as a 128k default — tsk-gilded-harvest-notices).
+		pd.Models = append(pd.Models, secrets.EnrichBedrockModel(secrets.LLMModelConfig{ID: id}))
 	}
 	if err := pd.Validate(); err != nil {
 		// Defensive: a construction bug here must not silently seed an

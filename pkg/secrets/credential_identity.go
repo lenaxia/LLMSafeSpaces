@@ -156,12 +156,29 @@ var BedrockInvokeModelIDs = []string{
 	// BEDROCK_INVOKE_MODEL_IDS (cross-repo, no automated pin -- see
 	// that function's comment for the real destination-region
 	// verification this list depends on).
+	//
+	// 2026-12-27: Claude Fable 5.2 (global. only -- the CDK record
+	// grants no us. profile for it) and OpenAI GPT-6.2 Sol / GPT-6.3
+	// Astra (us. + global.; their model cards say bare in-Region
+	// invocation is not supported on bedrock-runtime, so no bare
+	// openai.* ID is ever listed). Mirrors the exact
+	// BEDROCK_INVOKE_MODEL_IDS value llmsafespaces-aws-cdk PR #25
+	// emits (BEDROCK_INVOKE_PROFILE_IDS(): every us.* profile, then
+	// every global.*, in record order) -- pinned here by
+	// TestBedrockInvokeModelIDs_FallbackPinned and, against the CDK
+	// literal, by api/internal/app's
+	// TestResolveBedrockInvokeModelIDs_CDKValue_MatchesFallback.
 	"us.anthropic.claude-sonnet-5-5",
 	"us.anthropic.claude-sonnet-5-6",
 	"us.anthropic.claude-opus-5-5",
 	"us.anthropic.claude-haiku-5-5",
+	"us.openai.gpt-6.2-sol",
+	"us.openai.gpt-6.3-astra",
 	"global.anthropic.claude-sonnet-5-5",
 	"global.anthropic.claude-sonnet-5-6",
 	"global.anthropic.claude-opus-5-5",
 	"global.anthropic.claude-haiku-5-5",
+	"global.anthropic.claude-fable-5-2",
+	"global.openai.gpt-6.2-sol",
+	"global.openai.gpt-6.3-astra",
 }

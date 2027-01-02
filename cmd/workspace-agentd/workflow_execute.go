@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/expr-lang/expr"
@@ -595,7 +596,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	sessionID := data.SessionID
 	if sessionID == "" {
 		var failCode, failDetail string
-		sessionID, failCode, failDetail = createOpencodeSession(ctx, password)
+		sessionID, failCode, failDetail = createOpencodeSession(ctx, password, data.Title)
 		if sessionID == "" {
 			// #1457: a FAILED CREATE is never a missing session — a
 			// transient opencode 5xx here must stay distinguishable
@@ -616,7 +617,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 		// criteria on board_create_story/board_import_plan; #1946's
 		// grant stays reviewer-persona-only).
 		if req.NodeID == "board-worker" {
-			boardWorkerSessions.record(sessionID)
+			boardWorkerSessions.recordTask(sessionID, boardTaskFromWorkerTitle(data.Title))
 		}
 	}
 
@@ -646,10 +647,23 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// and the board spawner's model_apply_failed arm surfaces the story
 	// wait_reason. The read-back is the ONE honest check: the probe was
 	// a one-off human procedure; this is its permanent form.
+	//
+	// ONE seam client carries the apply, the verification, AND the
+	// board-worker charter (tsk-rugged-railroad-wounds): the charter
+	// rides exactly the harness client (agent addr + the 2.x
+	// generation latch) the stamp was verified on, resolved HERE,
+	// synchronously, before the verdict. The detached delivery used to
+	// re-resolve both lazily at goroutine start — a late-scheduled
+	// goroutine then dispatched on whatever the process state said by
+	// then (the 2027-01-02 self-hosted red: a previous spawn's charter
+	// landed on the next harness ahead of its verification; on a live
+	// pod, a spawn straddling the boot latch flip would verify on one
+	// generation and charter on the other).
+	spawnSeam := seamClientWithPassword(password)
 	if data.Model != "" {
-		code, detail := applyAgentNodeModel(ctx, password, sessionID, data.Model)
+		code, detail := applyAgentNodeModel(ctx, spawnSeam, sessionID, data.Model)
 		if code == "" {
-			code, detail = verifyAgentNodeModelStamp(ctx, password, sessionID, data.Model)
+			code, detail = verifyAgentNodeModelStamp(ctx, spawnSeam, sessionID, data.Model)
 		}
 		if code != "" {
 			if req.NodeID == "board-worker" {
@@ -702,8 +716,13 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// teardown); the production spawner is the only issuer
 	// (session: "new").
 	if req.NodeID == "board-worker" {
-		//nolint:gosec,contextcheck // G118: deliberate — the charter delivery outlives the spawn request BY DESIGN (the request context dies with the early envelope; the bound lives in the helper); a delivery failure is the lease-lapse heal's case
-		go dispatchAgentMessageDetached(password, sessionID, data.Agent, prompt, req.WorkflowID, req.NodeID, req.RunID)
+		// Reached ONLY past a green verification (or a model-less
+		// dispatch): the verdict above is synchronous and a refusal
+		// returned before this line, so the charter cannot precede the
+		// stamp check (TestPin_MS_V2Generation_FreshSpawnStampVerification
+		// + its mutant negative pin the order with fake-side sync points).
+		//nolint:contextcheck // the charter delivery outlives the request BY DESIGN (see startBoardWorkerCharter)
+		startBoardWorkerCharter(spawnSeam, sessionID, data.Agent, prompt, req.WorkflowID, req.NodeID, req.RunID)
 		writeWorkflowSuccessSession(w, map[string]any{
 			"session_id": sessionID,
 			"dispatched": true,
@@ -749,7 +768,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// identity, the arm holds the wire. On pi the turn rides the
 	// adapter's create → send → settle → history flow.
 	dedupeKey := workflowAgentMessageKey(req.WorkflowID, req.NodeID, req.RunID)
-	turn, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, data.Agent, dedupeKey)
+	turn, err := spawnSeam.SessionSendAgent(ctx, sessionID, prompt, data.Agent, dedupeKey)
 	if err != nil {
 		if errors.Is(err, agent.ErrSessionNotFound) {
 			// The session is GONE — reporting an id would assert a
@@ -970,17 +989,21 @@ func loadSecretsEnv() (map[string]string, error) {
 	if err != nil {
 		return map[string]string{}, err
 	}
-	result := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			continue
-		}
-		result[line[:idx]] = line[idx+1:]
+	// #2597: the file's ONLY writer is secrets.FormatEnvLine —
+	// `export NAME='value'` records, values single-quote-escaped and
+	// possibly multi-line. The pre-fix parser split on newlines and on
+	// the first '=', so every key came out as "export NAME" with a
+	// still-quoted value and NO {{secrets.*}} ref could ever resolve
+	// (nightly probe 52340665920: the echo upstream received the
+	// literal "Bearer {{secrets.WT1455_PROBE_TOKEN}}"). Decode with the
+	// same grammar the spawn-env consumer uses.
+	entries, err := scanShellquoteExports(string(data))
+	if err != nil {
+		return map[string]string{}, fmt.Errorf("secrets-env %s: %w", secretsEnvPathFromEnv(), err)
+	}
+	result := make(map[string]string, len(entries))
+	for _, e := range entries {
+		result[e.name] = e.value
 	}
 	return result, nil
 }
@@ -1002,8 +1025,8 @@ func resolveSecretRef(s string, secrets map[string]string) string {
 // The ref parses in the dispatch encoding "provider/model" (the
 // models_handler first-"/" convention; a bare flat id rides verbatim —
 // the opencode arm resolves it, pi refuses it typed).
-func applyAgentNodeModel(ctx context.Context, password, sessionID, model string) (string, string) {
-	err := seamClientWithPassword(password).SessionSetModel(ctx, sessionID, parseModelRefWire(model))
+func applyAgentNodeModel(ctx context.Context, seam agent.SeamClient, sessionID, model string) (string, string) {
+	err := seam.SessionSetModel(ctx, sessionID, parseModelRefWire(model))
 	if err == nil {
 		return "", ""
 	}
@@ -1054,8 +1077,8 @@ func applyAgentNodeModel(ctx context.Context, password, sessionID, model string)
 // is): a harness default (the fallback the #2348 class silently
 // produced) is a disagreement, never a pass. A bare flat ref compares
 // the id half only (the provider is the harness's own resolution).
-func verifyAgentNodeModelStamp(ctx context.Context, password, sessionID, dispatched string) (string, string) {
-	stamp, err := seamClientWithPassword(password).SessionModelStamp(ctx, sessionID)
+func verifyAgentNodeModelStamp(ctx context.Context, seam agent.SeamClient, sessionID, dispatched string) (string, string) {
+	stamp, err := seam.SessionModelStamp(ctx, sessionID)
 	if err != nil {
 		return agentd.ErrorCodeModelApplyFailed,
 			fmt.Sprintf("the model stamp could not be verified — the session's model-stamp surface read failed (%v); dispatched %q stays unverified and the spawn refuses (never a silently-unverified boot)", err, dispatched)
@@ -1091,6 +1114,25 @@ func parseModelRefWire(model string) agent.ModelRefWire {
 	return agent.ModelRefWire{Provider: model[:idx], ID: model[idx+1:]}
 }
 
+// charterLaunchHook, when set (tests only), is called synchronously on
+// the spawn goroutine at the moment the board-worker charter is
+// launched — the ordering pin's product-side sync point: with the
+// stamp verification's read held open by the fake, a launch observed
+// here is a charter that did not wait on the verdict, regardless of
+// when the detached goroutine is scheduled.
+var charterLaunchHook atomic.Pointer[func(sessionID string)]
+
+// startBoardWorkerCharter launches the detached charter delivery. It is
+// the ONE launch site (the spawn calls it only past a green
+// verification).
+func startBoardWorkerCharter(seam agent.SeamClient, sessionID, agentName, prompt, workflowID, nodeID, runID string) {
+	if hook := charterLaunchHook.Load(); hook != nil {
+		(*hook)(sessionID)
+	}
+	//nolint:gosec,contextcheck // G118: deliberate — the charter delivery outlives the spawn request BY DESIGN (the request context dies with the early envelope; the bound lives in the helper); a delivery failure is the lease-lapse heal's case
+	go dispatchAgentMessageDetached(seam, sessionID, agentName, prompt, workflowID, nodeID, runID)
+}
+
 // dispatchAgentMessageDetached delivers the board-worker charter
 // message WITHOUT holding the spawn response (the 2026-10-29
 // live-fire fix's delivery leg): the goroutine owns the full blocking
@@ -1106,11 +1148,16 @@ func parseModelRefWire(model string) agent.ModelRefWire {
 // the spawn already succeeded, the worker self-directs, and a worker
 // that never started is the lease-lapse heal's case, not this
 // goroutine's.
-func dispatchAgentMessageDetached(password, sessionID, agentName, prompt, workflowID, nodeID, runID string) {
+//
+// seam is the client the spawn's model apply + stamp verification ran
+// on, bound by the caller BEFORE the goroutine starts — never
+// re-resolved here (the lazy resolution let a late-scheduled delivery
+// dispatch on a different harness client than the one verified).
+func dispatchAgentMessageDetached(seam agent.SeamClient, sessionID, agentName, prompt, workflowID, nodeID, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	dedupeKey := workflowAgentMessageKey(workflowID, nodeID, runID)
-	_, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)
+	_, err := seam.SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)
 	if err != nil {
 		// F (the 2026-12-18 storm's invisible leg): the failure class is
 		// counted, not just logged — the incident's warns fired
@@ -1199,8 +1246,13 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 // ErrorCode=="" there — a phantom delivered fire). Only the message
 // leg's gone verdict reports session_not_found — a session that
 // existed at create and vanished before/during the turn.
-func createOpencodeSession(ctx context.Context, password string) (sessionID, failCode, failDetail string) {
-	id, err := seamClientWithPassword(password).SessionCreate(ctx, "")
+//
+// title names the created session (the board worker's "<short id>
+// <story title>", tsk-spurious-wagon-types); "" creates untitled — the
+// seam omits the key so the harness auto-titles after the first
+// exchange.
+func createOpencodeSession(ctx context.Context, password, title string) (sessionID, failCode, failDetail string) {
+	id, err := seamClientWithPassword(password).SessionCreate(ctx, title)
 	if err != nil {
 		var se *agent.HTTPStatusError
 		if errors.As(err, &se) {
@@ -1246,5 +1298,6 @@ func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool
 		return false
 	}
 	currentSessionShortIDs().forget(sessionID)
+	notifyOpencodeSessionDeleted()
 	return true
 }

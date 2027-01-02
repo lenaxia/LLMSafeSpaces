@@ -75,6 +75,22 @@ func (m *MockWorkspaceService) RefreshWorkspaceCompute(ctx context.Context, user
 	return args.Get(0).(*types.RefreshWorkspaceResult), args.Error(1)
 }
 
+func (m *MockWorkspaceService) GetWorkspaceResources(ctx context.Context, userID, workspaceID string) (*types.WorkspaceResourcesResult, error) {
+	args := m.Called(ctx, userID, workspaceID)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*types.WorkspaceResourcesResult), args.Error(1)
+}
+
+func (m *MockWorkspaceService) UpdateWorkspaceResources(ctx context.Context, userID, workspaceID string, req types.UpdateWorkspaceResourcesRequest) (*types.WorkspaceResourcesResult, error) {
+	args := m.Called(ctx, userID, workspaceID, req)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*types.WorkspaceResourcesResult), args.Error(1)
+}
+
 func (m *MockWorkspaceService) GetWorkspaceStatus(ctx context.Context, userID, workspaceID string) (*types.WorkspaceStatusResult, error) {
 	args := m.Called(ctx, userID, workspaceID)
 	if args.Get(0) == nil {

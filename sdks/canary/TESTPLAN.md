@@ -315,7 +315,7 @@ Tests that logout actually invalidates the JWT in the revocation cache — not j
 ### S-WS-QUOTA — Workspace quota enforcement
 
 **Schedule:** 5 min | **Max duration:** 60s  
-**Note:** Auto-detects quota from `LLMSAFESPACES_MAX_WORKSPACES_PER_USER`. Skips gracefully if unlimited.
+**Note:** The expected limit comes from the canary's own `LLMSAFESPACES_MAX_WORKSPACES_PER_USER` env — set it to the deployment's `workspace.maxWorkspacesPerUser` instance setting (the API itself no longer reads that env; S8). Skips gracefully if unset or 0 (unlimited).
 
 | # | Check |
 |---|---|

@@ -77,6 +77,12 @@ type piSessionState struct {
 	// live is true while a child process is attached to this session.
 	live bool
 
+	// queued is the length of pi's in-memory steering + follow-up queue
+	// (queue_update events; get_state's pendingMessageCount on the poll).
+	// Those messages exist nowhere else until pi delivers them, so a
+	// child holding any is never released (pi_reap.go, the fleet cap).
+	queued int
+
 	// generation-breaker observation scratch (the breaker fold, 2026-12-13
 	// incident): applyEvent writes the LAST event's assistant-turn facts
 	// here — parts >= 0 for a message_end assistant observation (the
@@ -120,6 +126,14 @@ func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 		}
 		if json.Unmarshal(raw, &ar) == nil && ar.ErrorMessage != "" {
 			s.genParts, s.genErr = -1, ar.ErrorMessage
+		}
+	case "queue_update":
+		var q struct {
+			Steering []string `json:"steering"`
+			FollowUp []string `json:"followUp"`
+		}
+		if json.Unmarshal(raw, &q) == nil {
+			s.queued = len(q.Steering) + len(q.FollowUp)
 		}
 	case "session_info_changed":
 		var top struct {
@@ -186,6 +200,7 @@ func (s *piSessionState) applyStatePoll(data json.RawMessage, now time.Time) {
 		SessionName  string `json:"sessionName"`
 		IsStreaming  bool   `json:"isStreaming"`
 		IsCompacting bool   `json:"isCompacting"`
+		Pending      *int   `json:"pendingMessageCount"`
 		Model        *struct {
 			ID            string `json:"id"`
 			Provider      string `json:"provider"`
@@ -197,6 +212,9 @@ func (s *piSessionState) applyStatePoll(data json.RawMessage, now time.Time) {
 	}
 	s.streaming = st.IsStreaming
 	s.compacting = st.IsCompacting
+	if st.Pending != nil {
+		s.queued = *st.Pending
+	}
 	if st.Model != nil {
 		s.model = st.Model.Provider + "/" + st.Model.ID
 		if st.Model.ContextWindow > 0 {
@@ -403,16 +421,30 @@ func (a *piStateAggregator) busySessions() map[string]bool {
 	return busy
 }
 
-// busySession reports ONE session's mid-turn truth (pi_reap.go's
-// per-candidate pre-release re-read: the busySessions map is a
-// pass-start snapshot that ages across a large fleet's blocking
-// releases — the release decision re-reads the single cell
-// instead, under the policy lock).
-func (a *piStateAggregator) busySession(sessionID string) bool {
+// unreleasableSessions is the reap's and the fleet cap's never-release
+// set: sessions mid-turn (the settle contract) or holding queued input
+// in pi's memory (tsk-level-seasoning-seizes: after an abort the child
+// is idle with the re-queued messages, and releasing it would drop
+// them).
+func (a *piStateAggregator) unreleasableSessions() map[string]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[string]bool, len(a.sessions))
+	for id, s := range a.sessions {
+		if s.busy || s.queued > 0 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// unreleasableSession is unreleasableSessions for one session (the
+// reap's pre-release re-read).
+func (a *piStateAggregator) unreleasableSession(sessionID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s, ok := a.sessions[sessionID]
-	return ok && s.busy
+	return ok && (s.busy || s.queued > 0)
 }
 
 // liveChildren counts the sessions with a live child attached (the
@@ -449,6 +481,7 @@ func (a *piStateAggregator) GenerationStart(sessionID string, _ uint64) {
 	s.runsEnded = 0
 	s.streaming = false
 	s.compacting = false
+	s.queued = 0 // a fresh child starts with an empty queue
 }
 
 // Forget drops a session's cell entirely (session deleted).

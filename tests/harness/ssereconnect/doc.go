@@ -66,7 +66,15 @@
 // the torn/malformed-frame classification arms, and the resync-covers-
 // the-gap leg (a cursor below the ring's low-water degrades to the
 // honest snapshot-first fallback — dropped events recorded, never
-// silent).
+// silent). The born-red discipline is world-level, not comparator-only:
+// TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite drives the
+// 2026-12-14 stale-busy-after-reconnect shape (the owner-observed
+// "not properly reconnect its sse stream to show busy status" class)
+// THROUGH the real machinery — the scripted markDefect suppresses one
+// state mark while the harness's actual phase advances — and requires
+// the suite's own busy-truth contract to name the violation
+// (stale-idle on the reconnecting fold; all-surface phantom busy on
+// the storm arm).
 //
 // # The world (the newWiringEnv precedent, importable pieces only)
 //

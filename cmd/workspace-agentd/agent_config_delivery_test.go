@@ -146,3 +146,36 @@ func TestSupervisorBootEnsure_DoesNotWriteTargets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "opencode-relay")
 }
+
+// TestPiAgentFilePath_TargetsInFarmMode (tsk-scenic-factory-loses): the
+// sidecar's own reads/writes of pi config files — the relay-bypass
+// auth.json read and the model-resolution marker (healthz, the spawn
+// pre-flight, the boot chain's write/remove) — address the render
+// TARGET in farm mode, never the /pi-agent link: fs.protected_symlinks
+// refuses the uid-2000 follow of the supervisor's uid-1000 link (and the
+// sticky bit its unlink/rename), so the pre-fix coordinate read nothing
+// and wrote nothing. Flat mode keeps the agent-dir coordinate.
+func TestPiAgentFilePath_TargetsInFarmMode(t *testing.T) {
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "pi-agent")
+	target := filepath.Join(dir, "targets")
+	t.Setenv(piAgentDirEnv, harness)
+
+	t.Setenv(agentConfigTargetDirEnv, "")
+	assert.Equal(t, filepath.Join(harness, "auth.json"), piAgentFilePath("auth.json"), "flat mode: the agent dir itself")
+
+	t.Setenv(agentConfigTargetDirEnv, target)
+	assert.Equal(t, filepath.Join(target, "auth.json"), piAgentFilePath("auth.json"))
+	assert.Equal(t, filepath.Join(target, filepath.Base(agentd.ModelResolutionWarningPath)), piModelWarnPathFromEnv(),
+		"the marker reader agrees with the writer's store (which lands it on the target)")
+	assert.Equal(t, filepath.Join(target, "auth.json"), (&piMaterializeChain{}).piAuthJSONPath())
+
+	// The relay bypass reads the rendered auth.json off the target.
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "auth.json"), []byte(`{"opencode":{"type":"api","key":"sk-personal"}}`), 0o640))
+	t.Setenv(agentd.EnvAgentdHarness, "pi")
+	kit, err := newRelayInjectorKit(os.Getenv)
+	require.NoError(t, err)
+	skip, _ := kit.SkipRelayReport("/ignored")
+	assert.True(t, skip, "a personal zen key in the target-side auth.json bypasses the relay")
+}

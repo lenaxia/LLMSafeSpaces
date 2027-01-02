@@ -13,6 +13,13 @@ on:
 
   pull_request:
     branches: [main]
+  # Merge queue (docs/ci/required-checks.md): the queue tests each PR once
+  # against main plus the PRs ahead of it. A merge_group run is a PR-like
+  # verification run: it never publishes images (every publish step gates
+  # on event_name being neither pull_request nor merge_group), and it runs
+  # the full set (the path filters apply to pull_request only).
+  merge_group:
+    types: [checks_requested]
   # Manual trigger so a branch can produce a registry-pushed image set
   # (sha-<short>, ts-<timestamp>) for live cluster verification before
   # merge. The build steps gate on `event_name != 'pull_request'`, so
@@ -21,6 +28,17 @@ on:
   # which means an out-of-cluster operator cannot pull the PR's image
   # for a helm-upgrade dry run.
   workflow_dispatch:
+  # Nightly race suite (docs/ci/workflow-costs.md): `test-full` runs on
+  # every push to main and once a night on main, and the track-red job
+  # below files a tracking issue when either goes red. A scheduled run
+  # builds no image: `changes` sets the images and frontend filters to
+  # false on a schedule, so every build, manifest merge and publish step
+  # is skipped. Pinned by tests/ghaworkflows/race_suite_main_test.go.
+  schedule:
+    - cron: "23 5 * * *"
+
+permissions:
+  contents: read
 
 # Superseded runs on the same PR are cancelled instead of queueing.
 # Push semantics on main/dispatch (cancel-in-progress is PR-only;
@@ -32,8 +50,13 @@ on:
 #     runs on top of each other. Consequence: an intermediate commit
 #     whose pending run was replaced never publishes sha-<commit>
 #     images — pin rollbacks by the surviving ts-<unix>/dev tags.
+# merge_group runs key on their own gh-readonly-queue/main/pr-<n>-<sha>
+# ref, so each queue entry gets its own group and never cancels another.
+# The nightly schedule run has its own group: sharing main's, a pending
+# nightly run would replace a pending push run, and that push would
+# never publish its images.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -49,34 +72,74 @@ env:
   PI_IMAGE: lenaxia/llmsafespaces/pi
 
 jobs:
-  # Docs-only fast path: a change confined to *.md / docs/ / design/ /
-  # worklogs/ cannot affect code, builds, or migrations, so the heavy
-  # jobs below gate on its output. Skipped jobs still report their
-  # (stable) names as "skipped" on the PR — unlike workflow-level path
-  # filters, which leave any future required-check config hanging as
-  # "expected". Detection failure (missing merge-base, etc.) resolves
-  # to docs_only=false → full suite: the fast path must fail safe.
-  # push/dispatch events bypass the gate and always run everything
-  # (main is the safety net that catches any misdetection).
+  # Path filters (docs/ci/workflow-costs.md): every heavy job below gates
+  # on one output of this job, computed by hack/ci-filters.sh from
+  # .github/ci-filters.txt. A gated job that its filter rules out reports
+  # "skipped", and "Required: CI" counts skipped as passing, so the check
+  # reports on every PR. Only pull_request events are filtered: push,
+  # merge_group and dispatch runs set every filter to true and run the
+  # full set (main is the safety net for any misdetection); the nightly
+  # schedule run sets every filter but images and frontend to true. An empty or
+  # unresolvable diff also runs everything; a detection failure fails
+  # this job, visibly.
+  #
+  # Outputs beyond the filters:
+  #   coverage_suite  "true" off PRs: the -short coverage suite (`test`)
+  #                   runs on main, merge groups and dispatches; on a PR
+  #                   the race suite (`test-full`) emits the coverage
+  #                   profile instead (one Go suite per PR).
+  #   build_matrix    the image-build platforms: linux/amd64 on a PR
+  #                   (plus linux/arm64 when the arm64 filter hits);
+  #                   both everywhere else.
   changes:
-    name: Detect docs-only change
-    runs-on: ubuntu-latest
+    name: Detect changed inputs
+    # Shared trusted expression, like the heavy jobs that need this one:
+    # on a hosted label it re-added a hosted-queue hop in front of them.
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     outputs:
-      docs_only: ${{ steps.detect.outputs.docs_only }}
+      code: ${{ steps.detect.outputs.code }}
+      images: ${{ steps.detect.outputs.images }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      abi: ${{ steps.detect.outputs.abi }}
+      sdk: ${{ steps.detect.outputs.sdk }}
+      coverage_suite: ${{ steps.detect.outputs.coverage_suite }}
+      build_matrix: ${{ steps.detect.outputs.build_matrix }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # Full history: origin/main...HEAD needs a real merge-base.
           fetch-depth: 0
 
       - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if git diff --name-only origin/main...HEAD | grep -qvE '\.md$|^docs/|^design/|^worklogs/'; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          amd64='{"platform":"linux/amd64"}'
+          arm64='{"platform":"linux/arm64"}'
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git diff --name-only origin/main...HEAD > "$RUNNER_TEMP/changed-files"
+            bash hack/ci-filters.sh < "$RUNNER_TEMP/changed-files" > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=false" >> "$RUNNER_TEMP/filters"
+            if grep -qx 'arm64=true' "$RUNNER_TEMP/filters"; then
+              echo "build_matrix=[${amd64},${arm64}]" >> "$RUNNER_TEMP/filters"
+            else
+              echo "build_matrix=[${amd64}]" >> "$RUNNER_TEMP/filters"
+            fi
+          elif [ "$EVENT_NAME" = schedule ]; then
+            # Nightly race run: the Go suites and checks, no image builds
+            # (a scheduled run must never publish).
+            bash hack/ci-filters.sh --all |
+              sed -E 's/^(images|frontend)=true$/\1=false/' > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=true" >> "$RUNNER_TEMP/filters"
+            echo "build_matrix=[${amd64}]" >> "$RUNNER_TEMP/filters"
           else
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            bash hack/ci-filters.sh --all > "$RUNNER_TEMP/filters"
+            echo "coverage_suite=true" >> "$RUNNER_TEMP/filters"
+            echo "build_matrix=[${amd64},${arm64}]" >> "$RUNNER_TEMP/filters"
           fi
+          cat "$RUNNER_TEMP/filters"
+          cat "$RUNNER_TEMP/filters" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint
@@ -86,11 +149,11 @@ jobs:
       # origin/main...HEAD, which needs a real merge-base. The default
       # depth-1 merge-ref checkout grafts HEAD parentless and the
       # three-dot range fails on every PR.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -111,7 +174,7 @@ jobs:
       # VALUE old-vs-new — file moves that keep the value (e.g. the S3
       # relocation) must not false-positive.
       - name: Opencode bump requires fixture refresh
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: |
           pin_of() {
             # $1 = git ref, $2 = preferred file, $3 = fallback file
@@ -139,7 +202,7 @@ jobs:
       # scripts/pi_bump_gate_test.go — the fail/pass matrix is pinned
       # there, not here).
       - name: Pi bump requires fixture refresh
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: bash scripts/pi-bump-gate.sh origin/main HEAD
 
       # gofmt: blocks PRs containing un-formatted Go. The Makefile target
@@ -151,6 +214,13 @@ jobs:
       # imports. Same enforcement model as gofmt.
       - name: goimports
         run: make imports-check
+
+      # #2535 / test-audit S2: no pgxpool acquire reachable while a
+      # pgx.Tx from a pool is live (the board-pool double-acquire
+      # deadlock class). pkg/lint/txacquire; fixture tests pin that it
+      # flags all four sites #2537 fixed on the pre-fix code.
+      - name: txacquire (pool acquire inside a live transaction)
+        run: make txacquire-lint
 
       # go vet runs as part of golangci-lint (`govet` linter), but is
       # cheap enough to keep here as an explicit fast-fail too.
@@ -164,6 +234,10 @@ jobs:
       - name: go vet (canary scenarios module)
         run: go vet ./...
         working-directory: sdks/canary/go
+
+      # Moved from the coverage suite, which no longer runs on PRs.
+      - name: Validate OpenAPI spec
+        run: make openapi-validate
 
       # context.TODO() in production code is forbidden (US-46.5). It means
       # "I don't know what context belongs here" and silently drops deadline
@@ -186,7 +260,7 @@ jobs:
       # mechanically (errcheck, bodyclose, sqlclosecheck, contextcheck,
       # gosec, staticcheck, etc.). See worklog 0101 for the rationale.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # Pinned (was `latest`): a gosec taint-analysis release between
           # PR #1075 and #1083 flagged pre-existing code mid-flight and
@@ -228,9 +302,12 @@ jobs:
 
   test:
     name: Test (-short, with coverage)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    # The coverage suite: push to main, merge groups and dispatches only.
+    # A PR runs one Go suite, the race suite (`test-full`), which emits the
+    # coverage profile there (docs/ci/workflow-costs.md).
+    if: needs.changes.outputs.coverage_suite == 'true'
     # No `needs: [lint]` — lint is a serial 3.5m gate that added nothing
     # but latency; a lint failure now wastes one test run instead of
     # delaying every run by the lint duration. Verified 2026-08-15:
@@ -245,9 +322,9 @@ jobs:
       # Shallow checkout: merge-base resolution for the coverage delta
       # moved to the coverage-delta job, which is the only consumer of
       # full history.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -310,7 +387,7 @@ jobs:
           echo "OK: total coverage ${total}% (floor 50.0%)"
 
       - name: Upload coverage profile
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-profile
           path: coverage.out
@@ -322,48 +399,44 @@ jobs:
       # the coverage-delta job below, which consumes this artifact and
       # blocks nothing.
 
-      - name: Run go vet
-        run: go vet ./...
 
-      - name: Validate OpenAPI spec
-        run: make openapi-validate
-
-  # Coverage delta vs merge-base, extracted from the `test` job so the
-  # base-suite re-run never sits on the critical path (it used to extend
-  # `test` — and therefore the builds behind it — by ~5min). Nothing
-  # `needs` this job; the merge gate is the 50% floor in `test` plus the
-  # required checks. The comment it posts is informational.
+  # Coverage delta vs merge-base, extracted from the test jobs so the
+  # base-suite re-run never sits on the critical path. Nothing `needs`
+  # this job; the merge gate is the 50% floor plus the required checks.
+  # The comment it posts is informational. PR-only: on a PR the profile
+  # comes from the race suite (`test-full`, full suite, no -short), so
+  # the base run below is the full suite too.
   coverage-delta:
     name: Coverage delta (vs merge-base)
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test-full]
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write    # posts/updates the coverage comment
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # Full history: `git merge-base origin/main HEAD` must resolve.
           # Only this job pays for the full clone now.
           fetch-depth: 0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
 
       - name: Download PR coverage profile
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-profile
 
       # Base coverage is generated in a worktree at the merge-base
-      # commit. Three deliberate differences from the PR run in `test`:
+      # commit. Deliberate differences from the PR run in `test-full`:
       #   - no -race: the race detector does not change coverage
       #     percentages, and skipping it roughly halves the base run.
-      #   - -short kept: must select the same test set as the PR run
-      #     for the delta to be apples-to-apples.
+      #   - no -short, like the PR run: the same test set on both sides
+      #     keeps the delta apples-to-apples.
       #   - exit-status gated: a base run that fails partway still
       #     writes a PARTIAL coverage-base.out; computing a total from
       #     it would understate base coverage and post an optimistic
@@ -382,7 +455,7 @@ jobs:
           git worktree add /tmp/base-tree "$base_sha"
           base_test_ok=false
           if (cd /tmp/base-tree && \
-            go test -timeout 600s -short \
+            go test -timeout 1500s \
               -coverprofile=coverage-base.out \
               -covermode=atomic \
               -coverpkg=./... \
@@ -415,7 +488,7 @@ jobs:
           fi
 
       - name: Post coverage comment
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const base = process.env.COVERAGE_BASE;
@@ -470,10 +543,9 @@ jobs:
               });
             }
 
-  # Full-suite test (no -short). The fast `test` job above is sufficient
-  # for most PR feedback; this job runs the long tests too, with the race
-  # detector. Lives in a separate job so it doesn't gate the fast path
-  # but still blocks merge.
+  # Full-suite test (no -short), with the race detector. This is the one
+  # Go suite a PR runs (the coverage suite `test` runs off PRs), so on a
+  # PR it also emits the coverage profile and enforces the 50% floor.
   #
   # Why split: today the codebase doesn't actually have any
   # -short-skipped tests, but the gate exists so future contributors
@@ -481,14 +553,14 @@ jobs:
   # CI coverage on them.
   test-full:
     name: Test (full suite, race detector)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -503,11 +575,52 @@ jobs:
           curl -sL https://github.com/prometheus/prometheus/releases/download/v3.4.1/prometheus-3.4.1.linux-amd64.tar.gz | tar xz -C /tmp prometheus-3.4.1.linux-amd64/promtool
           sudo mv /tmp/prometheus-3.4.1.linux-amd64/promtool /usr/local/bin/promtool
 
+      # One Go suite per PR (docs/ci/workflow-costs.md): on a PR the
+      # coverage suite (`test`) does not run, so this run emits the
+      # coverage profile (-coverprofile -coverpkg=./..., the same flags as
+      # `test`) for the 50% floor and for coverage-delta. Off PRs `test`
+      # owns the profile and this run stays coverage-free.
       - name: Run full test suite with race detector
+        env:
+          EMIT_COVERAGE: ${{ needs.changes.outputs.coverage_suite != 'true' }}
         run: |
+          cover=()
+          if [ "$EMIT_COVERAGE" = true ]; then
+            cover=(-coverprofile=coverage.out -covermode=atomic -coverpkg=./...)
+          fi
           # 1500s (2026-12-08): match release.yml — cmd/workspace-agentd
           # outgrew the 600s per-package race ceiling (see release.yml note).
-          go test -timeout 1500s -race -count=1 ./...
+          go test -timeout 1500s -race -count=1 "${cover[@]}" ./...
+
+      - name: Enforce coverage floor (50%)
+        if: needs.changes.outputs.coverage_suite != 'true'
+        run: |
+          set -euo pipefail
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}' | tr -d '%')
+          if awk -v t="$total" 'BEGIN { exit !(t < 50) }'; then
+            echo "FAIL: total coverage ${total}% is below the 50.0% floor (see the test job)."
+            exit 1
+          fi
+          echo "OK: total coverage ${total}% (floor 50.0%)"
+
+      - name: Upload coverage profile
+        if: needs.changes.outputs.coverage_suite != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-profile
+          path: coverage.out
+          retention-days: 7
+
+      # tsk-scenic-factory-loses: the real-kernel fs.protected_symlinks
+      # reproduction needs root (uid-1000 link ownership + a uid-2000
+      # child). The REQUIRE env turns the test's skips into failures, so
+      # this step can never pass vacuously. Root gets its own build cache
+      # (the job cache stays runner-owned).
+      - name: pi config seam under fs.protected_symlinks (real kernel, root)
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" GOCACHE=/tmp/root-gocache \
+            LSS_REQUIRE_PROTECTED_SYMLINKS_REPRO=1 \
+            go test -count=1 -v -run '^TestProtectedSymlinks_RealKernel_' ./pkg/agent/pi/
 
   # The generation-health PG pins (tsk-warped-nectar-rushes, PR #2335):
   # the breaker's platform arm (the cause-class-to-policy map's SQL
@@ -544,9 +657,9 @@ jobs:
   # testharness's own skip discipline against this job's service.
   board-generation-suite:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.actor) && (!github.triggering_actor || contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.triggering_actor)) && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["lenaxia","agentic-actor-coder[bot]","ai-workflows-propagation[bot]","renovate[bot]","github-actions[bot]"]'), github.event.pull_request.user.login))) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     services:
       postgres:
         image: postgres:16
@@ -562,9 +675,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
@@ -574,14 +687,32 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries + the #2470 index-gap sweep + the #2553 wedge-activity veto (with the 2043-B existing-behavior pin) + the 2026-12-27 board backpressure BP-A…BP-E (with the 1747-j pressure pin) + the 2026-12-27 typed event-wait hold EW-A…EW-G (with the LLD §3 ladder-boundary pin) + the 2026-12-30 fail-verdict requeue (tsk-torrid-pulley-types) + the 2026-12-30 fresh-heartbeat reap guard and the typed claim_reaped answer
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW|TestPin_IndexSweep|TestPin_RegisteredClaim|TestPin_PhraseForm|TestSlotGate_|TestPin_20261227|TestPin_2043B_|TestPin_BP[A-E]|TestKill_1747_ResourcePressure|TestPin_EW[A-G]_|TestPin_EventWait_|TestVerdictRequeue_|TestVerdictApprove_|TestVerdictRefusal_|TestReviewerEventWait_|TestPin_ReapFreshHeartbeat_|TestPin_ClaimReaped_)' ./pkg/board/
+
+      - name: The #2535 pool-deadlock pins (TestNudgePoolDeadlockSuite — ladder-nudge, quiet-wake and rc1 busy-belt double-acquire over a 1–3 conn board pool)
+        # test-audit S2: the born-red #2535 suite was path-gated to
+        # secrets-integration only; this leg runs it on every PR. -v is
+        # the r1 rule's own evidence.
+        run: go test -tags integration -timeout 300s -count=1 -v -run '^TestNudgePoolDeadlockSuite$' ./pkg/board/
 
       - name: The question/callback lifecycle suite (the pending_input legs — the question render, the answer wake, the resume preserve, the wait-freeze + the slot/lease interaction, the class matrix over both legs)
         run: go test -tags integration -timeout 600s -count=1 -v ./tests/harness/questioncallback/
+
+      - name: Board REST foreign-id perimeter (PR #2644 authz finding — every /me board route answers a foreign project/epic/task id with the miss 404)
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationBoardForeignIDs404' ./api/internal/handlers/
+
+      - name: The ghost-row delete pins (tsk-lacy-henna-squeals — a harness not-found tombstones the row, never re-minted; an indeterminate answer leaves it)
+        # The #2411 executor-restoration pattern; a skip would still
+        # print ok, so the step demands both PASS lines.
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestIntegrationGhostDelete' ./api/internal/handlers/ | tee /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_TombstonesAndNeverReMints' /tmp/ghostdel.log
+          grep -q -- '--- PASS: TestIntegrationGhostDelete_IndeterminateLeavesRow' /tmp/ghostdel.log
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
@@ -596,6 +727,30 @@ jobs:
         # own evidence - the family's tests must appear in the output.
         run: go test -tags integration -timeout 600s -count=1 -v -run 'TestIntegrationSessionWarm|TestIntegrationEmissionWarm' ./cmd/workspace-agentd/
 
+      - name: The 000072 populated-migration pin (settings audit S6 — the inert instance-setting rows are deleted, admin values kept)
+        # The #2411 executor-restoration pattern: the pin is
+        # `//go:build integration` and skips without TEST_DATABASE_URL,
+        # so it rides this job's postgres (scratchDB creates and drops
+        # its own throwaway database). A skip would still print ok, so
+        # the step demands the PASS line.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: |
+          set -o pipefail
+          go test -tags integration -timeout 300s -count=1 -v -run 'TestMigration000072' ./api/migrations/ | tee /tmp/mig72.log
+          grep -q -- '--- PASS: TestMigration000072_DeletesInertSettingRowsOnly' /tmp/mig72.log
+
+      - name: The seed-default upgrade discriminator (harness.enabled → [opencode, pi] only on untouched seed rows)
+        # tsk-crimson-tanker-endures: settings.Seed upgrades an untouched
+        # seed row holding a superseded default; "untouched" is
+        # updated_at = created_at, which rests on the live
+        # trg_instance_settings_updated_at trigger. This pin migrates a
+        # scratch database and proves an operator-written row is never
+        # matched. -v: the test must appear in the output.
+        env:
+          TEST_DATABASE_URL: "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+        run: go test -tags integration -timeout 300s -count=1 -v -run 'TestInstanceSettingsSeedUpgrade' ./api/migrations/
+
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04 and the
@@ -605,15 +760,15 @@ jobs:
     # @playwright/test is bumped past the 26.04 support boundary.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.frontend != 'false'
     # Belt for any wedging step in this job: the Playwright browser download has stalled for
     # 25-57 minutes and blocked every PR behind it. 30 minutes is well above a normal run.
     timeout-minutes: 30
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: "npm"
@@ -634,7 +789,7 @@ jobs:
       # The browser binary download is the step that wedges; cache it by the locked Playwright version
       # (frontend/package-lock.json) so a normal run restores it instead of downloading from the CDN.
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
@@ -652,7 +807,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: frontend/playwright-report/
@@ -662,7 +817,7 @@ jobs:
     name: Harness ABI schema (buf lint + freeze gate + codegen freshness)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.abi != 'false'
     # US-69.1: the .proto schema is the ABI. This job proves the gates the
     # S2 freeze depends on: buf lint, breaking-change detection (armed via
     # abi/FROZEN at S2 entrance; proven on fixtures by
@@ -670,14 +825,14 @@ jobs:
     # and TS stubs, and the generated contract tests against the reference
     # in-memory implementation.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: "npm"
@@ -710,7 +865,7 @@ jobs:
     # on the 26.04 ubuntu-latest image. Unpin together with it.
     runs-on: ubuntu-24.04
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     # #1465: the tool.execute.before hook contract is load-bearing
     # platform surface (the origin-injection plugin mutates outgoing MCP
     # tool arguments through it). This job pins it EMPIRICALLY against
@@ -721,9 +876,9 @@ jobs:
     # here instead of silently dropping attribution (send_message also
     # fails loud agentd-side — belt and braces).
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -822,8 +977,35 @@ jobs:
       - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
+      # us-70 AC-1e root cause (nightly 52152397089): on 2.x the MCP
+      # tools reach the model through the Code Mode catalog behind
+      # `execute`, not as native llmsafespaces_* definitions. These legs
+      # pin both surfaces (+ a no-server control) against the pinned
+      # binary — catalog row/count, search(...) inside execute, and an
+      # execute-side call landing on the MCP server with the origin
+      # plugin's stamp — so a harness bump that really drops MCP tools,
+      # or moves the catalog format out from under the nightly mock's
+      # echo, fails here.
+      - name: Run the MCP-tools-reach-the-model legs (Code Mode + native + control, the Dockerfile pin)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 900s -count=1 -run TestMCPToolsReachModel ./pkg/agent/opencode/
+
+      # Audit S3: the positive-capability legs (the #2574 class — the
+      # floor must let the agent read every path the binary tells it to
+      # read: background shell output, truncated shell/tool output) run
+      # against a synthetic pod layout, so they RUN here; they used to
+      # skip off-pod. The grep proves it: a t.Skip would print SKIP, not
+      # PASS, and fail this step.
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
-        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -v -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/ | tee /tmp/permission-tier.log
+          for leg in TestPermissionTier_LiveShellOutputCarveOut TestPermissionTier_AgentCanReadEverythingBinaryTellsItTo; do
+            if ! grep -q -- "--- PASS: ${leg} " /tmp/permission-tier.log; then
+              echo "::error title=positive-capability leg did not run::${leg} did not PASS (skipped or absent) — see the log above"
+              exit 1
+            fi
+            echo "- ${leg}: PASS" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
@@ -843,6 +1025,49 @@ jobs:
       - name: "Run the #2469 real-binary livestream pin (real opencode at the Dockerfile pin, mid-turn render)"
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
+
+      # tsk-spurious-wagon-types: the real-binary session-title and
+      # subagent parent-link pins. The untitled create must reach the
+      # binary WITHOUT a title key (an explicit "" disarms its title
+      # agent: every 2.x session stayed untitled, "New chat"), and a
+      # task-tool child's parentID must survive the row mapping and the
+      # live session.created frame (the sidebar's nesting key). 2.x-only
+      # (the /api/session create route), so gated like the #2469 pin.
+      - name: "Run the session-title + subagent parent-link pins (real opencode at the Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestV2SessionTitle_|TestV2SessionParent_' ./pkg/agent/opencode/
+
+      # Audit S3: the IRSA empty-credential incident (0.44.77; fixes
+      # #2534 runtime reload, #2540 boot sweep, #2569 generation flip) on
+      # the REAL binary — the precedence that turned an empty key into a
+      # total outage ("type:key is checked before SigV4") lives inside the
+      # binary, invisible to fakes. Boot with an IRSA-backed bedrock
+      # provider against a fake SigV4 endpoint, push an
+      # env_secrets_changed batch, restart onto the same data dir, flip a
+      # V1 mis-latch; GET /api/credential must hold no empty key and a
+      # turn must authenticate after each. Reverting any one fix reddens
+      # it. 2.x-only (the credential routes): the grep turns a t.Skip red.
+      - name: "Run the IRSA credential-delivery leg (real opencode at the Dockerfile pin, fake SigV4 endpoint)"
+        if: env.PIN_IS_2X == 'true'
+        run: |
+          set -o pipefail
+          OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -v -run 'TestV2CredentialDelivery_' ./cmd/workspace-agentd/ | tee /tmp/irsa-leg.log
+          if ! grep -q -- "--- PASS: TestV2CredentialDelivery_IRSAReloadNoEmptyKey " /tmp/irsa-leg.log; then
+            echo "::error title=IRSA leg did not run::TestV2CredentialDelivery_IRSAReloadNoEmptyKey did not PASS (skipped or absent)"
+            exit 1
+          fi
+          echo "- TestV2CredentialDelivery_IRSAReloadNoEmptyKey: PASS" >> "$GITHUB_STEP_SUMMARY"
+
+      # tsk-rainy-gondola-exhales: the opencode data-dir storage GC
+      # judged against what the REAL binary writes — the
+      # snapshot/<project>/<sha1(worktree)> layout, orphan-repo pruning
+      # on session delete (live repo kept), the offline conversion
+      # VACUUM shrinking opencode.db, opencode rebooting on the
+      # converted file, and the online incremental_vacuum beside a live
+      # opencode. 2.x-only (the /api/session routes).
+      - name: "Run the opencode storage-GC real-binary leg (Dockerfile pin)"
+        if: env.PIN_IS_2X == 'true'
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestIntegration_RealOpencodeStorageGC ./pkg/ocstorage/
 
       # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
       # cell — the Playwright spec executing the REAL binary's stream → the
@@ -883,6 +1108,32 @@ jobs:
       - name: Run the #1530 arg-mutation falsification probe
         run: node scripts/1530-arg-mutation-probe.mjs 2000
 
+  # Coverage audit S3: a harness pin bump (OPENCODE_VERSION / PI_VERSION)
+  # is green only if the real-binary legs ran green against the NEW pin.
+  # The automated bump PRs are opened with GITHUB_TOKEN, which triggers no
+  # pull_request run (#2350, #2351 merged with zero CI), so the bump
+  # workflows dispatch this workflow on the bump branch and this job is
+  # the verdict. always(): a skipped or cancelled leg must read as "not
+  # run" (red), never as an absent check; a change that leaves both pins
+  # alone passes without looking at the legs. Logic and its fail/pass
+  # matrix: scripts/pin-bump-gate.sh, scripts/pin_bump_gate_test.go.
+  pin-bump-gate:
+    name: Pin-bump gate (real-binary legs on a harness pin change)
+    runs-on: ubuntu-latest
+    needs: [changes, lint, test, test-full, origin-plugin-pin]
+    if: always()
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Require the real-binary legs on a pin bump
+        env:
+          ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}
+          # On a PR the race suite is the one Go suite (`test` runs off PRs).
+          TEST_RESULT: ${{ github.event_name == 'pull_request' && needs.test-full.result || needs.test.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: bash scripts/pin-bump-gate.sh origin/main HEAD
+
   sdk-contract:
     name: SDK Contract Tests
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04, which
@@ -890,20 +1141,23 @@ jobs:
     # (all SDK language suites still pass). Same runner-image break as
     # the frontend-test pin above; unpin together with it.
     runs-on: ubuntu-24.04
-    needs: [test, test-full, frontend-test]
+    needs: [changes, test, test-full, frontend-test]
+    # !failure(): on a PR `test` (and, off the frontend filter,
+    # frontend-test) is skipped, which would skip this job too.
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.sdk != 'false' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "20"
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -928,7 +1182,7 @@ jobs:
           pytest tests/test_client.py tests/test_async_client.py -q
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -1024,18 +1278,18 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.26.12"
           cache: true
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "20"
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -1089,8 +1343,14 @@ jobs:
       # this adds ~30s.
       - name: Create kind cluster and install CRDs
         working-directory: ${{ github.workspace }}
+        env:
+          # Same pin as KIND_VERSION/KIND_SHA256 in .github/ci-runner-image/Dockerfile
+          # (tests/ghaworkflows/kind_pin_test.go).
+          KIND_VERSION: v0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
         run: |
-          curl -sLo ./kind https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64
+          curl -fsSLo ./kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum --check
           chmod +x ./kind
           ./kind create cluster --name llmsafespaces-canary
           # Point kubectl at the cluster and apply the CRDs.
@@ -1367,7 +1627,7 @@ jobs:
     name: Prepare build metadata
     runs-on: ubuntu-latest
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.code != 'false'
     outputs:
       timestamp: ${{ steps.ts.outputs.timestamp }}
       version: ${{ steps.v.outputs.version }}
@@ -1396,45 +1656,44 @@ jobs:
 
   build-api:
     name: Build API (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.API_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: api/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=api-${{ matrix.platform }}
           # mode=min on ALL image builds in this file (PR #2015): the gha
           # cache store is capped at 10 GB per repo, and mode=max on nine
@@ -1452,17 +1711,17 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: api-digests-${{ matrix.runner }}
+          name: api-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -1470,28 +1729,28 @@ jobs:
   merge-api:
     name: Merge API Manifest
     needs: [build-api, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: api-digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.API_IMAGE }}
@@ -1508,45 +1767,44 @@ jobs:
 
   build-controller:
     name: Build Controller (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: controller/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=controller-${{ matrix.platform }}
           cache-to: type=gha,scope=controller-${{ matrix.platform }},mode=min
           build-args: |
@@ -1555,7 +1813,7 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
@@ -1586,10 +1844,10 @@ jobs:
           echo "Controller binary smoke test passed: llmsafespaces_* metric strings present"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: controller-digests-${{ matrix.runner }}
+          name: controller-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -1597,28 +1855,28 @@ jobs:
   merge-controller:
     name: Merge Controller Manifest
     needs: [build-controller, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: controller-digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }}
@@ -1635,45 +1893,44 @@ jobs:
 
   build-relay-router:
     name: Build Relay Router (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: cmd/relay-router/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=relay-router-${{ matrix.platform }}
           cache-to: type=gha,scope=relay-router-${{ matrix.platform }},mode=min
           build-args: |
@@ -1682,17 +1939,17 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: relay-router-digests-${{ matrix.runner }}
+          name: relay-router-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -1700,28 +1957,28 @@ jobs:
   merge-relay-router:
     name: Merge Relay Router Manifest
     needs: [build-relay-router, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: relay-router-digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }}
@@ -1738,45 +1995,44 @@ jobs:
 
   build-relay-proxy:
     name: Build Relay Proxy (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: cmd/relay-proxy/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=relay-proxy-${{ matrix.platform }}
           cache-to: type=gha,scope=relay-proxy-${{ matrix.platform }},mode=min
           build-args: |
@@ -1785,17 +2041,17 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: relay-proxy-digests-${{ matrix.runner }}
+          name: relay-proxy-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -1803,28 +2059,28 @@ jobs:
   merge-relay-proxy:
     name: Merge Relay Proxy Manifest
     needs: [build-relay-proxy, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: relay-proxy-digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }}
@@ -1841,37 +2097,36 @@ jobs:
 
   build-runtime:
     name: Build Runtime Base (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.RUNTIME_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
@@ -1883,48 +2138,51 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=runtime-${{ matrix.platform }}
           cache-to: type=gha,scope=runtime-${{ matrix.platform }},mode=min
+          # Authenticates mise's GitHub API calls (unauthenticated quota is
+          # per egress IP); a BuildKit secret mount, never an image layer.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
 
   build-agentd:
     name: Build Agentd (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: cmd/workspace-agentd/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=agentd-${{ matrix.platform }}
           cache-to: type=gha,scope=agentd-${{ matrix.platform }},mode=min
           build-args: |
@@ -1969,7 +2227,7 @@ jobs:
           tls_ok /tmp/bogus-ca.pem && { echo "FAIL: guard is vacuous — bogus CA accepted"; exit 1; }
           echo "functional acceptance: real bundle verifies; bogus CA rejected"
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file, not the image — design 0053). Tag the arch image,
@@ -1996,8 +2254,8 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/agentd-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agentd-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/agentd-binary-*.sha256
@@ -2005,17 +2263,17 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: agentd-digests-${{ matrix.runner }}
+          name: agentd-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -2023,23 +2281,23 @@ jobs:
   merge-agentd:
     name: Merge Agentd Manifest
     needs: [build-agentd, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }}
@@ -2049,14 +2307,14 @@ jobs:
             type=raw,value=dev,enable={{is_default_branch}}
 
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: agentd-digests-*
           merge-multiple: true
 
       - name: Download binary sha256s
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/sha
           pattern: agentd-binary-sha256-*
@@ -2109,45 +2367,44 @@ jobs:
   # values block on non-PR events.
   build-opencode:
     name: Build Opencode (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: .
           file: runtimes/opencode/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=opencode-${{ matrix.platform }}
           cache-to: type=gha,scope=opencode-${{ matrix.platform }},mode=min
           build-args: |
@@ -2216,7 +2473,7 @@ jobs:
           fi
 
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file, not the image — design 0053). Tag the arch image,
@@ -2243,8 +2500,8 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/opencode-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: opencode-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/opencode-binary-*.sha256
@@ -2252,17 +2509,17 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: opencode-digests-${{ matrix.runner }}
+          name: opencode-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -2270,23 +2527,23 @@ jobs:
   merge-opencode:
     name: Merge Opencode Manifest
     needs: [build-opencode, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }}
@@ -2296,14 +2553,14 @@ jobs:
             type=raw,value=dev,enable={{is_default_branch}}
 
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: opencode-digests-*
           merge-multiple: true
 
       - name: Download binary sha256s
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/sha
           pattern: opencode-binary-sha256-*
@@ -2360,37 +2617,36 @@ jobs:
   # runtimes/pi/Dockerfile.
   build-pi:
     name: Build Pi (${{ matrix.platform }})
-    needs: [test, test-full, prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, test, test-full, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.images != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.PI_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           # The Dockerfile copies nothing from the repo — a tiny context
@@ -2399,9 +2655,9 @@ jobs:
           context: runtimes/pi
           file: runtimes/pi/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.PI_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.PI_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=pi-${{ matrix.platform }}
           cache-to: type=gha,scope=pi-${{ matrix.platform }},mode=min
 
@@ -2442,7 +2698,7 @@ jobs:
           fi
 
       - name: Export binary sha256
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           # The chart pins the BINARY sha256 (the supervisor self-verifies
           # the file at the image root (/pi, pod path /pi/pi) —
@@ -2462,8 +2718,8 @@ jobs:
           echo "arch=$arch binary-sha256=$(cat /tmp/pi-binary-$arch.sha256)"
 
       - name: Upload binary sha256
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pi-binary-sha256-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/pi-binary-*.sha256
@@ -2471,17 +2727,17 @@ jobs:
           retention-days: 90
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pi-digests-${{ matrix.runner }}
+          name: pi-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -2489,23 +2745,23 @@ jobs:
   merge-pi:
     name: Merge Pi Manifest
     needs: [build-pi, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.PI_IMAGE }}
@@ -2515,14 +2771,14 @@ jobs:
             type=raw,value=dev,enable={{is_default_branch}}
 
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: pi-digests-*
           merge-multiple: true
 
       - name: Download binary sha256s
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/sha
           pattern: pi-binary-sha256-*
@@ -2563,60 +2819,59 @@ jobs:
 
   build-frontend:
     name: Build Frontend (${{ matrix.platform }})
-    needs: [prepare]
-    runs-on: ${{ matrix.runner }}
+    needs: [changes, prepare]
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.frontend != 'false' }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # linux/amd64 on a PR (plus arm64 when the arm64 filter hits);
+        # both platforms on main, merge groups and dispatches.
+        include: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
-        if: github.event_name != 'pull_request'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }}
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         with:
           context: ./frontend
           file: frontend/Dockerfile
           platforms: ${{ matrix.platform }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           cache-from: type=gha,scope=frontend-${{ matrix.platform }}
           cache-to: type=gha,scope=frontend-${{ matrix.platform }},mode=min
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: frontend-digests-${{ matrix.runner }}
+          name: frontend-digests-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -2624,28 +2879,28 @@ jobs:
   merge-frontend:
     name: Merge Frontend Manifest
     needs: [build-frontend, prepare]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: frontend-digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }}
@@ -2670,4 +2925,78 @@ jobs:
   # catch-up) so any future [skip ci] bypass is recovered within 6h.
   # See worklog 0552/0553 for the incident and resolution.
 
+  # The ONE check the main ruleset requires from this workflow
+  # (docs/ci/required-checks.md). It needs every gating job, so adding a
+  # job here (and to `needs`) gates merges without a ruleset edit;
+  # tests/ghaworkflows/required_checks_test.go fails if a job is neither
+  # needed here nor listed as advisory in the doc. Advisory (not needed):
+  # coverage-delta (informational PR comment) and sdk-canary
+  # (continue-on-error until its workspace scenarios are fixed).
+  # A red race suite on main must never be silent: after every push to
+  # main and every nightly run, this job opens (or comments on) the
+  # ci-race-red tracking issue when `test-full` failed, or when `changes`
+  # failed and so skipped it, and closes the issue on the next green
+  # (hack/nightly-red-tracker.sh). Advisory: not needed by `required`.
+  track-red:
+    name: Race suite red tracker (main)
+    needs: [changes, test-full]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: hack/nightly-red-tracker.sh
+          sparse-checkout-cone-mode: false
+      - name: File / update / close the race suite's tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRACKER_LANE: "CI race suite on main (push + nightly)"
+          TRACKER_LABEL: ci-race-red
+        run: bash hack/nightly-red-tracker.sh "${{ needs.changes.result == 'failure' && 'failure' || needs.test-full.result }}"
 
+  required:
+    name: "Required: CI"
+    if: always()
+    needs:
+      - changes
+      - lint
+      - test
+      - test-full
+      - board-generation-suite
+      - frontend-test
+      - abi-schema
+      - origin-plugin-pin
+      - pin-bump-gate
+      - sdk-contract
+      - prepare
+      - build-api
+      - merge-api
+      - build-controller
+      - merge-controller
+      - build-relay-router
+      - merge-relay-router
+      - build-relay-proxy
+      - merge-relay-proxy
+      - build-runtime
+      - build-agentd
+      - merge-agentd
+      - build-opencode
+      - merge-opencode
+      - build-pi
+      - merge-pi
+      - build-frontend
+      - merge-frontend
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Every gating job succeeded or was skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash hack/ci-required-gate.sh

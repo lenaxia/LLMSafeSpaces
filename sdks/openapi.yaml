@@ -483,6 +483,83 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/resources:
+    get:
+      tags: [workspaces]
+      summary: Get a workspace's guaranteed and maximum CPU/memory
+      description: |
+        Explicit workspace limits: every workspace states a GUARANTEED value
+        (the Kubernetes request — what the scheduler packs by) and a MAXIMUM
+        value (the Kubernetes limit — what the workspace can use) for CPU and
+        memory. Returns the values the workspace's Workspace resource states
+        now, the instance defaults, and the cluster caps a resize is bounded
+        by. Owner or org admin.
+      operationId: getWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The workspace's resources
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [workspaces]
+      summary: Resize a workspace (applied on the next restart)
+      description: |
+        Sets this workspace's guaranteed and/or maximum CPU and memory.
+        Omitted fields keep their current value; `resetToDefaults: true`
+        restores the instance defaults (and Refresh compute then tracks the
+        defaults again). Every maximum must be >= its guarantee and no value
+        may exceed the cluster caps (`maxCPUMillicores` / `maxMemoryMi`,
+        from Helm `webhooks.maxWorkspace*`) — violations are a 422 naming
+        the field. The running pod is NOT restarted: the new values apply
+        on the next pod rebuild (restart, Refresh compute, or resume).
+        Refresh compute keeps per-workspace values. Audit-logged as
+        `workspace.resources.update`. Owner or org admin.
+      operationId: updateWorkspaceResources
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceResourcesRequest"
+      responses:
+        "200":
+          description: Resources updated; applied on the next restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceResourcesResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The workspace is terminating
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: A value is malformed, a maximum is below its guarantee, or a value exceeds the cluster cap
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /workspaces/{id}/restart:
     post:
       tags: [workspaces]
@@ -710,6 +787,67 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/orchestrator:
+    get:
+      tags: [workspaces]
+      summary: Get the workspace orchestrator
+      description: >
+        Every workspace has exactly one orchestrator session, recorded as a
+        pointer on the workspace. state is set, pending (being provisioned)
+        or unset (a pre-release workspace not yet backfilled).
+      operationId: getWorkspaceOrchestrator
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The orchestrator pointer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceOrchestrator"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [workspaces]
+      summary: Move the workspace orchestrator role to a session
+      description: >
+        Compare-and-set. The target must be a top-level session that is not
+        board-, routine- or workflow-owned, not archived and not deleted.
+      operationId: setWorkspaceOrchestrator
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId:
+                  type: string
+                expected:
+                  type: string
+                  description: The current pointer value; the move is refused (409 orchestrator_changed) if it no longer holds
+      responses:
+        "200":
+          description: The new pointer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceOrchestrator"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The pointer moved meanwhile (code orchestrator_changed, current)
+        "422":
+          description: The session is ineligible (code orchestrator_ineligible, reason)
   /workspaces/{id}/agent-role:
     get:
       tags: [workspaces]
@@ -844,6 +982,19 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+        - name: successor
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
+          schema:
+            type: string
+        - name: replace
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
+          schema:
+            type: string
+            enum: [fresh]
       requestBody:
         required: true
         content:
@@ -862,6 +1013,10 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
+        "422":
+          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "503":
@@ -1045,6 +1200,69 @@ paths:
                 $ref: "#/components/schemas/ActiveSessionsResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /workspaces/{id}/sessions/orphaned:
+    get:
+      tags: [sessions]
+      summary: List orphaned sessions (kept-for-operator rows confirmed gone at the harness)
+      description: >
+        Session anti-entropy S5. History-bearing session-index rows whose
+        session the harness no longer has. The reconcile pass never
+        auto-deletes them; it confirms each one with the by-ID probe on
+        N passes (a harness-list miss alone never counts) and then lists
+        it here. Orphaned rows are excluded from the top-level session
+        quota. Each row is re-checked by ID at read time; a session that
+        answers alive is never listed.
+      operationId: listOrphanedSessions
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The orphaned rows, oldest confirmation first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrphanedSessionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          description: The orphan list read failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /workspaces/{id}/sessions/orphaned/purge:
+    post:
+      tags: [sessions]
+      summary: Purge orphaned sessions
+      description: >
+        Session anti-entropy S5. Deletes orphaned rows through the
+        session hard-delete flow (tombstone, index row and descendants,
+        the deleted event). Each row is re-probed first and purged only
+        on the harness's definitive not-found verdict; a live session is
+        skipped (reason live) and is no longer orphaned. No body (or an
+        empty sessionIds) purges every orphaned row.
+      operationId: purgeOrphanedSessions
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PurgeOrphanedRequest"
+      responses:
+        "200":
+          description: The purge result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurgeOrphanedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: Workspace not ready
   /workspaces/{id}/sessions/{sessionId}/title:
     put:
       tags: [sessions]
@@ -1379,6 +1597,19 @@ paths:
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+        - name: successor
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — the session (id or short id) that takes over the role first. Mutually exclusive with replace.
+          schema:
+            type: string
+        - name: replace
+          in: query
+          required: false
+          description: Only when the session is the workspace orchestrator — "fresh" provisions a new orchestrator session first (create → CAS → remove). Mutually exclusive with successor.
+          schema:
+            type: string
+            enum: [fresh]
       responses:
         "204":
           description: Session deleted (no body)
@@ -1393,6 +1624,10 @@ paths:
                     type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session is the workspace orchestrator and no decision was passed (code orchestrator_delete_needs_decision; body carries options and orchestratorSessionId), or the pointer moved meanwhile (orchestrator_changed)
+        "422":
+          description: The successor is ineligible (code orchestrator_ineligible with a reason)
         "404":
           $ref: "#/components/responses/NotFound"
         "502":
@@ -1406,16 +1641,72 @@ paths:
       tags: [sessions]
       summary: Abort the current agent operation
       description: |
-        Destructively interrupts the in-flight turn through the agent
-        adapter. Queued input is not preserved; stranded-input recovery
-        is the delivery outbox ledger's concern.
+        Interrupts the in-flight turn. Queued input survives the stop and
+        runs on the next wake. On pi, an agent process that does not
+        complete the abort within the stop bound (default 10s) is killed
+        and restarted from the session file; force skips the cooperative
+        abort and kills it at once (opencode answers force with its
+        normal abort). The status says what happened: 204 aborted, 200
+        killed (with outcome and detail), 202 latched.
       operationId: abortSession
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        description: |
+          Optional precondition (design 0081 §3A). With ifTurnSeq the stop
+          executes only while that turn is in flight; an empty body is the
+          unconditional stop.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ifTurnSeq:
+                  type: integer
+                  format: int64
+                  description: Stop only while this turn is still in flight (409 stale_turn otherwise).
+                ifRevision:
+                  type: integer
+                  format: int64
+                  description: Stop only if the session has not changed since this revision.
+                force:
+                  type: boolean
+                  description: Kill the session's agent process at once instead of the cooperative abort (pi; opencode answers force with its normal abort).
       responses:
+        "200":
+          description: |
+            The stop killed the session's agent process (pi): it did not
+            complete the abort within the stop bound, or force was set. The
+            turn is stopped; the session's history is kept and the next send
+            starts a fresh process.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [killed]
+                  detail:
+                    type: string
+        "202":
+          description: |
+            Stop accepted but latched: a turn was being admitted, and it is
+            aborted as soon as it goes live. Nothing was stopped yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  latched:
+                    type: boolean
         "204":
-          description: Abort acknowledged (no body)
+          description: Abort executed (no body)
+        "409":
+          description: The turn named by ifTurnSeq is no longer in flight (code stale_turn); nothing was stopped
         "400":
           description: Invalid session ID (path traversal characters)
           content:
@@ -2137,6 +2428,11 @@ paths:
       tags: [secrets]
       summary: Secret access audit log
       operationId: getSecretAuditLog
+      description: >-
+        Returns the caller's newest 100 audit entries, newest first. The log is
+        eventually consistent: entries are persisted by an asynchronous writer,
+        so an entry for an operation that just returned may not be visible
+        immediately. Poll with a bounded deadline if a specific entry is required.
       responses:
         "200":
           description: Audit entries
@@ -2434,6 +2730,21 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          description: |
+            A workspace resource default breaks a cross-key rule: a maximum
+            below its guarantee, or a value above the cluster cap. The body
+            carries `error` and the offending `field`
+            (cpu|cpuLimit|memory|memoryLimit).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  field:
+                    type: string
   /users/me/settings:
     get:
       tags: [settings]
@@ -2951,6 +3262,34 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /harnesses:
+    get:
+      tags: [workspaces]
+      summary: List the instance's harness catalog
+      description: >
+        Every harness in the platform registry with its flags: `enabled`
+        (offered for NEW workspace binds — new workspaces and workspaces
+        not yet bound) and `locked` (always enabled, not removable —
+        opencode). `enabled` (top level) is the effective offer list, the
+        same value workspace reads carry as `harnessOptions`. `fallback`
+        is true when the harness.enabled setting could not be read and
+        the list is the opencode-only degrade (any configured
+        non-default harness is hidden until the read recovers). Open to
+        every authenticated user. Workspaces already bound keep their
+        harness for life (bind-once); the enabled set is written by a
+        platform admin via PUT /admin/settings/harness.enabled (the FULL
+        list; unknown ids are a 400 naming the valid ones; opencode is
+        always kept).
+      operationId: listHarnesses
+      responses:
+        "200":
+          description: Harness catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HarnessCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   # --- MCP Servers (Epic 53) ---
   /admin/mcp-servers:
     get:
@@ -5874,9 +6213,31 @@ paths:
         Clears the flag and delivers the RESUME directive — the held
         session continues if its lease survived; a lapsed one re-enters
         the FIFO pool (a fresh worker claims it).
+
+        Merged-PR hold: a story that would re-enter the pool whose
+        recorded PR (its `pr:N` tag, its salvage pointer's PR, or its
+        latest `pr_merged`/`ci_green` event-wait) is already merged
+        refuses 409 `already_merged` and stays paused. One whose
+        recorded PR's merge state cannot be read (no PR host installed,
+        or a host error) fails closed: 409 `merge_state_unknown`, also
+        paused. Close it as done, or resume with `rerun: true` to
+        dispatch a fresh worker anyway. A story with no PR record
+        resumes exactly as before.
       operationId: resumeBoardTask
       parameters:
         - $ref: "#/components/parameters/BoardTaskId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+                rerun:
+                  type: boolean
+                  description: Explicit re-run past the merged-PR hold (already_merged or merge_state_unknown; default false).
       responses:
         "200":
           description: Resumed story
@@ -6420,6 +6781,36 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+    get:
+      tags: [workflows]
+      summary: List runs of an organization workflow (org admin, most recent 20)
+      operationId: listOrgWorkflowRuns
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Run list (fixed page size 20, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkflowRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /orgs/{id}/triggers:
     get:
       tags: [triggers]
@@ -6558,6 +6949,80 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/fires:
+    get:
+      tags: [triggers]
+      summary: List recent fires of an organization trigger (org admin, most recent 50)
+      operationId: listOrgTriggerFires
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Fire history (fixed page size 50, newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fires]
+                properties:
+                  fires:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TriggerFire"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /orgs/{id}/triggers/{triggerId}/rotate-secret:
+    post:
+      tags: [triggers]
+      summary: Rotate an organization webhook trigger's HMAC secret (org admin)
+      description: |
+        Generates a new secret and returns the plaintext exactly once
+        (`whsec_` + 64 hex chars). The previous secret stops validating
+        immediately. Webhook-source triggers only.
+      operationId: rotateOrgTriggerSecret
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: New secret (display once — never retrievable again)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhookSecret, webhookUrl]
+                properties:
+                  webhookSecret:
+                    type: string
+                    example: whsec_a1b2c3...
+                  webhookUrl:
+                    type: string
+                    example: /api/v1/hooks/0b6bd7e2-...
+        "400":
+          description: Trigger is not a webhook trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7635,6 +8100,12 @@ paths:
                     enum: [declined]
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Account email does not match the invitation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           $ref: "#/components/responses/NotFound"
   # --- Org credentials ---
@@ -8960,6 +9431,10 @@ paths:
     put:
       tags: [imageFactory]
       summary: Set the platform image-factory config (admin)
+      description: |
+        Informational since the multi-arch contract: every build targets
+        linux/amd64 and linux/arm64 whatever this config says, and a list
+        that drops either is refused with 422.
       operationId: setImageFactoryPlatformConfig
       requestBody:
         required: true
@@ -8985,6 +9460,24 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "422":
+          description: |
+            The list is not a superset of the required platforms
+            (linux/amd64 and linux/arm64). Every factory image is a
+            two-platform index (image-factory design §3.11); builds always
+            target exactly the required platforms, and this config is
+            informational.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  required:
+                    type: array
+                    items:
+                      type: string
   /admin/image-factory/bases:
     get:
       tags: [imageFactory]
@@ -9257,6 +9750,70 @@ paths:
                     type: boolean
         "404":
           $ref: "#/components/responses/NotFound"
+  /admin/image-factory/health:
+    get:
+      tags: [imageFactory]
+      summary: Image-factory provider health (admin, read-only)
+      description: >-
+        The selected build provider, the cached outcome of its networked
+        readiness probe (re-run at most once a minute, or on refresh=true),
+        and the number of builds still dispatched. provider is "" when
+        image builds are disabled; probe.error then says why.
+      operationId: getImageFactoryHealth
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Factory health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageFactoryHealth"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
+  /admin/image-factory/builds:
+    get:
+      tags: [imageFactory]
+      summary: Recent image builds with admin-only detail (admin, read-only)
+      description: >-
+        Newest first. Carries the admin-only columns (logsUrl,
+        failureClass, failureReason, provider) that no non-admin response
+        serializes.
+      operationId: listImageFactoryAdminBuilds
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Builds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [builds]
+                properties:
+                  builds:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ImageFactoryAdminBuild"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Image-factory health views are not wired.
   /admin/image-factory/configs:
     post:
       tags: [imageFactory]
@@ -9606,11 +10163,95 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "502":
           description: Workspace unreachable
+  /admin/workspaces/apply-defaults:
+    post:
+      tags: [admin]
+      summary: Apply current workspace defaults to existing workspaces (admin)
+      description: >-
+        Re-stamps the current instance defaults workspace.autoSuspend.enabled,
+        workspace.autoSuspend.idleTimeoutMinutes, workspace.ttlDaysAfterSuspended
+        and workspace.defaultResources.{cpu,cpuLimit,memory,memoryLimit} onto
+        every non-terminal workspace (these settings are otherwise copied at
+        create only). The four resource values are validated together first
+        (maximum >= guaranteed, cluster caps; 422 naming the field, nothing
+        written) and stamped together; a workspace resized per-workspace
+        (PATCH /workspaces/{workspaceId}/resources) keeps its resources, as
+        with Refresh compute, and is counted in resourcesKept.
+        Auto-suspend and TTL take effect on the next controller reconcile;
+        CPU/memory apply at each workspace's next pod start (no pod is
+        restarted). Lowering the TTL makes every workspace already suspended
+        longer than the new value eligible for deletion at once (subject to the
+        pending-board-work hold). Storage class is never rewritten. A partial run is 200 with
+        the per-workspace failures listed; audit insert is best-effort.
+      operationId: adminApplyWorkspaceDefaults
+      responses:
+        "200":
+          description: Defaults applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unchanged, skipped, failed, resourcesKept, applied]
+                properties:
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+                  skipped:
+                    type: integer
+                    description: Terminating, Terminated or deletion-marked workspaces
+                  resourcesKept:
+                    type: integer
+                    description: Workspaces with per-workspace resources (custom-resources annotation) whose CPU/memory were kept; their auto-suspend/TTL were still applied
+                  failed:
+                    type: array
+                    items:
+                      type: object
+                      required: [workspaceId, error]
+                      properties:
+                        workspaceId:
+                          type: string
+                        error:
+                          type: string
+                  applied:
+                    type: object
+                    required: [autoSuspendEnabled, idleTimeoutSeconds, ttlSecondsAfterSuspended, cpu, cpuLimit, memory, memoryLimit]
+                    properties:
+                      autoSuspendEnabled:
+                        type: boolean
+                      idleTimeoutSeconds:
+                        type: integer
+                        format: int64
+                      ttlSecondsAfterSuspended:
+                        type: integer
+                        format: int64
+                      cpu:
+                        type: string
+                      cpuLimit:
+                        type: string
+                      memory:
+                        type: string
+                      memoryLimit:
+                        type: string
+        "404":
+          description: Not an admin (AdminGuard hides admin routes)
+        "422":
+          description: The instance resource defaults are invalid (maximum below guaranteed, or over a cluster cap); nothing was written
+        "500":
+          description: Settings unreadable or workspace list failed; nothing was written
+        "503":
+          description: Instance settings or workspace service unavailable
   /admin/workspaces/{workspaceId}/sessions/{sessionId}/force-abort:
     post:
       tags: [admin]
       summary: Force-abort an active session (admin)
-      description: Emits session.status/aborted SSE events to the workspace; audit insert is best-effort.
+      description: |
+        Asks the workspace's agentd to force the stop (on pi the session's
+        agent process is killed at once and agentd's live state cleared),
+        then clears the busy marker and emits session.status/aborted SSE
+        events to the workspace; audit insert is best-effort. When agentd
+        is unreachable only the busy marker is cleared (outcome
+        marker_only).
       operationId: adminForceAbortSession
       parameters:
         - name: workspaceId
@@ -9633,6 +10274,16 @@ paths:
                   sessionId:
                     type: string
                   workspaceId:
+                    type: string
+                  outcome:
+                    type: string
+                    enum: [aborted, killed, latched, marker_only]
+                    description: |
+                      What the stop did: aborted / killed (the agent process
+                      was killed and restarted) / marker_only (agentd was
+                      unreachable or its stop failed: only the busy marker
+                      was cleared).
+                  detail:
                     type: string
         "400":
           $ref: "#/components/responses/BadRequest"
@@ -10618,6 +11269,23 @@ components:
       name: Authorization
       description: "lsp_ prefixed API key in Bearer format (e.g. Bearer lsp_abc123...)"
   schemas:
+    WorkspaceOrchestrator:
+      type: object
+      required: [state]
+      properties:
+        sessionId:
+          type: string
+        shortId:
+          type: string
+        state:
+          type: string
+          enum: [set, pending, unset]
+        note:
+          type: string
+          description: How the pointer last moved (designated, provisioned, healed, moved, replaced)
+        changedAt:
+          type: string
+          format: date-time
     UserPrompt:
       type: object
       required: [id, name, content, createdAt, updatedAt]
@@ -11317,6 +11985,65 @@ components:
         suspended:
           type: string
           description: ID of the workspace that was suspended to make room (if any)
+    WorkspaceResourceValues:
+      type: object
+      description: Guaranteed (request) and maximum (limit) CPU and memory, as Kubernetes quantities. CPU is millicores (500m) or decimal cores (4.0); memory is an integer with Ki/Mi/Gi.
+      properties:
+        cpu:
+          type: string
+          description: Guaranteed CPU — what the scheduler packs by (Kubernetes request)
+          example: 500m
+        cpuLimit:
+          type: string
+          description: Maximum CPU — what the workspace can use (Kubernetes limit); >= cpu
+          example: "4.0"
+        memory:
+          type: string
+          description: Guaranteed memory — what the scheduler packs by (Kubernetes request)
+          example: 2Gi
+        memoryLimit:
+          type: string
+          description: Maximum memory — what the workspace can use (Kubernetes limit); >= memory
+          example: 16Gi
+    WorkspaceResourcesResult:
+      type: object
+      properties:
+        resources:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        defaults:
+          $ref: "#/components/schemas/WorkspaceResourceValues"
+        custom:
+          type: boolean
+          description: True when set per-workspace (Refresh compute keeps them)
+        maxCPUMillicores:
+          type: integer
+          format: int64
+          description: Cluster cap on cpu and cpuLimit in millicores (0 = uncapped)
+        maxMemoryMi:
+          type: integer
+          format: int64
+          description: Cluster cap on memory and memoryLimit in MiB (0 = uncapped)
+        appliesOnRestart:
+          type: boolean
+          description: Always true — values apply on the next pod rebuild
+    UpdateWorkspaceResourcesRequest:
+      type: object
+      description: Omitted fields keep their current value. resetToDefaults cannot be combined with explicit values.
+      properties:
+        cpu:
+          type: string
+          example: 1000m
+        cpuLimit:
+          type: string
+          example: "4.0"
+        memory:
+          type: string
+          example: 4Gi
+        memoryLimit:
+          type: string
+          example: 16Gi
+        resetToDefaults:
+          type: boolean
     RefreshWorkspaceResult:
       type: object
       properties:
@@ -11417,6 +12144,56 @@ components:
             stays viewable; unarchiving restores chat instantly).
             ABSENT means not archived — the field is omitempty on the
             wire for backward compatibility.
+        orphanedAt:
+          type: string
+          format: date-time
+          description: >
+            Set only on GET /workspaces/{id}/sessions/orphaned rows
+            (session anti-entropy S5): when the reconcile pass confirmed
+            the session gone at the harness.
+
+    OrphanedSessionsResponse:
+      type: object
+      required: [sessions, count]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionListItem"
+        count:
+          type: integer
+
+    PurgeOrphanedRequest:
+      type: object
+      properties:
+        sessionIds:
+          type: array
+          items:
+            type: string
+          description: Sessions to purge (phrase or harness id). Empty purges every orphaned row.
+
+    PurgeOrphanedResponse:
+      type: object
+      required: [purged, skipped, remaining]
+      properties:
+        purged:
+          type: array
+          items:
+            type: string
+        skipped:
+          type: array
+          items:
+            type: object
+            required: [id, reason]
+            properties:
+              id:
+                type: string
+              reason:
+                type: string
+                enum: [not_orphaned, live, probe_indeterminate, delete_failed]
+        remaining:
+          type: integer
+          description: The orphaned count after the purge.
 
     AskNotificationRecord:
       type: object
@@ -12214,6 +12991,40 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    HarnessCatalogEntry:
+      type: object
+      required: [id, description, enabled, locked]
+      properties:
+        id:
+          type: string
+          description: Harness identity (the spec.harness value)
+          example: pi
+        description:
+          type: string
+        enabled:
+          type: boolean
+          description: Offered for new workspace binds
+        locked:
+          type: boolean
+          description: Always enabled and not removable (opencode)
+    HarnessCatalog:
+      type: object
+      required: [harnesses, enabled]
+      properties:
+        harnesses:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessCatalogEntry"
+        enabled:
+          type: array
+          items:
+            type: string
+          description: Effective offer list in registry order
+        fallback:
+          type: boolean
+          description: True when the setting read failed and `enabled` is the opencode-only fallback
+        fallbackReason:
+          type: string
     BedrockStatus:
       type: object
       description: >
@@ -13327,6 +14138,95 @@ components:
           format: date-time
         retriable:
           type: boolean
+    ImageFactoryHealth:
+      type: object
+      required: [provider, explicit, probe, inFlight]
+      properties:
+        provider:
+          type: string
+          description: Selected provider name; "" when builds are disabled.
+        explicit:
+          type: boolean
+          description: True when imageFactory.provider named the provider.
+        probe:
+          $ref: "#/components/schemas/ImageFactoryProbeStatus"
+        inFlight:
+          type: integer
+          description: Builds still dispatched (any provider).
+    ImageFactoryProbeStatus:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+        checkedAt:
+          type: string
+          format: date-time
+    ImageFactoryAdminBuild:
+      type: object
+      required: [id, configId, hash, baseName, baseVersion, status, startedAt, provider]
+      properties:
+        id:
+          type: string
+        configId:
+          type: string
+        hash:
+          type: string
+        baseName:
+          type: string
+        baseVersion:
+          type: string
+        resolvedValues:
+          type: object
+          additionalProperties: true
+        architectures:
+          type: array
+          items:
+            type: string
+        imageRef:
+          type: string
+        digest:
+          type: string
+        status:
+          type: string
+          enum: [dispatched, succeeded, failed]
+        ghRunId:
+          type: integer
+          format: int64
+        explanation:
+          type: string
+        triggeredBy:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        scope:
+          type: string
+        orgId:
+          type: string
+        provider:
+          type: string
+        providerRef:
+          type: string
+        logsUrl:
+          type: string
+          description: Admin-only provider log link (may reveal the cloud account id).
+        failureClass:
+          type: string
+          enum: [build, infra, timeout, canceled]
+        failureReason:
+          type: string
+        deadlineAt:
+          type: string
+          format: date-time
+        verifyPendingSince:
+          type: string
+          format: date-time
     ImageHashResolution:
       type: object
       required: [hash, selection, baseName, versions]
@@ -13806,6 +14706,14 @@ components:
             Always present on the wire; empty means "default" (only
             reachable through storage drift — set-time validation
             never stores an empty reference).
+        wrapUpReviewerSet:
+          type: boolean
+          description: |
+            Whether wrapUpReviewer was stored at any merged tier. The
+            REPLACE-tier carry-through rule (as stagePersonasSet): a
+            client saving other keys carries wrapUpReviewer back only
+            when this is true. Render-only (a PUT carrying this key
+            rejects as unknown).
         model:
           type: string
           description: |
@@ -14014,6 +14922,8 @@ components:
         backpressure:
           type: string
           description: 'Informational — e.g. "backpressure: disk 92%" (#1747)'
+        pressure:
+          $ref: "#/components/schemas/BoardPressure"
         creator_model_ref:
           type: string
           description: |
@@ -14234,7 +15144,10 @@ components:
           description: "#1747: the scheduling lever — claim candidacy off, forward writes refused while paused"
         waiting_on:
           type: string
-          description: Informational — "concurrency_limit" when the ready row waits on a cap (#1747)
+          description: Informational — why a ready row waits — "concurrency_limit" (a claim cap, #1747), "worker_cap" (the workspace fleet cap), "memory_guard" (the spawn-admission memory floor, #2265), "backpressure" (the pod's pressure latch or the debounced board backpressure state, 2026-12-27); or, for a backlog row the claim predicates exclude structurally (2026-12-28), "project_inactive", "project_paused", "epic_draft", "epic_paused", "epic_inactive", "cooldown" (the row's retry backoff), "slot_cooldown" (the project's throttle pause)
+        waiting_detail:
+          type: string
+          description: 'Informational — the numbers or state behind waiting_on (2026-12-28), e.g. "per-user claim cap: 8 live claims of cap 8 (counted across all the owner''s workspaces)". Absent when waiting_on is absent.'
         waitOn:
           type: string
           enum: [user, event]
@@ -14395,6 +15308,14 @@ components:
           format: date-time
           nullable: true
           description: Cooldown gating claim candidacy — provider-throttle 429s and #1813 failure backoff (doubling per consecutive failure)
+        requeuedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: "tsk-torrid-pulley-types: set while the row sits in backlog after a fail verdict (or RC2's closed-unmerged re-entry) re-queued it; dispatch picks such rows ahead of never-started backlog in the same project, FIFO by this key (an ordering key, not a priority field). Cleared by the next claim."
+        reviewRounds:
+          type: integer
+          description: "The story's fail-verdict review rounds; the round that reaches board.reviewRoundCap (default 5) fails the story for a human instead of re-queuing. rearm resets it."
         stage_entered_at:
           type: string
           format: date-time
@@ -14623,7 +15544,10 @@ components:
         question, done, generation_unhealthy, session_hung; epic:
         failed, question, gaps, completed, paused,
         resumed, archived, unarchived; project: failed, question,
-        gaps, completed, paused, resumed, archived, unarchived).
+        gaps, completed, paused, resumed, archived, unarchived,
+        backpressure_started, backpressure_cleared — the project's
+        target workspace entering / leaving DEBOUNCED board
+        backpressure: local to project watches, filterable).
         Progress never wakes: stage_changed and drained are retired
         as wake events and refuse loudly as filter names.
       required: [entity, entityId, sessionId]
@@ -14692,6 +15616,81 @@ components:
           description: "Typed wait (claim-wait lifecycle §2.3): every waiting claimed row — user-waits (flagged) AND event-waits — with its facts beside active_leases"
           items:
             $ref: "#/components/schemas/BoardHealthWait"
+        backpressure:
+          type: object
+          description: "The board backpressure line (2026-12-27): the DEBOUNCED pressure state of every workspace the perimeter's projects target"
+          required: [active, workspaces]
+          properties:
+            active:
+              type: boolean
+              description: True when ANY perimeter workspace's state is active
+            workspaces:
+              type: array
+              items:
+                $ref: "#/components/schemas/BoardPressure"
+    BoardPressure:
+      type: object
+      readOnly: true
+      description: |
+        The board-level backpressure state of one workspace (2026-12-27):
+        the DEBOUNCED state over the spawn-admission guard (start dwell,
+        clear dwell, minimum episode length). While active, claim mints
+        into the workspace are deferred and in-flight leases are held,
+        not aged. Derived per read; never stored.
+      required: [workspace_id, active, deferring, reasons]
+      properties:
+        workspace_id:
+          type: string
+        active:
+          type: boolean
+          description: The debounced state
+        since:
+          type: string
+          format: date-time
+          description: The episode's start (absent when inactive)
+        deferring:
+          type: boolean
+          description: The guard's instantaneous verdict (the debounce's raw input)
+        recovering:
+          type: boolean
+          description: The memory guard's hysteresis band — available above the floor, below the release mark
+        memory_source_unavailable:
+          type: boolean
+          description: The reporter cannot read the workspace's memory (fail-loud state) — admission defers conservatively, never read as no pressure
+        cpu:
+          type: number
+          description: CPU utilization fraction (0..1) from the latest sample
+        memory:
+          type: number
+          description: Memory working-set fraction (0..1; reclaimable page cache excluded)
+        disk:
+          type: number
+        available:
+          type: integer
+          format: int64
+          description: Available memory bytes (counts reclaimable page cache; shmem/tmpfs stays used)
+        floor:
+          type: integer
+          format: int64
+          description: The spawn-admission floor (min(15% × limit, 8 GiB))
+        reopen_above:
+          type: integer
+          format: int64
+          description: The latched guard's release mark (floor + 25% × limit)
+        limit:
+          type: integer
+          format: int64
+        reasons:
+          type: array
+          items:
+            type: string
+          description: The guard's own reason lines
+        gated:
+          type: string
+          description: What an active state gates
+        sampled_at:
+          type: string
+          format: date-time
     BoardHealthWait:
       type: object
       required: [task_id, short_id, title, project_id, wait_on]

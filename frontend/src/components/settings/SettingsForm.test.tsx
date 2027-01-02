@@ -504,4 +504,95 @@ describe("SettingsForm", () => {
       });
     });
   });
+
+  // Settings audit S6 (F13/F14).
+  describe("restart-only and Helm-projected settings", () => {
+    it("badges a requiresRestart setting with 'Restart required'", () => {
+      const schema: SettingDef[] = [
+        { key: "devPreview.enabled", tier: 2, type: "bool", default: true, category: "Dev Preview", label: "Enable Dev Preview", description: "d", requiresRestart: true },
+        { key: "instance.motd", tier: 2, type: "string", default: "", category: "Dev Preview", label: "MOTD", description: "m" },
+      ];
+      render(<SettingsForm schema={schema} values={{ "devPreview.enabled": true, "instance.motd": "" }} onSave={vi.fn()} />);
+      const badges = screen.getAllByText("Restart required");
+      expect(badges).toHaveLength(1);
+      expect(badges[0]?.getAttribute("title")).toMatch(/API restart/);
+    });
+
+    it("renders an empty Helm-managed value as 'Not configured' instead of an empty field", () => {
+      const schema: SettingDef[] = [
+        { key: "email.provider", tier: 2, type: "string", default: "", category: "Email", label: "Provider", description: "p", readOnly: true },
+        { key: "email.fromAddress", tier: 2, type: "string", default: "", category: "Email", label: "From", description: "f", readOnly: true },
+      ];
+      render(<SettingsForm schema={schema} values={{ "email.provider": "", "email.fromAddress": "noreply@example.com" }} onSave={vi.fn()} />);
+      expect(screen.getAllByText("Not configured")).toHaveLength(1);
+      expect(screen.getByDisplayValue("noreply@example.com")).toBeDisabled();
+      expect(screen.getAllByText("Managed by Helm")).toHaveLength(2);
+    });
+
+    it("keeps an empty EDITABLE string as an input (no 'Not configured')", () => {
+      const schema: SettingDef[] = [
+        { key: "instance.motd", tier: 2, type: "string", default: "", category: "Branding", label: "MOTD", description: "m" },
+      ];
+      render(<SettingsForm schema={schema} values={{ "instance.motd": "" }} onSave={vi.fn()} />);
+      expect(screen.queryByText("Not configured")).not.toBeInTheDocument();
+      expect(screen.queryByText("Restart required")).not.toBeInTheDocument();
+    });
+  });
+});
+
+// Explicit workspace limits (design NNNN_2026-12-27_explicit-workspace-limits):
+// the admin settings page shows guaranteed + maximum values and the derived
+// packing ratio.
+const resourceSchema: SettingDef[] = [
+  { key: "workspace.defaultResources.cpu", tier: 2, type: "string", default: "500m", category: "Workspace", label: "Guaranteed CPU", description: "Guaranteed CPU — what the scheduler packs by" },
+  { key: "workspace.defaultResources.cpuLimit", tier: 2, type: "string", default: "4.0", category: "Workspace", label: "Maximum CPU", description: "Maximum CPU — what a workspace can use" },
+  { key: "workspace.defaultResources.memory", tier: 2, type: "string", default: "2Gi", category: "Workspace", label: "Guaranteed memory", description: "Guaranteed memory — what the scheduler packs by" },
+  { key: "workspace.defaultResources.memoryLimit", tier: 2, type: "string", default: "16Gi", category: "Workspace", label: "Maximum memory", description: "Maximum memory — what a workspace can use" },
+  { key: "test.other", tier: 2, type: "string", default: "", category: "Other", label: "Other", description: "x" },
+];
+
+describe("SettingsForm — workspace resource packing ratio", () => {
+  it("shows both guaranteed and maximum settings with the schema defaults' packing ratio", () => {
+    render(<SettingsForm schema={resourceSchema} values={{}} onSave={vi.fn()} />);
+    expect(screen.getByText("Guaranteed memory")).toBeInTheDocument();
+    expect(screen.getByText("Maximum memory")).toBeInTheDocument();
+    expect(screen.getByText("Guaranteed CPU")).toBeInTheDocument();
+    expect(screen.getByText("Maximum CPU")).toBeInTheDocument();
+    expect(screen.getByTestId("packing-ratio-memory")).toHaveTextContent("8× (16Gi maximum ÷ 2Gi guaranteed)");
+    expect(screen.getByTestId("packing-ratio-cpu")).toHaveTextContent("8× (4.0 maximum ÷ 500m guaranteed)");
+    expect(screen.getByTestId("resource-packing-summary")).toHaveTextContent(/furthest above their guaranteed memory are evicted first/);
+  });
+
+  it("uses saved values over defaults (owner's memory=4Gi → 4×)", () => {
+    render(<SettingsForm schema={resourceSchema} values={{ "workspace.defaultResources.memory": "4Gi" }} onSave={vi.fn()} />);
+    expect(screen.getByTestId("packing-ratio-memory")).toHaveTextContent("4× (16Gi maximum ÷ 4Gi guaranteed)");
+  });
+
+  it("labels Guaranteed QoS as no overcommit", () => {
+    render(<SettingsForm schema={resourceSchema} values={{ "workspace.defaultResources.memoryLimit": "2Gi", "workspace.defaultResources.cpuLimit": "1000m", "workspace.defaultResources.cpu": "1.0" }} onSave={vi.fn()} />);
+    expect(screen.getByTestId("packing-ratio-memory")).toHaveTextContent("1× (no overcommit)");
+    expect(screen.getByTestId("packing-ratio-cpu")).toHaveTextContent("1× (no overcommit)");
+  });
+
+  it("flags a maximum below the guarantee and unparseable values", () => {
+    render(<SettingsForm schema={resourceSchema} values={{ "workspace.defaultResources.memory": "32Gi", "workspace.defaultResources.cpuLimit": "4" }} onSave={vi.fn()} />);
+    expect(screen.getByTestId("packing-ratio-memory")).toHaveTextContent("maximum is below guaranteed (invalid)");
+    expect(screen.getByTestId("packing-ratio-cpu")).toHaveTextContent("not computable");
+  });
+
+  it("renders no summary when the resource keys are absent", () => {
+    render(<SettingsForm schema={mockSchema} values={{}} onSave={vi.fn()} />);
+    expect(screen.queryByTestId("resource-packing-summary")).not.toBeInTheDocument();
+  });
+
+  it("recomputes after the admin saves a new maximum", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(<SettingsForm schema={resourceSchema} values={{}} onSave={onSave} />);
+    const input = screen.getByDisplayValue("16Gi");
+    fireEvent.change(input, { target: { value: "8gi" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("workspace.defaultResources.memoryLimit", "8Gi"));
+    rerender(<SettingsForm schema={resourceSchema} values={{ "workspace.defaultResources.memoryLimit": "8Gi" }} onSave={onSave} />);
+    expect(screen.getByTestId("packing-ratio-memory")).toHaveTextContent("4× (8Gi maximum ÷ 2Gi guaranteed)");
+  });
 });

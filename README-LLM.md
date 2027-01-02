@@ -495,7 +495,7 @@ Multi-tenant isolation rests on layered controls in a **shared namespace** (no p
 |---------|--------|-----------|
 | Network isolation | Shipped | Chart-level default-deny ingress + RFC1918/CGNAT-filtered egress NetworkPolicies (default posture), with an opt-in destination-allowlist egress mode — data-plane/tooling split — via `networkPolicy.workspaceEgress.mode=allowlist` (#821, Epic 67) |
 | Secret scoping | Shipped | `rbac.scope=namespace` default; namespace-scoped Secrets Role |
-| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD; `llmsafespaces.dev/tenant` pod label |
+| Tenant identity | Shipped | `WorkspaceOwner{UserID, OrgID}` on the CRD (`spec.owner` immutable at the workspace webhook); `llmsafespaces.dev/tenant` pod label (OrgID if set, else UserID); `llmsafespaces.dev/owner-user` pod label (always the human owner's UserID — the selector for per-user grants such as the k8s MCP; backfilled in place on running pods) |
 | Container-runtime isolation | Opt-in (Epic 51 S51.1) | gVisor (`runsc`) RuntimeClass — the primary control against kernel-exploitation container escape; `--default-runtime-class=gvisor` + `gvisor.defaultRuntimeClass`; per-workspace opt-out via `spec.runtimeClass: "runc"` |
 | Per-tenant resource quotas | Opt-in (Epic 51 S51.2) | `PodTenantQuotaValidator` admission webhook keyed on the tenant label — caps max-workspaces / max-cpu-millis / max-memory-mi per tenant; disabled when all limits are 0; fails open on transient errors |
 
@@ -731,14 +731,27 @@ Controller flags mirror these: `--enable-inference-relay`, `--relay-router-url`,
 |---|---|---|---|
 | `workspace.defaultStorageSize` | `15Gi` | Default Storage | API service at workspace create time |
 | `workspace.defaultStorageClass` | `""` | Storage Class | API service at workspace create time |
+| `workspace.defaultResources.memory` | `2Gi` | Guaranteed memory (Kubernetes request) | API create / Refresh compute → CR `spec.resources.memory` |
+| `workspace.defaultResources.memoryLimit` | `16Gi` | Maximum memory (Kubernetes limit) | API create / Refresh compute → CR `spec.resources.memoryLimit` |
+| `workspace.defaultResources.cpu` | `500m` | Guaranteed CPU (Kubernetes request) | API create / Refresh compute → CR `spec.resources.cpu` |
+| `workspace.defaultResources.cpuLimit` | `4.0` | Maximum CPU (Kubernetes limit) | API create / Refresh compute → CR `spec.resources.cpuLimit` |
 
 Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL and served by the settings service (`pkg/settings/instance_service.go`). The admin UX reads them via `GET /admin/settings` and writes via `PUT /admin/settings/{key}` (`api/internal/handlers/settings.go`).
 
-**Helm-managed override for `workspace.defaultStorageClass`:** operators can pin the value in `values.yaml` under `workspace.defaultStorageClass`. When non-empty at API boot, `app.go` calls `instanceSettings.SetHelmOverrides` which promotes it to Tier 1 (read-only in the admin UI, PUTs return 409). When empty (the chart default), the setting stays Tier 2 and admin-editable. This exists so operators running on clusters with dedicated low-durability StorageClasses (e.g. Longhorn 2-replica) can declare that choice in the chart instead of relying on post-install UI configuration.
+**Helm-managed override for `workspace.defaultStorageClass`:** operators can pin the value in `values.yaml` under `workspace.defaultStorageClass`. When non-empty at API boot, `app.go` (`configureStorageClassPolicy`) calls `instanceSettings.SetHelmOverrides`, which promotes it to Tier 1 (read-only in the admin UI, PUTs return 409). The pin is enforced as policy, not just a default (settings audit S5): `POST /workspaces` with a different `storageClass` returns 422, and when `webhooks.allowedStorageClassNames` is unset the chart renders the admission allow-list to the pinned class (an explicit list must include the pin, or the render fails). The allow-list applies on CREATE and on an UPDATE that changes the class; an unchanged class on an existing workspace is grandfathered because the PVC's class is immutable. When the pin is empty (the chart default), the setting stays Tier 2 and admin-editable, and a save that names a StorageClass not present in the cluster returns 422 ("StorageClass not found"). A failed lookup returns 503 and saves nothing. The API ServiceAccount holds a get-only `storageclasses` ClusterRole for this check. Refresh compute never rewrites `spec.storage.storageClassName`. This exists so operators running on clusters with dedicated low-durability StorageClasses (e.g. Longhorn 2-replica) can declare that choice in the chart instead of relying on post-install UI configuration.
 
 **Removed settings:**
 - `workspace.maxStorageSize` — removed. PVC size is set once at creation and never changed; the admission webhook (`webhooks.maxWorkspaceStorageGi: 1024 Gi` in `values.yaml`) is the correct infrastructure-level ceiling. A dynamic DB-backed cap that only applied to the API path added complexity without meaningful safety.
 - `workspace.defaultResources.ephemeralStorage` — removed alongside the entire ephemeral-storage concept (see "Ephemeral storage — not set on the pod" below).
+
+### Workspace CPU/memory — explicit guaranteed + maximum (design `NNNN_2026-12-27_explicit-workspace-limits`)
+
+- **Model.** Every Workspace CR the API writes carries all four values: `spec.resources.{cpu,memory}` = guaranteed (request — what the scheduler and tenant quota pack by) and `spec.resources.{cpuLimit,memoryLimit}` = maximum (limit). The controller renders them verbatim (`resourceRequirementsFor`); **there is no derived limit** (the old hidden 4× `burstFactor` is deleted). A CR stating no limit (hand-made kubectl only) runs at limit == request. Packing ratio = maximum ÷ guaranteed, shown in the admin settings UI.
+- **Validation** (`pkg/settings/resources.go`, one rule set): maximum ≥ guaranteed, every value ≤ the cluster caps, settings patterns. Enforced on admin save (`InstanceService.Set` cross-key check → `*settings.ResourceError` → `SetAdminSetting` 422 with `field`), on create/Refresh compute (422 naming the bad default, no CR written), and on per-workspace resize (422 naming the field).
+- **Caps.** Helm `webhooks.maxWorkspace{CPUMillicores,MemoryMi}` is the single source: controller webhook flags AND the API ConfigMap (`workspace.maxCPUMillicores`/`maxMemoryMi` → `config.Workspace.Max*` → `workspace.Config` + `InstanceService.SetResourceCaps`). With no derived limit, the caps bound the effective pod limit.
+- **Per-workspace resize.** `GET`/`PATCH /api/v1/workspaces/:id/resources` (owner or org admin) — partial update or `resetToDefaults`; CR updated in place, pod NOT restarted (applies on next restart/refresh/resume); stamps `llmsafespaces.dev/custom-resources` so Refresh compute keeps it; audit-logged `workspace.resources.update`. UI: workspace kebab → Settings → Resources.
+- **Migration.** One-time controller backfill (`controller/internal/workspace/limits_backfill.go`): pre-change CRs (no limits) get the limit they already ran with (4 × request, clamped to caps); the Creating phase gates limitless CRs until it completes; marker ConfigMap `llmsafespaces-controller-migrations`. Delete the file + gate once every deployment has the marker.
+- **Build cache is not memory.** `GOCACHE=/home/sandbox/.cache/go-build` and `GOTMPDIR=/tmp` are on the workspace PVC (no memory-medium cache volume; the `controller.workspaceBuildCacheSizeLimit` dial is removed), so a warm cache no longer counts as usage above the guarantee. See "Go build cache on the PVC" below.
 
 ### `workspace.defaultStorageSize` — full trace
 
@@ -765,9 +778,16 @@ The pod builder does NOT set `ephemeral-storage` requests or limits on workspace
 | `/workspace` (PVC `subPath: workspace`) | No | PVC-backed |
 | `/home/sandbox` (PVC `subPath: home`) | No | PVC-backed |
 | `/sandbox-cfg` (emptyDir, `Medium: Memory`) | No | Counts toward memory, not ephemeral storage |
-| `/sandbox-cache` (emptyDir, disk, 8Gi `SizeLimit`, #1758) | **Yes** | The one deliberate disk-backed consumer — bounded by its own per-volume `SizeLimit` |
 
 Pre-#1758 the only consumer was container logs, and kubelet's own log rotation already bounded them. #1758 introduced the disk-backed build cache (`GOCACHE`/`GOTMPDIR`) and resolved the original "limits would need to come back" warning by amendment, not by restoring per-pod limits: the per-volume 8Gi `SizeLimit` bounds exactly the new surface where the concern lives (a container `ephemeral-storage` limit would re-blend kubelet logs and writable-layer noise into one spurious-eviction trigger while adding no bound the `SizeLimit` doesn't already provide). Enforcement is eviction-manager scan-based, not instantaneous — overshoot-tolerant by design for a regenerable, pod-lifecycle cache. The full decision record lives in `docs/operator/storage.md` ("Why ephemeral-storage limits are not set").
+
+### Go build cache on the PVC
+
+`platformBaseEnv` (`controller/internal/workspace/platform_env.go`) sets `GOCACHE=/home/sandbox/.cache/go-build` (the PVC `home` subPath) and `GOTMPDIR=/tmp` (the PVC `tmp` subPath) on the main container and the `workspace-setup` init (which mounts the `home` subPath for this). There is no `/sandbox-cache` volume.
+
+- **History.** #1758 used a disk emptyDir with an 8Gi `SizeLimit` to stop an unbounded cache filling PVCs. #2420 measured kubelet ephemeral-storage eviction killing pods mid-turn and switched to `Medium: Memory`. tmpfs pages are charged to the memory cgroup and never reclaimed while the files exist (855 MB shmem measured live), so a warm cache pinned the pod above its request and builds hit `ENOSPC` at limit/4. The PVC is neither ephemeral storage nor memory.
+- **Size bound.** agentd (`cmd/workspace-agentd/gocache_trim.go` → `pkg/gocachetrim`) trims GOCACHE every 10 minutes. It runs in whichever agentd process has `GOCACHE` in its env: single-container agentd, or the supervisor in sidecar mode. Above `min(PVC/5, 8Gi)` it deletes the least recently used entry files down to 3/4 of the cap. It never deletes entries used in the last 2h, and it only touches a dir carrying Go's cache README and files named like cache entries. `go clean -cache` is always safe. The disk-pressure notice says so, and `go-build-cache` is a disk-recovery class.
+- **Mixed arch.** GOOS/GOARCH and the toolchain version are part of every Go action ID, so an amd64→arm64 PVC reattach shares no entries. Stale entries from the old architecture are removed first by the size bound.
 
 ### Disk-pressure prompt injection (LLM disk-space nudges)
 
@@ -782,8 +802,8 @@ When a workspace's `/workspace` PVC crosses **90% usage**, the API proxy prepend
 **Behavior contract:**
 
 - **< 90%** — no injection. Body passes through byte-identical.
-- **90–95% (warning)** — notice states the usage % and instructs the agent to gently suggest the user free up space; **no deletion authority**.
-- **≥ 95% (critical)** — stronger notice: informs the user, and with user approval may delete ONLY easily-replaceable files (build artifacts, caches); logs are explicitly the last resort because they cannot be reproduced; nothing may be deleted without explicit user approval.
+- **90–95% (warning)** — notice states the usage % and instructs the agent to gently suggest the user free up space (naming `go clean -cache` as a safe option); **no deletion authority**.
+- **≥ 95% (critical)** — stronger notice: informs the user, and with user approval may delete ONLY easily-replaceable files (build artifacts, caches); names `go clean -cache` as always safe and the best first step (the Go build cache lives on the PVC, so it counts toward the ratio); logs are explicitly the last resort because they cannot be reproduced; nothing may be deleted without explicit user approval.
 - **Fail-open** — unknown disk state (`totalBytes == 0`, CRD read error, malformed/empty body) passes the request through unchanged.
 
 **Configuration:** thresholds are package-level vars overridable via API env vars `DISK_WARNING_THRESHOLD` (default `0.90`) and `DISK_CRITICAL_THRESHOLD` (default `0.95`). Values outside `(0,1)` are ignored.
@@ -1033,7 +1053,7 @@ The roles below are the vocabulary; this is how they actually ran. Use this patt
 
 **Topology — one workspace, one worktree per lane.** A single workspace pod hosts the orchestrator and every worker session. Each worker owns a sibling git worktree (`/workspace/wt-<issue>` on branch `fix|feat|docs/<issue>-<slug>` off `origin/main`); nobody works in the shared checkout. File-boundary collisions are prevented by hunk-mapping: before touching a shared file (the recurring case is `api/internal/workflows/engine.go`), workers exchange exact hunk locations over the coordination channel and agree keep-both resolutions for same-anchor insertions (the pattern that let #1462/#1464/#1472 land consecutively in one function cluster without a single force-push or rebase loss).
 
-**Coordination channel.** Intra-workspace coordination rides `llmsafespaces_send_message` (peer sessions addressed by session ID; loop the orchestrator for anything above lane scope). `COORDINATE.md`-style file claims and GitHub issue comments are demoted to the cases send_message cannot reach: cross-WORKSPACE agents (a peer in another workspace cannot receive it) and out-of-band workers reachable only through issues/PRs. Claim comments on the issue ("picking this up") remain mandatory for every lane.
+**Coordination channel.** Intra-workspace coordination rides `llmsafespaces_send_message` (peer sessions addressed by session ID; loop the orchestrator for anything above lane scope). The task board (stage + evidence per story) is the durable record of who owns what; GitHub issue comments are demoted to the cases send_message cannot reach: cross-WORKSPACE agents (a peer in another workspace cannot receive it) and out-of-band workers reachable only through issues/PRs. Claim comments on the issue ("picking this up") remain mandatory for every lane.
 
 **Adjudication protocol.** Workers NEVER merge. The loop per lane: implement per the TDD/worklog rules → push branch → open PR (`Fixes`/`Refs` the issue) → iterate with the adversarial review workflow until it posts APPROVED (expect multiple rounds; reviewers mutation-test claims and their findings are usually empirically reproduced) → STOP at APPROVED and notify the orchestrator with the adjudication packet (PR+URL, final diff summary, validated assumptions, fail-open semantics chosen, test evidence with commands and pass counts, reviewer round count, residual concerns) → the orchestrator independently mutation-verifies (typically: revert the fix in a scratch copy, confirm the pins go red) and merges. Release trains, CHANGELOG, and chart bumps are the orchestrator's — never in a worker lane.
 
@@ -2050,7 +2070,7 @@ External MCP servers give workspace agents access to third-party tools (GitHub, 
 **Injection path:** `mcp_server_bindings` → `GetWorkspaceMCPServers` (disabled servers skipped) → `loadMCPServers` in `pkg/secrets/injection.go` (3 decrypt paths) → `secrets.json` `mcp-server` entries → `Materializer.applyMCPServer` stages → `AgentConfigWriter.rebuild` merges `mcp` section into `agent-config.json`. On credential change (token rotation, bind/unbind), `agentpush.Service.Notify` triggers the pod's `POST /v1/resync-secrets` re-pull.
 
 **Governance:**
-- Org policy `max_mcp_servers_per_workspace` (default 5) enforced at bind time
+- Org policy `max_mcp_servers_per_workspace` (default 5 when unset; a stored 0 = unlimited) enforced at bind time. The org workspace limits (`max_workspaces_per_member`, `max_active_workspaces_per_member`) use the same rule: a stored 0 = unlimited (`pkg/types/orgs_policy.go` `limitOrUnlimited`)
 - Instance setting `mcp.allowOrgAdminServers` (default true, fail-closed) — platform kill-switch for all org-admin MCP mutations
 - SSRF validation: IP range blocking (RFC1918, loopback, link-local, CGNAT) + DNS resolution
 - Env var name validation reuses `validation.ValidateEnvVarName` (blocks `LD_PRELOAD`, etc.)
@@ -2284,17 +2304,12 @@ The API service is configured via `api/config/config.yaml` with environment vari
 | `auth` | `jwtSecret` | (empty) | `LLMSAFESPACES_AUTH_JWTSECRET` | JWT signing secret (required) |
 | `auth` | `tokenDuration` | `24h` | — | Token expiry |
 | `auth` | `apiKeyPrefix` | `lsp_` | — | API key prefix |
-| `auth` | `lockoutEnabled` | `false` | `LLMSAFESPACES_AUTH_LOCKOUTENABLED` | Enable account lockout after failed logins |
-| `auth` | `lockoutAttempts` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTATTEMPTS` | Failed attempts before lockout (e.g. `5`) |
-| `auth` | `lockoutDuration` | `0` | `LLMSAFESPACES_AUTH_LOCKOUTDURATION` | Lockout duration (e.g. `15m`) |
 | `security` | `allowedOrigins` | (empty) | `LLMSAFESPACES_SECURITY_ALLOWEDORIGINS` | Comma-separated CORS origins (e.g. `https://app.example.com,https://admin.example.com`) |
 | `security` | `allowCredentials` | `false` | `LLMSAFESPACES_SECURITY_ALLOWCREDENTIALS` | Allow credentials in CORS |
-| `rateLimiting` | `enabled` | `false` | `LLMSAFESPACES_RATELIMITING_ENABLED` | Enable rate limiting |
-| `rateLimiting` | `defaultLimit` | `100` | `LLMSAFESPACES_RATELIMITING_DEFAULTLIMIT` | Requests per window |
-| `rateLimiting` | `defaultWindow` | `1m` | `LLMSAFESPACES_RATELIMITING_DEFAULTWINDOW` | Window duration |
-| `rateLimiting` | `burstSize` | `20` | `LLMSAFESPACES_RATELIMITING_BURSTSIZE` | Burst allowance |
 | `logging` | `level` | `info` | — | Log level |
 | `logging` | `encoding` | `json` | — | Log format (json/console) |
+
+Account lockout and global rate limiting are **instance settings** (`auth.lockout*`, `rateLimiting.*` — `/admin/settings`), not config keys: the former `auth.lockout*` / `rateLimiting.*` config fields and their `LLMSAFESPACES_AUTH_LOCKOUT*` / `LLMSAFESPACES_RATELIMITING_*` env vars were always shadowed by the settings and were removed (settings audit S6, F15).
 
 ---
 

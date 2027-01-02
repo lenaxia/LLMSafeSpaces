@@ -16,6 +16,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -239,8 +240,10 @@ func (h *ProxyHandler) reapSessionIfGone(c *gin.Context, workspaceID, sessionID 
 			if row.InternalID != sessionID {
 				continue
 			}
-			if sessionindex.DefaultReapGuard(row) || marks[sessionID] {
-				if delErr := h.sessionIndex.DeleteSession(ctx, workspaceID, sessionID); delErr != nil {
+			if (sessionindex.DefaultReapGuard(row) || marks[sessionID]) && !h.orchestratorID(ctx, workspaceID).protects(sessionID) {
+				// ID1: the reap is a registry state transition — the
+				// definitive by-id verdict leaves a durable tombstone.
+				if delErr := h.sessionIndex.Reap(ctx, workspaceID, sessionID); delErr != nil {
 					h.logger.Warn("session_gone: index row reap failed",
 						"route", route, "workspaceID", workspaceID, "sessionID", sessionID, "error", delErr.Error())
 					writeSessionGoneBody(c, sessionGoneUncertain)
@@ -303,8 +306,47 @@ func (h *ProxyHandler) ReconcileSessionIndex(ctx context.Context, workspaceID st
 // context.Background() bounded by a 15s timeout: the pass benefits
 // future requests, not this one, and must survive client disconnect.
 func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	h.runSessionIndexPass(context.Background(), workspaceID, reconcilePassTimeout)
+}
+
+// reconcilePassTimeout bounds a background (sidebar or tick) pass.
+const reconcilePassTimeout = 15 * time.Second
+
+// reconcilePassLockTTL bounds a crashed pass holder's lock: longer
+// than any pass's own deadline, so a live holder never loses it.
+const reconcilePassLockTTL = 2 * reconcileCadence
+
+// runSessionIndexPass runs ONE convergence pass under the workspace's
+// pass lock (S2: the cadence claim rate-limits the sidebar and the
+// tick; the lock is what keeps the creation gate's out-of-window pass
+// from racing them on the miss counters). Reports whether the pass ran
+// (false: another pass holds the lock).
+func (h *ProxyHandler) runSessionIndexPass(parent context.Context, workspaceID string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	release, ok := h.state().AcquireReconcilePass(ctx, workspaceID, reconcilePassLockTTL)
+	if !ok {
+		sessionindex.ReconcileOutcome("pass_skipped_in_flight")
+		return false
+	}
+	defer release()
+	h.reconcileSessionIndexLocked(ctx, workspaceID)
+	return true
+}
+
+// reconcileSessionIndexLocked is the pass body; the caller holds the
+// workspace's pass lock.
+func (h *ProxyHandler) reconcileSessionIndexLocked(ctx context.Context, workspaceID string) {
+	// S4: hard-clean tombstoned rows first. A tombstone is a definitive
+	// "gone" (harness ids are never reused), so no probe is spent and the
+	// history guard does not apply: a writer that raced the delete's
+	// commit, or a pre-S4 death-marked row whose delete failed, converges
+	// here instead of lingering forever (ListByWorkspace filters both).
+	if n, err := h.sessionIndex.CleanTombstoned(ctx, workspaceID); err != nil {
+		h.logger.Debug("session reconcile: tombstone clean failed", "workspaceID", workspaceID, "error", err.Error())
+	} else {
+		sessionindex.ReconcileOutcomeN("reaped_tombstoned", n)
+	}
 
 	rows, err := h.sessionIndex.ListByWorkspace(ctx, workspaceID)
 	if err != nil {
@@ -312,6 +354,10 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 		return
 	}
 	if len(rows) == 0 {
+		// An empty index has no reap candidates: drain the S3 rotation
+		// state and backlog gauges a previous pass left behind.
+		h.state().SetReconcileProbeProgress(ctx, workspaceID, nil)
+		sessionindex.ReconcileBacklog(workspaceID, 0, 0)
 		return
 	}
 
@@ -348,7 +394,15 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 	// scenario for them — #1901 item b). Every admitted row still
 	// faces the #1850 by-ID probe below.
 	marks := h.carrierOriginMarks(ctx, workspaceID)
+	orchID := h.orchestratorID(ctx, workspaceID)
 	reap := func(row types.SessionListItem) bool {
+		if orchID.protects(row.InternalID) {
+			// tsk-junior-henna-wounds: the ghost reap never removes the
+			// workspace orchestrator's row; a definitive loss is the
+			// orchestrator converge pass's to heal.
+			sessionindex.ReconcileOutcome("kept_orchestrator")
+			return false
+		}
 		return sessionindex.DefaultReapGuard(row) || marks[row.InternalID]
 	}
 	remove, keptForOperator, next := sessionindex.PlanReconciliation(rows, lister, prev, reconcileMissThreshold, reap)
@@ -368,25 +422,60 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 	for _, row := range rows {
 		byInternal[row.InternalID] = row
 	}
+	// #1850: the harness LIST is not a liveness authority — sessions
+	// created through the harness/Act path (exactly the create_session
+	// spawn class) can be live and readable by ID while the list omits
+	// them (#1452). A fresh spawn's row sits at message_count==0 for its
+	// whole (long) first turn, so two list-miss passes reaped LIVE
+	// sessions — the first turn-boundary event then re-registered the
+	// row and the registration seam minted a NEW phrase (the old phrase
+	// dead: sends to it failed, the session re-emitted flagged). Confirm
+	// gone by ID before deleting — the SessionExists precedent: the by-ID
+	// probe is immune to the list-visibility gap. ONLY the probe's
+	// definitive not-found verdict reaps; every other outcome (alive,
+	// transport/5xx error, or a sessionless 2xx answer) keeps the row —
+	// uncertainty never deletes. The probes are scheduled by the S3
+	// rotation (proxy_session_index_probe.go).
+	sched := h.probeSchedule()
+	// A failed harness list leaves remove empty without deciding
+	// anything: the rotation state is kept as it is.
+	listOK := presentSet != nil
+	prevProgress := h.state().GetReconcileProbeProgress(ctx, workspaceID)
+	passAt := time.Now().UnixNano()
+	progress := make(map[string]wsstate.ReconcileProbeProgress, len(remove))
 	for _, id := range remove {
-		// #1850: the harness LIST is not a liveness authority — sessions
-		// created through the harness/Act path (exactly the
-		// create_session spawn class) can be live and readable by ID
-		// while the list omits them (#1452). A fresh spawn's row sits at
-		// message_count==0 for its whole (long) first turn, so two
-		// list-miss passes reaped LIVE sessions — the first
-		// turn-boundary event then re-registered the row and the
-		// registration seam minted a NEW phrase (the old phrase dead:
-		// sends to it failed, the session re-emitted flagged). Confirm
-		// gone by ID before deleting — the SessionExists precedent: the
-		// by-ID probe is immune to the list-visibility gap. ONLY the
-		// probe's definitive not-found verdict reaps; every other
-		// outcome (alive, transport/5xx error, or a sessionless 2xx
-		// answer) keeps the row — uncertainty never deletes.
-		alive, perr := h.probeSessionAliveByID(ctx, workspaceID, id)
-		gone := perr != nil && errors.Is(perr, agent.ErrSessionNotFound)
-		switch {
-		case perr == nil && alive:
+		p := prevProgress[id]
+		if p.QueuedAt == 0 {
+			p.QueuedAt = passAt
+		}
+		progress[id] = p
+	}
+	ordered := orderProbeCandidates(remove, progress)
+	probeCtx, probeCancel := context.WithTimeout(ctx, sched.phase)
+	verdicts := h.probeReapCandidates(probeCtx, workspaceID, ordered, sched)
+	probeCancel()
+	var deferredIDs, budgetIDs, overdueIDs []string
+	var deferredErr error
+	missesChanged := false
+	for _, id := range ordered {
+		r, probed := verdicts[id]
+		p := progress[id]
+		if !probed {
+			// Not reached by the budget or the probe deadline: the row
+			// keeps its place at the head of the rotation and its counter
+			// pinned at threshold (the plan moved it to remove without
+			// persisting its miss state).
+			sessionindex.ReconcileOutcome("reap_probe_budget_deferred")
+			budgetIDs = append(budgetIDs, id)
+			next[id] = reconcileMissThreshold
+			missesChanged = true
+			progress[id] = p
+			continue
+		}
+		p.LastProbedAt = passAt
+		progress[id] = p
+		switch r.verdict {
+		case probeLive:
 			// Live, list-invisible: presence. Keep the row (its phrase
 			// is the session's addressable identity — #1756 §1), reset
 			// the miss counter so the next absence starts a fresh count.
@@ -394,34 +483,47 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 			h.logger.Info("session reconcile: reap vetoed — session live by ID, absent from the harness list (#1452 class)",
 				"workspaceID", workspaceID, "sessionID", id)
 			delete(next, id)
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			delete(progress, id)
+			missesChanged = true
 			continue
-		case gone:
+		case probeGone:
 			// Definitive not-found verdict — fall through to the delete.
 		default:
-			// Indeterminate probe (transport/5xx error, or a sessionless
-			// 2xx answer — reachable: ParseSessionWire answers (session,
-			// nil) with an empty ID for empty 2xx bodies): defer to the
-			// next pass, counter pinned at threshold so the probe
-			// retries (the harness-error-never-reaps rule, applied to
-			// the confirmation itself).
+			// Indeterminate probe (transport/5xx error, the probe
+			// deadline, or a sessionless 2xx answer — reachable:
+			// ParseSessionWire answers (session, nil) with an empty ID
+			// for empty 2xx bodies): defer to the next pass, counter
+			// pinned at threshold so the probe retries (the
+			// harness-error-never-reaps rule, applied to the
+			// confirmation itself).
 			sessionindex.ReconcileOutcome("reap_deferred_probe")
-			h.logger.Warn("session reconcile: reap deferred — by-ID probe indeterminate",
-				"workspaceID", workspaceID, "sessionID", id, "error", perr)
+			p.Deferrals++
+			progress[id] = p
+			deferredIDs = append(deferredIDs, id)
+			if deferredErr == nil {
+				deferredErr = r.err
+			}
 			next[id] = reconcileMissThreshold
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			missesChanged = true
 			continue
 		}
-		if err := h.sessionIndex.DeleteSession(ctx, workspaceID, id); err != nil {
+		// ID1: Reap is the registry's state transition — the durable
+		// tombstone for this probe-confirmed death and the row's removal
+		// in one statement. Every harness-side death the pass confirms
+		// therefore reaches the runtime plane as a tombstone (the
+		// obligation behind AE_SessionRuntime's ExternalAuthDelete =
+		// FALSE), and no late writer can re-mint the row.
+		if err := h.sessionIndex.Reap(ctx, workspaceID, id); err != nil {
 			sessionindex.ReconcileOutcome("delete_failed")
 			// Pin the counter at threshold: a failed delete retries on
 			// the NEXT pass, not two passes later (the plan moved the
 			// row to remove without persisting its miss state).
 			next[id] = reconcileMissThreshold
-			h.state().SetReconcileMisses(ctx, workspaceID, next)
+			missesChanged = true
 			h.logger.Warn("session reconcile: ghost delete failed", "workspaceID", workspaceID, "sessionID", id, "error", err.Error())
 			continue
 		}
+		delete(progress, id)
 		sessionindex.ReconcileOutcome("reaped")
 		if marks[id] {
 			sessionindex.ReconcileOutcome("reaped_carrier")
@@ -430,6 +532,27 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 		h.logger.Info("session reconcile: reaped ghost index row",
 			"workspaceID", workspaceID, "sessionID", id)
 	}
+	if missesChanged {
+		h.state().SetReconcileMisses(ctx, workspaceID, next)
+	}
+	// Every candidate still in progress is undecided after this pass.
+	oldest := 0
+	for id, p := range progress {
+		p.Passes++
+		progress[id] = p
+		if p.Passes > oldest {
+			oldest = p.Passes
+		}
+		if p.Passes >= sched.alertPasses {
+			sessionindex.ReconcileOutcome("reap_deferred_overdue")
+			overdueIDs = append(overdueIDs, id)
+		}
+	}
+	if listOK {
+		h.state().SetReconcileProbeProgress(ctx, workspaceID, progress)
+		sessionindex.ReconcileBacklog(workspaceID, len(progress), oldest)
+	}
+	h.logReconcileProbeBacklog(workspaceID, deferredIDs, budgetIDs, overdueIDs, deferredErr, sched.alertPasses)
 	// #1850 truthfulness split (review r1's robustness nit): the kept
 	// population is TWO populations with different meanings —
 	// history-bearing rows the guard held for operator review, and
@@ -451,6 +574,9 @@ func (h *ProxyHandler) runSessionIndexReconciliation(workspaceID string) {
 		sessionindex.ReconcileOutcome("kept_for_operator")
 		keptOperatorIDs = append(keptOperatorIDs, id)
 	}
+	// Session anti-entropy S5: probe-confirm the kept rows, orphan them
+	// after N definitive verdicts, and clear the rows seen live again.
+	h.reconcileOrphans(ctx, workspaceID, keptOperatorIDs, presentSet, next)
 	// Log-storm guard: the per-row Warn used to emit one line per kept
 	// row per pass — hundreds of lines per workspace per 30s cadence in
 	// the boot window. The outcome metrics carry the per-row diagnosis;
@@ -499,6 +625,25 @@ func (h *ProxyHandler) probeSessionAliveByID(ctx context.Context, workspaceID, s
 	return true, nil
 }
 
+// SessionProbe is the session registry adopter's by-id harness probe
+// (session anti-entropy ID1): the same GetSession the #1850 reap
+// confirmation uses. A found session is live (with the harness's parent
+// and title); the adapter's typed not-found is definitively gone; every
+// other outcome — transport/5xx, untyped 4xx, a sessionless 2xx — is
+// indeterminate, so the adopter creates nothing.
+func (h *ProxyHandler) SessionProbe() func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult {
+	return func(ctx context.Context, workspaceID, sessionID string) sessionindex.AdoptProbeResult {
+		s, err := h.adapter.GetSession(ctx, "", workspaceID, sessionID)
+		switch {
+		case err != nil && errors.Is(err, agent.ErrSessionNotFound):
+			return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptGone}
+		case err != nil || s == nil || s.ID == "":
+			return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptIndeterminate}
+		}
+		return sessionindex.AdoptProbeResult{Verdict: sessionindex.AdoptLive, Parent: s.ParentID, Title: s.Title}
+	}
+}
+
 // shortIDBackfillBudget bounds the short-id mint pass (design 0066
 // §4.2): steady state is zero NULL rows; the budget only paces the
 // one-time rollout catch-up so a single reconcile pass never turns
@@ -529,13 +674,13 @@ func (h *ProxyHandler) backfillShortIDs(ctx context.Context, workspaceID string,
 		}
 		// #1882 r1: the rows are a PRE-PASS snapshot — a session whose
 		// confirmed delete propagated mid-pass (tombstone set, row
-		// removed) must not be re-registered: Register is a
-		// row-creating mint, so the dead carrier would be re-born.
+		// removed) is skipped. ID1: Observe is update-only, so the fill
+		// could not re-birth it anyway; the consult saves the read.
 		//nolint:contextcheck // the tombstone read is store-local; the sweep's detached ctx never reaches it (isSessionDeleted precedent)
 		if h.isSessionDeleted(workspaceID, row.InternalID) {
 			continue
 		}
-		if h.sessionIndex.Register(ctx, workspaceID, row.InternalID, "opencode") != "" {
+		if h.sessionIndex.Observe(ctx, workspaceID, row.InternalID) != "" {
 			minted++
 		}
 	}
@@ -623,15 +768,17 @@ func (h *ProxyHandler) rebuildMessageCounts(ctx context.Context, workspaceID str
 		h.logger.Warn("session reconcile: count rebuild cannot reach list-invisible count-zero rows (the #1452 gap; the listing serve-through owns its convergence)",
 			"workspaceID", workspaceID, "count", n, "sampleIDs", strings.Join(sample, ","))
 	}
-	if len(candidates) == 0 {
-		return
-	}
 	// #1880 direction 1 (r2): the pass-ran denominator — this pass's
 	// count leg executed with a live present-set. The issue's third
 	// skip class ("the pass not being scheduled for this workspace at
 	// all") was invisible: sidebar traffic with no count_pass_ran
-	// names it from metrics alone.
+	// names it from metrics alone. S2: counted BEFORE the
+	// no-candidates return, so a ghost-only workspace (no present row
+	// to walk) still records its pass — once per ticked pass.
 	sessionindex.ReconcileOutcome("count_pass_ran")
+	if len(candidates) == 0 {
+		return
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i].LastMessageAt, candidates[j].LastMessageAt
 		if a == nil {
@@ -690,13 +837,9 @@ func (h *ProxyHandler) rebuildMessageCounts(ctx context.Context, workspaceID str
 			sessionindex.ReconcileOutcome("count_unchanged")
 			continue
 		}
-		// Design 0066 §4.2: the count rebuild is a row-creating upsert
-		// shape — register through the seam first (review r1 finding 1;
-		// the loop's own budget bounds the mint cost).
-		h.sessionIndex.Register(ctx, workspaceID, row.InternalID, "opencode")
-		// InternalID here too — RebuildMessageCount is a row-creating
-		// upsert; passing the phrase (row.ID) mints a ghost row keyed
-		// by the phrase while the real row never converges.
+		// InternalID here too — RebuildMessageCount keys the row by the
+		// harness id; the phrase (row.ID) would match no row. ID1: the
+		// rebuild is an update-only observation, never a birth.
 		if err := h.sessionIndex.RebuildMessageCount(ctx, workspaceID, row.InternalID, count); err != nil {
 			h.logger.Warn("session reconcile: count rebuild write failed", "workspaceID", workspaceID, "sessionID", row.InternalID, "error", err.Error())
 			continue
@@ -1058,21 +1201,22 @@ func (h *ProxyHandler) walkOneListingCount(ctx context.Context, workspaceID, key
 	}
 	// #1882 r4 F1: the walk IS the race window — a carrier's
 	// confirmed delete (tombstone + row removal, the propagation
-	// tail) may have landed mid-walk. This writer's Register +
-	// RebuildMessageCount is a row-CREATING mint at count>0 (the
-	// only such writer post-r1), and a re-minted carrier row is a
-	// permanent kept_for_operator ghost the reap guard refuses
-	// (count>0). The tombstone consult — the same one-line seam
-	// the r1 fix put before the two reconcile sweeps' registers.
+	// tail) may have landed mid-walk. Before ID1 this writer's
+	// Register + RebuildMessageCount was a row-CREATING mint at
+	// count>0, and a re-minted carrier row was a permanent
+	// kept_for_operator ghost the reap guard refuses (count>0).
+	// Since ID1 RebuildMessageCount is an update-only, tombstone-gated
+	// observation that cannot re-create the row; this consult (the
+	// same one-line seam the r1 fix put before the two reconcile
+	// sweeps) stays as defense in depth and skips a write to a
+	// session already deleted.
 	//nolint:contextcheck // the tombstone read is store-local; the detached pass's ctx never reaches it (isSessionDeleted precedent)
 	if h.isSessionDeleted(workspaceID, job.internalID) {
 		sessionindex.ReconcileOutcome("listing_count_skip_tombstoned")
 		return
 	}
-	// Row-creating upsert shape — the registration seam first
-	// (design 0066 §4.2; keyed by the harness id, never the
-	// phrase — the #1756/#1881 discipline).
-	h.sessionIndex.Register(ctx, workspaceID, job.internalID, "opencode")
+	// ID1: an update-only observation keyed by the harness id, never
+	// the phrase (the #1756/#1881 discipline); it never births a row.
 	if err := h.sessionIndex.RebuildMessageCount(ctx, workspaceID, job.internalID, count); err != nil {
 		sessionindex.ReconcileOutcome("listing_count_persist_error")
 		h.logger.Warn("session listing: count persist failed (the index keeps the stale value)",
@@ -1080,6 +1224,13 @@ func (h *ProxyHandler) walkOneListingCount(ctx context.Context, workspaceID, key
 		return
 	}
 	sessionindex.ReconcileOutcome("listing_count_served")
+}
+
+// observeRefusal reports the registry's expected refusals of an
+// update-only observation (ID1): a tombstoned id, or an id with no row
+// (queued for the adopter). Neither is a write failure.
+func observeRefusal(err error) bool {
+	return errors.Is(err, types.ErrSessionTombstoned) || errors.Is(err, types.ErrSessionUnknown)
 }
 
 func (h *ProxyHandler) SetSessionIndex(si interfaces.SessionIndexService) {
@@ -1122,18 +1273,19 @@ func (h *ProxyHandler) fetchAndPersistTitle(workspaceID, sessionID string) {
 // persistSessionMeta writes the title and parentID to the session index
 // from the Adapter's typed session.Session.
 func (h *ProxyHandler) persistSessionMeta(ctx context.Context, workspaceID, sessionID, title, parentID string) {
-	// Design 0066 registration seam: title/parent upserts are row-
-	// creating shapes — register first (idempotent, LRU-guarded).
-	if h.sessionIndex != nil {
-		h.sessionIndex.Register(ctx, workspaceID, sessionID, "")
+	// ID1: title and parent are update-only registry observations. A
+	// session with no row is queued for the adopter (a by-id harness
+	// probe, then Create with the harness's parent) — never minted here.
+	if h.sessionIndex == nil {
+		return
 	}
 	if title != "" {
-		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil {
+		if err := h.sessionIndex.UpsertTitle(ctx, workspaceID, sessionID, title); err != nil && !observeRefusal(err) {
 			h.logger.Error("Failed to persist session title", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
 	if parentID != "" {
-		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil {
+		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, sessionID, parentID); err != nil && !observeRefusal(err) {
 			h.logger.Error("Failed to persist session parent", err, "workspaceID", workspaceID, "sessionID", sessionID)
 		}
 	}
@@ -1174,10 +1326,15 @@ func (h *ProxyHandler) runParentBackfill(workspaceID string) {
 		if s.ID == "" || s.ParentID == "" {
 			continue
 		}
-		// Design 0066 registration seam (parent-mirror backfill path).
-		h.sessionIndex.Register(ctx, workspaceID, s.ID, "")
-		if err := h.sessionIndex.UpsertParent(ctx, workspaceID, s.ID, s.ParentID); err != nil {
-			h.logger.Debug("Backfill: upsert parent failed", "workspaceID", workspaceID, "sessionID", s.ID, "error", err)
+		// ID1: the harness's own list is the existence evidence, and the
+		// parent is written in the birth statement (an existing
+		// parentless row gets the link). ID4 replaces this 24 h
+		// backfill with the per-pass adopter.
+		if _, err := h.sessionIndex.Create(ctx, workspaceID, s.ID, types.SessionBirth{
+			Evidence: types.SessionEvidenceListed,
+			Parent:   s.ParentID,
+		}); err != nil {
+			h.logger.Debug("Backfill: parent create failed", "workspaceID", workspaceID, "sessionID", s.ID, "error", err)
 			continue
 		}
 		written++

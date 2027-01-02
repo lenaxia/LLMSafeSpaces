@@ -4,10 +4,17 @@ import { useLocation } from "react-router-dom";
 import { useIsMobile } from "./useMediaQuery";
 import { useSwipeableSidebar } from "./useSwipeableSidebar";
 
-const DEFAULT_SIDEBAR_WIDTH = 256;
+// The mobile drawer covers 90% of the viewport width (was a fixed 256px,
+// ~50-65% of a phone screen). The remaining 10% stays the tappable
+// backdrop that closes the drawer. MOBILE_DRAWER_VW is the CSS truth
+// (SidebarDrawer renders `width: 90vw`); sidebarWidth below is the same
+// value in px for the swipe hook's translate/settle math.
+export const MOBILE_DRAWER_VW = 90;
 
-export interface CollapsibleSidebarOptions {
-  sidebarWidth?: number;
+function mobileDrawerPx(): number {
+  return typeof window === "undefined"
+    ? 0
+    : Math.round((window.innerWidth * MOBILE_DRAWER_VW) / 100);
 }
 
 export interface CollapsibleSidebarState {
@@ -18,14 +25,19 @@ export interface CollapsibleSidebarState {
   containerRef: RefObject<HTMLDivElement | null>;
   sidebarRef: RefObject<HTMLDivElement | null>;
   overlayRef: RefObject<HTMLDivElement | null>;
+  /** The mobile drawer width in px (MOBILE_DRAWER_VW of the viewport). */
   sidebarWidth: number;
 }
 
-export function useCollapsibleSidebar(
-  options?: CollapsibleSidebarOptions,
-): CollapsibleSidebarState {
-  const sidebarWidth = options?.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH;
+export function useCollapsibleSidebar(): CollapsibleSidebarState {
   const isMobile = useIsMobile();
+  const [sidebarWidth, setSidebarWidth] = useState(mobileDrawerPx);
+  useEffect(() => {
+    const onResize = () => setSidebarWidth(mobileDrawerPx());
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);

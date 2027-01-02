@@ -31,6 +31,12 @@ package main
 //   - USER ABORTS never resume: on pi the abort marker is DURABLE (the
 //     assistant entry's stopReason "aborted"), so the rule needs no
 //     event ledger — the classifier reads it off the tail;
+//   - USER STOPS that never became an abort never resume either
+//     (tsk-spatial-coach-picnics): a Stop that raced an admission
+//     leaves no marker, so the authority's stop memory
+//     (sessionstate.UserStopHold — a latched stop, or any user Stop
+//     inside the post-Stop window) gates the scan and the fire, the
+//     same hold the opencode supervisor checks;
 //   - the SUCCESS ledger stamps only successful prompts; the FAILURE
 //     arm carries its own ledger (#2045 R4's twin, scan-cadence
 //     shaped): a failed prompt backs off one full ResumeCooldown (the
@@ -132,6 +138,11 @@ type piTurnResumeSupervisor struct {
 	watch *admissionWatch
 	// now is the clock seam (tests).
 	now func() time.Time
+	// userStopHold reports whether a user's Stop holds auto-resume off
+	// for the session (the authority's UserStopHold — a latched stop or
+	// a stop inside the post-Stop window; tsk-spatial-coach-picnics).
+	// Nil = no authority wired (no stop memory).
+	userStopHold func(sessionID string) bool
 
 	// scanMu serializes passes (the boot leg vs the cadence leg).
 	scanMu sync.Mutex
@@ -201,8 +212,9 @@ func newPiTurnResumeSupervisor(seam *piAuthoritySeam, bridgePassword string) *pi
 // sidecar's arming site (sidecar_mode.go) beside the opencode legs —
 // this function starts unconditionally so tests drive the legs
 // directly.
-func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string) *piTurnResumeSupervisor {
+func startPiTurnResumeSupervisor(ctx context.Context, wg *sync.WaitGroup, seam *piAuthoritySeam, bridgePassword string, userStopHold func(sessionID string) bool) *piTurnResumeSupervisor {
 	sup := newPiTurnResumeSupervisor(seam, bridgePassword)
+	sup.userStopHold = userStopHold
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -281,6 +293,14 @@ func (s *piTurnResumeSupervisor) Scan(ctx context.Context) bool {
 			// the cadence.
 			interrupted = false
 		}
+		if interrupted && s.userStopHold != nil && s.userStopHold(f.ID) {
+			// The user stopped this session (a latched stop, or a stop
+			// inside the post-Stop window): never resume. The tail the
+			// user stopped is settled for good — memoed clean at this
+			// mtime, so only a new write (a new turn) re-classifies it,
+			// and the window's end cannot resurrect the stopped turn.
+			interrupted = false
+		}
 		s.noteMemo(f.ID, piTurnTailMemo{kind: tail.Kind, interrupted: interrupted, modifiedAt: f.ModifiedAt})
 		if !interrupted {
 			continue
@@ -356,31 +376,23 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 
 // awaitRuntimeCredentialReadiness is resume's credential gate, the
 // pi twin of turnResumeSupervisor.awaitRuntimeCredentialReadiness
-// (turn_resume.go) -- same seam, same one-short-wait-then-fire-anyway
-// contract. Kept as a separate method (not shared) because the two
-// supervisors have no common embedding and this is the simplest form
-// that avoids a wider refactor for a two-line check.
+// (turn_resume.go) -- same seam, same shared bounded-retry contract
+// (awaitRuntimeCredentialReadinessBounded, credential_readiness.go).
+// Kept as a separate method (not shared) because the two supervisors
+// have no common embedding; the retry logic itself IS shared, via the
+// helper both call into.
 //
 // Unlike opencode's twin, pi's resume(ctx, sessionID) genuinely owns a
 // real caller ctx (the scan pass's own budget) -- threaded through
-// rather than fabricating a background one.
+// rather than fabricating a background one. The bounded retry loop
+// respects that ctx's cancellation (scan-budget expiry mid-wait returns
+// promptly, same as a single check always did).
 func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Context) {
 	getenv := s.credGetenv
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
-	if runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
-		return
-	}
-	log.Warn("pi turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
-	select {
-	case <-time.After(runtimeCredentialGraceDelay):
-	case <-ctx.Done():
-		return
-	}
-	if !runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
-		log.Warn("pi turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own failure ledger is the backstop)")
-	}
+	awaitRuntimeCredentialReadinessBounded(ctx, s.credResolver, getenv, "pi turn auto-resume")
 }
 
 // resume fires the single bounded re-prompt (the #1732 shape:
@@ -399,6 +411,9 @@ func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Con
 // short, bounded check before firing; never drops the resume on a
 // failed check.
 func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
+	if s.userStopHold != nil && s.userStopHold(sessionID) {
+		return // a user Stop holds resume off (logged once by the hold)
+	}
 	s.awaitRuntimeCredentialReadiness(ctx)
 	now := s.now()
 	s.mu.Lock()
@@ -415,8 +430,12 @@ func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	promptCtx, cancel := context.WithTimeout(ctx, piTurnResumePromptBudget)
 	defer cancel()
 	// Fire-time re-check: a turn that started since the scan's gate
-	// must not be double-prompted.
+	// must not be double-prompted, and a Stop that landed during the
+	// credential wait still wins.
 	if live, err := s.status.GetSessionStatuses(promptCtx); err == nil && sessionStatusSaysBusy(live[sessionID]) {
+		return
+	}
+	if s.userStopHold != nil && s.userStopHold(sessionID) {
 		return
 	}
 	if s.seam.bootstrapFeed != nil {

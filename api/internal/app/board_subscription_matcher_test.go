@@ -154,6 +154,11 @@ func (d *fakeMatcherDB) DeleteSubscriberEdges(ctx context.Context, subscriber st
 	return n, nil
 }
 
+func (d *fakeMatcherDB) DropDeadSubscriber(ctx context.Context, _, subscriber string) (board.DeadSubscriberDrop, error) {
+	n, err := d.DeleteSubscriberEdges(ctx, subscriber)
+	return board.DeadSubscriberDrop{EdgesDropped: n}, err
+}
+
 func (d *fakeMatcherDB) SweepOrphanEdges(ctx context.Context) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1419,7 +1424,17 @@ func TestBoardSubscriptionMatcher_WakeClasses(t *testing.T) {
 		// done-only edge wakes (done is listed); the epic's and the
 		// project's narrowed edges receive NOTHING (done is local to
 		// the story anyway, and terminals respect the filter).
-		h.db.addEdge("task", "task-1", "ses-done-only", nil) // re-arm (the terminus swept it)
+		// Re-arm (the terminus swept it) — but only AFTER the sweep has
+		// landed. handle() mints the failure's wakes FIRST and deletes
+		// the entity's edges SECOND (§8 order, board_subscription_matcher.go
+		// `if cls.terminal`), so the 3 records above are visible while
+		// the delete is still pending on the drainer goroutine. Re-arming
+		// in that window lets the late sweep eat the new edge and the
+		// done below wakes nobody (the -race flake on PR #2608). Order
+		// on the sweep's own signal, not a sleep.
+		require.Eventually(t, func() bool { return fakeDeleteCount(h.db, "task-1") >= 1 },
+			3*time.Second, 5*time.Millisecond, "the failure's terminal sweep landed before the re-arm")
+		h.db.addEdge("task", "task-1", "ses-done-only", nil)
 		h.pub(stageEvent("evt-done", "in_progress", "done"))
 		recs = h.requireRecordsFor(t, "evt-done", 1, "the terminal wakes only the edge that listed it")
 		assert.Equal(t, "ses-done-only", recs[0].Subscriber)

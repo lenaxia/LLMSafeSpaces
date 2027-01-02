@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -15,10 +16,21 @@ import (
 )
 
 func (r *WorkspaceReconciler) deletePodByName(ctx context.Context, name, namespace string) {
+	_ = r.deletePodByNameErr(ctx, name, namespace)
+}
+
+// deletePodByNameErr deletes the named pod and reports a failure. NotFound
+// is the desired end state and is not an error. LC1 (B-G4): the suspend
+// paths use this variant so a failed delete requeues instead of parking the
+// CR Suspended over a still-running pod.
+func (r *WorkspaceReconciler) deletePodByNameErr(ctx context.Context, name, namespace string) error {
 	pod := &corev1.Pod{}
 	pod.Name = name
 	pod.Namespace = namespace
-	_ = r.Delete(ctx, pod)
+	if err := r.Delete(ctx, pod); err != nil && !errors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // cleanupFailedWorkspaceSecrets deletes the per-workspace K8s Secrets
@@ -113,14 +125,23 @@ func (r *WorkspaceReconciler) ensurePasswordSecret(ctx context.Context, workspac
 // deleted. The SA survives suspend (which only deletes the pod) and is GC'd
 // only on terminate (CRD deletion).
 //
-// Idempotent: if the SA already exists, returns nil immediately — same pattern
-// as ensurePasswordSecret. Called from handlePending (first creation) and
-// handleCreating (resume coverage, per adversarial finding F4).
+// Create-or-update (LC1, B-G10): if the SA already exists, the fields this
+// method owns are converged to the desired state — the IRSA role-arn
+// annotation (added, changed, or removed to follow BedrockInvokeRoleArn) and
+// AutomountServiceAccountToken=false. Other annotations are left alone. A
+// converged SA costs one cached Get and no write. Called from handlePending
+// (first creation), handleCreating (resume coverage, per adversarial finding
+// F4), and handleActive/handleSuspended, so a changed BedrockInvokeRoleArn
+// reaches every existing SA on its next reconcile.
 func (r *WorkspaceReconciler) ensureWorkspaceServiceAccount(ctx context.Context, workspace *v1.Workspace) error {
 	name := bootstrapSAName(workspace.Name)
 	sa := &corev1.ServiceAccount{}
-	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, sa); err == nil {
-		return nil
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: workspace.Namespace}, sa)
+	if err == nil {
+		return r.convergeWorkspaceServiceAccount(ctx, sa)
+	}
+	if !errors.IsNotFound(err) {
+		return err
 	}
 	falseVal := false
 	newSA := &corev1.ServiceAccount{
@@ -141,13 +162,48 @@ func (r *WorkspaceReconciler) ensureWorkspaceServiceAccount(ctx context.Context,
 	// entirely (today's behavior for installs without the CDK role).
 	if r.BedrockInvokeRoleArn != "" {
 		newSA.Annotations = map[string]string{
-			"eks.amazonaws.com/role-arn": r.BedrockInvokeRoleArn,
+			irsaRoleArnAnnotation: r.BedrockInvokeRoleArn,
 		}
 	}
 	if err := controllerutil.SetControllerReference(workspace, newSA, r.Scheme); err != nil {
 		return err
 	}
-	return r.Create(ctx, newSA)
+	if err := r.Create(ctx, newSA); err != nil && !errors.IsAlreadyExists(err) {
+		return err
+	}
+	return nil
+}
+
+// irsaRoleArnAnnotation is the EKS Pod Identity webhook's SA annotation.
+const irsaRoleArnAnnotation = "eks.amazonaws.com/role-arn"
+
+// convergeWorkspaceServiceAccount brings an existing per-workspace SA to the
+// desired IRSA annotation and automount setting, writing only on drift. The
+// webhook reads the annotation at pod admission, so a converged SA takes
+// effect for the workspace's next pod.
+func (r *WorkspaceReconciler) convergeWorkspaceServiceAccount(ctx context.Context, sa *corev1.ServiceAccount) error {
+	changed := false
+	current, has := sa.Annotations[irsaRoleArnAnnotation]
+	switch {
+	case r.BedrockInvokeRoleArn == "" && has:
+		delete(sa.Annotations, irsaRoleArnAnnotation)
+		changed = true
+	case r.BedrockInvokeRoleArn != "" && current != r.BedrockInvokeRoleArn:
+		if sa.Annotations == nil {
+			sa.Annotations = map[string]string{}
+		}
+		sa.Annotations[irsaRoleArnAnnotation] = r.BedrockInvokeRoleArn
+		changed = true
+	}
+	if sa.AutomountServiceAccountToken == nil || *sa.AutomountServiceAccountToken {
+		falseVal := false
+		sa.AutomountServiceAccountToken = &falseVal
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return r.Update(ctx, sa)
 }
 
 // --- PVC helpers ---

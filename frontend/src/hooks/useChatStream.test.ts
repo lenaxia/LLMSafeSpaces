@@ -279,6 +279,41 @@ describe("useChatStream", () => {
       expect(messagesApi.sendAsync).toHaveBeenCalledTimes(1);
       expect(result.current.atCapRetryAfter).toBe(5);
     });
+
+    // Coverage audit S11: the proxy's usage-quota 429 is not the
+    // active-session cap. It must surface as a quota error, never as the
+    // at-cap banner (which names the wrong cause and counts down to a
+    // retry that never happens), and must not be retried.
+    it.each([
+      ["llm_tokens", /Usage quota reached \(LLM token limit\)/],
+      ["llm_request", /Usage quota reached \(LLM request limit\)/],
+      [undefined, /^Usage quota reached\. /],
+    ])("surfaces a usage-quota 429 (%s) as a quota error, not the at-cap banner", async (eventType, want) => {
+      const err = new ApiClientError(429, { error: "quota exceeded", ...(eventType ? { event_type: eventType } : {}) });
+      (messagesApi.sendAsync as ReturnType<typeof vi.fn>).mockRejectedValue(err);
+      const { result } = renderHook(() => useChatStream("sb-1", "sess-1"));
+      const onComplete = vi.fn();
+
+      await act(async () => { await result.current.send("hi", onComplete); });
+
+      expect(messagesApi.sendAsync).toHaveBeenCalledTimes(1);
+      expect(result.current.atCapRetryAfter).toBeNull();
+      expect(result.current.error).toMatch(want);
+      expect(result.current.error).toMatch(/until your quota resets/);
+      expect(result.current.streaming).toBe(false);
+      expect(onComplete).not.toHaveBeenCalled();
+    });
+
+    it("names a failed quota check (fail-closed 503) instead of blaming the agent", async () => {
+      const err = new ApiClientError(503, { error: "quota check unavailable, please retry", retryAfter: 0 });
+      (messagesApi.sendAsync as ReturnType<typeof vi.fn>).mockRejectedValue(err);
+      const { result } = renderHook(() => useChatStream("sb-1", "sess-1"));
+
+      await act(async () => { await result.current.send("hi", vi.fn()); });
+
+      expect(result.current.error).toMatch(/Usage quota check is temporarily unavailable/);
+      expect(result.current.error).not.toMatch(/agent is not responding/);
+    });
   });
 
   it("sets error when getHistory rejects after idle signal", async () => {

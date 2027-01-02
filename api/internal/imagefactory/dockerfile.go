@@ -38,12 +38,16 @@ func RenderDockerfile(rv ResolvedValues, base Base) (string, error) {
 	b.WriteString("USER root\n\n")
 
 	// Group by type so the output is deterministic and the Dockerfile is
-	// readable: apt block, then mise block, then per-file block, then ENV.
+	// readable: apt block, then mise block, then per-file block, then the
+	// npm block (npm.go); the npm smoke step runs after USER sandbox.
 	renderAptBlock(&b, rv)
 	renderMiseBlock(&b, rv)
 	renderFileBlock(&b, rv)
+	renderNpmBlock(&b, rv)
 
 	b.WriteString("USER sandbox\n")
+	// Post-install verification as the runtime user, network off.
+	renderNpmSmoke(&b, rv)
 	b.WriteString("WORKDIR /workspace\n")
 	return b.String(), nil
 }

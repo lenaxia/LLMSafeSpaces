@@ -395,6 +395,7 @@ func TestRevokeAllUserSessions_PropagatesContext(t *testing.T) {
 	cache.On("Set", mock.MatchedBy(matchesPropagated), mock.Anything, "revoked", mock.Anything).Return(nil).Twice()
 	cache.On("Delete", mock.MatchedBy(matchesPropagated), "user-sessions:"+userID).Return(nil).Once()
 
+	mockDB.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(ctx, userID))
 	cache.AssertExpectations(t)
 }
@@ -431,6 +432,7 @@ func TestRevokeAllUserSessions_RevokesAllTrackedSessions(t *testing.T) {
 	mockCacheService.On("Set", mock.Anything, "token:hashbbb", "revoked", mock.Anything).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), userID)
 	require.NoError(t, err)
 	mockCacheService.AssertExpectations(t)
@@ -454,6 +456,7 @@ func TestRevokeAllUserSessions_NoTrackedSessions_Noop(t *testing.T) {
 	mockCacheService.On("GetObject", mock.Anything, "user-sessions:ghost", mock.Anything).
 		Return(errors.New("redis: nil"))
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), "ghost")
 	require.NoError(t, err, "must be nil-safe when no sessions tracked")
 	// No Set/Delete calls expected
@@ -500,6 +503,7 @@ func TestRevokeAllUserSessions_CascadesToDurableSessions(t *testing.T) {
 	mockCacheService.On("Set", mock.Anything, mock.Anything, "revoked", mock.Anything).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(context.Background(), userID))
 
 	// The contract: exactly one DeleteDurableSessionsForUser call with
@@ -529,6 +533,7 @@ func TestRevokeAllUserSessions_CascadesToDurableSessions_NoKeyService(t *testing
 	mockCacheService.On("GetObject", mock.Anything, mock.Anything, mock.Anything).
 		Return(errors.New("redis: nil"))
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	require.NoError(t, service.RevokeAllUserSessions(context.Background(), "u-no-ks"),
 		"must be nil-safe when no key service is wired")
 }
@@ -564,6 +569,7 @@ func TestRevokeAllUserSessions_UsesMaxTTL(t *testing.T) {
 	})).Return(nil)
 	mockCacheService.On("Delete", mock.Anything, "user-sessions:"+userID).Return(nil)
 
+	mockDbService.On("UpdateUser", mock.Anything, mock.Anything, mock.MatchedBy(func(u types.UserUpdates) bool { return u.SessionsRevokedAt != nil })).Return(nil).Once()
 	err = service.RevokeAllUserSessions(context.Background(), userID)
 	require.NoError(t, err)
 	mockCacheService.AssertExpectations(t)
@@ -1643,12 +1649,12 @@ func newLockoutService(t *testing.T) (*Service, *mocks.MockDatabaseService, *moc
 	cfg.Auth.JWTSecret = "test-secret-1234567890"
 	cfg.Auth.TokenDuration = 24 * time.Hour
 	cfg.Auth.APIKeyPrefix = "lsp_"
-	cfg.Auth.LockoutEnabled = true
-	cfg.Auth.LockoutAttempts = 3
-	cfg.Auth.LockoutDuration = 15 * time.Minute
 	mockDb := new(mocks.MockDatabaseService)
 	mockCache := new(mocks.MockCacheService)
 	svc, err := New(cfg, log, mockDb, mockCache)
+	// Lockout policy is the auth.lockout* instance settings (the env/config
+	// plumbing was removed — settings audit S6, F15).
+	svc.SetInstanceSettings(newSettingsService(map[string]any{"auth.lockoutEnabled": true, "auth.lockoutAttempts": 3, "auth.lockoutDurationMinutes": 15}))
 	require.NoError(t, err)
 	return svc, mockDb, mockCache
 }
@@ -1713,9 +1719,11 @@ func TestLogin_SuccessResetsLockout(t *testing.T) {
 
 func TestLogin_LockoutDisabled(t *testing.T) {
 	svc, _, _ := newTestService(t)
-	_ = context.Background()
 
-	assert.False(t, svc.config.Auth.LockoutEnabled, "default service should have lockout disabled")
+	enabled, attempts, duration := svc.lockoutConfig(context.Background())
+	assert.False(t, enabled, "default service should have lockout disabled (schema default)")
+	assert.Equal(t, 5, attempts, "schema default auth.lockoutAttempts")
+	assert.Equal(t, 15*time.Minute, duration, "schema default auth.lockoutDurationMinutes")
 }
 
 func TestExtractToken(t *testing.T) {
@@ -2177,14 +2185,14 @@ func gatherAuthFailureCount(t *testing.T, reason string) float64 {
 // any IP incremented the victim's counter.
 func TestLogin_G13_AttackerFromDifferentIPCannotLockVictim(t *testing.T) {
 	cfg := testConfig()
-	cfg.Auth.LockoutEnabled = true
-	cfg.Auth.LockoutAttempts = 3
-	cfg.Auth.LockoutDuration = 15 * time.Minute
 
 	log := testLogger()
 	db := &fullMockDB{users: make(map[string]*types.User)}
 	cache := newStatefulMockCache()
 	svc, _ := New(cfg, log, db, cache)
+	// Lockout policy is the auth.lockout* instance settings (the env/config
+	// plumbing was removed — settings audit S6, F15).
+	svc.SetInstanceSettings(newSettingsService(map[string]any{"auth.lockoutEnabled": true, "auth.lockoutAttempts": 3, "auth.lockoutDurationMinutes": 15}))
 
 	// Seed a user
 	pw := []byte("correct-password")
@@ -2221,14 +2229,14 @@ func TestLogin_G13_AttackerFromDifferentIPCannotLockVictim(t *testing.T) {
 // on the same IP) hitting the attempt limit IS still locked out.
 func TestLogin_G13_SameIPLockoutStillWorks(t *testing.T) {
 	cfg := testConfig()
-	cfg.Auth.LockoutEnabled = true
-	cfg.Auth.LockoutAttempts = 3
-	cfg.Auth.LockoutDuration = 15 * time.Minute
 
 	log := testLogger()
 	db := &fullMockDB{users: make(map[string]*types.User)}
 	cache := newStatefulMockCache()
 	svc, _ := New(cfg, log, db, cache)
+	// Lockout policy is the auth.lockout* instance settings (the env/config
+	// plumbing was removed — settings audit S6, F15).
+	svc.SetInstanceSettings(newSettingsService(map[string]any{"auth.lockoutEnabled": true, "auth.lockoutAttempts": 3, "auth.lockoutDurationMinutes": 15}))
 
 	pw := []byte("correct-password")
 	hash, _ := bcrypt.GenerateFromPassword(pw, 4)
@@ -2261,14 +2269,14 @@ func TestLogin_G13_SameIPLockoutStillWorks(t *testing.T) {
 // callers and tests that haven't been updated should not break.
 func TestLogin_G13_NoIPContextFallsBackToEmailOnly(t *testing.T) {
 	cfg := testConfig()
-	cfg.Auth.LockoutEnabled = true
-	cfg.Auth.LockoutAttempts = 2
-	cfg.Auth.LockoutDuration = 15 * time.Minute
 
 	log := testLogger()
 	db := &fullMockDB{users: make(map[string]*types.User)}
 	cache := newStatefulMockCache()
 	svc, _ := New(cfg, log, db, cache)
+	// Lockout policy is the auth.lockout* instance settings (the env/config
+	// plumbing was removed — settings audit S6, F15).
+	svc.SetInstanceSettings(newSettingsService(map[string]any{"auth.lockoutEnabled": true, "auth.lockoutAttempts": 2, "auth.lockoutDurationMinutes": 15}))
 
 	pw := []byte("pw")
 	hash, _ := bcrypt.GenerateFromPassword(pw, 4)

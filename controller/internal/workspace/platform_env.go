@@ -18,6 +18,14 @@ import (
 // tools win), then the system mise shims (image-baked toolchains), then
 // the distro default. agentd additionally prepends /sandbox-runtime/bin
 // at opencode spawn (design 0053 S2) — supervisor-side, not here.
+// goBuildCachePath / goBuildTmpDir are the Go build env contract
+// (GOCACHE / GOTMPDIR): both on the workspace PVC — the home and tmp
+// subPaths (pod_builder mounts). See platformBaseEnv.
+const (
+	goBuildCachePath = "/home/sandbox/.cache/go-build"
+	goBuildTmpDir    = "/tmp"
+)
+
 const platformBasePath = "/workspace/.local/bin:/workspace/.local/share/mise/shims:/workspace/.local/share/go/bin:/workspace/.local/share/cargo/bin:/usr/local/share/mise/shims:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // validateOverlayDeliveryPins enforces design 0053 §4.5: both overlay
@@ -61,24 +69,28 @@ func platformBaseEnv() []corev1.EnvVar {
 		{Name: "CARGO_HOME", Value: "/workspace/.local/share/cargo"},
 		{Name: "GEM_HOME", Value: "/workspace/.local/share/gem"},
 		{Name: "GOPATH", Value: "/workspace/.local/share/go"},
-		// #1758 (the #1744 maintainer addendum): the regenerable Go
-		// build-cache economy moves OFF the PVC. Go's defaults land
-		// GOCACHE in $HOME/.cache/go-build and GOTMPDIR in /tmp — both
-		// PVC subPaths (every writable surface agents get is PVC-backed;
-		// agents cannot self-relocate), which is the 55%→93%-in-minutes
-		// fill incident. Both point at the dedicated build-cache
-		// emptyDir (pod_builder: dies with the pod — correct for
-		// caches). Since #2420 that emptyDir is MEMORY-backed tmpfs with
-		// a DERIVED SizeLimit — min(memoryLimit/4, ceiling) — so a cache
-		// that crosses the bound fails the BUILD (ENOSPC, recoverable
-		// in-turn via a cache prune) while the POD stays alive; the
-		// disk-backed 8Gi shape was enforced by kubelet EVICTION and
-		// killed pods mid-turn (issue #2420). GOPATH stays PVC-mounted:
-		// GOMODCACHE re-downloads are network-expensive and durable
-		// across suspend/resume by design; its diskrecovery class
-		// covers pressure sweeps.
-		{Name: "GOCACHE", Value: "/sandbox-cache/go-build"},
-		{Name: "GOTMPDIR", Value: "/sandbox-cache/gotmp"},
+		// The Go build economy lives on the workspace PVC: GOCACHE in
+		// the home subPath, GOTMPDIR in the tmp subPath. Both are SET
+		// (not left to Go's defaults) so the agent-facing contract is
+		// explicit and immune to a TMPDIR/XDG_CACHE_HOME override.
+		// History: #1758 moved them to a disk emptyDir (the unbounded
+		// cache filled PVCs 55%→93% in minutes), #2420 made that
+		// emptyDir tmpfs (disk emptyDir growth = kubelet ephemeral-
+		// storage eviction mid-turn). tmpfs pages charge the memory
+		// cgroup and are never reclaimed while the files exist, pinning
+		// the pod above its request. The PVC is neither ephemeral
+		// storage nor memory; the size bound is agentd's in-pod GOCACHE
+		// trimmer (pkg/gocachetrim: oldest-first to a PVC-derived cap),
+		// and `go clean -cache` is always safe (the disk-pressure
+		// notice says so). GOARCH/toolchain are part of every cache
+		// key, so a PVC reattached on an arm64 node after amd64 shares
+		// no entries — the other arch's entries just age out.
+		// GOTMPDIR=/tmp because Go MkdirTemps INSIDE it and never
+		// creates it — /tmp always exists; go-build* corpses there are
+		// the diskrecovery tmp-build-residue class. GOPATH (GOMODCACHE)
+		// stays PVC-mounted as before.
+		{Name: "GOCACHE", Value: goBuildCachePath},
+		{Name: "GOTMPDIR", Value: goBuildTmpDir},
 		{Name: "NPM_CONFIG_PREFIX", Value: "/workspace/.local"},
 		{Name: "PYTHONUSERBASE", Value: "/workspace/.local"},
 		{Name: "GIT_CONFIG_COUNT", Value: "1"},

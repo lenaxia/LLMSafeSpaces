@@ -105,9 +105,9 @@ func TestPermissionRulesV2_ShellRendersNoSystemDirDenies(t *testing.T) {
 			assert.NotEqual(t, "*"+sys+"**", r.Resource,
 				"the system-directory deny %q must not render as a substring shell rule", sys)
 		}
-		if r.Resource != "*" {
-			assert.Equal(t, "deny", r.Effect,
-				"beyond the catch-all, shell rules are credential denies only (got %v)", r)
+		if r.Resource != "*" && r.Effect != "deny" {
+			assert.Contains(t, shellCarveOutResources(), r.Resource,
+				"beyond the catch-all, shell allows are the harness-output carve-outs only (got %v)", r)
 		}
 	}
 }

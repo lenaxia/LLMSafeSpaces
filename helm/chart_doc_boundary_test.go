@@ -45,6 +45,7 @@ func helmRenderRaw(t *testing.T, valuesYAML string) []byte {
 		"--set", "controller.agentdDelivery.image="+testAgentdPin,
 		"--set", "controller.opencodeDelivery.image="+testOpencodePin,
 		"--set", "controller.piDelivery.image="+testPiPin)
+	args = append(args, originArgsUnless(valuesYAML)...)
 	cmd := exec.Command("helm", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

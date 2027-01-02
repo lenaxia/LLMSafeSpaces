@@ -65,12 +65,6 @@ api:
       apiKeyPrefix: "lsp_"
       jwtIssuer: ""        # default "llmsafespaces" applied at boot if empty
       jwtAudience: ""
-    rateLimiting:
-      enabled: true
-      limits:
-        default:           { requests: 1000, window: 1h }
-        create_workspace:  { requests: 100,  window: 1h }
-        execute_code:      { requests: 500,  window: 1h }
     security:
       allowedOrigins:
         - "https://safespace.thekao.cloud"
@@ -85,7 +79,6 @@ api:
 | `kubernetes` | In-cluster mode, workspace namespace, leader election (used by API for distributed coordination, separate from the controller's leader election). |
 | `logging` | Log level and encoding. |
 | `auth` | JWT lifetime, API-key prefix, JWT `iss`/`aud` claims. |
-| `rateLimiting` | Per-key rate-limit buckets (Redis-backed). |
 | `security` | CORS allow-list and credentials flag. |
 
 ### What does NOT live in the ConfigMap
@@ -190,6 +183,23 @@ Some settings support a Helm-managed override. When the operator pins a value in
 - Returns `409 Conflict` on `PUT /admin/settings/<key>`.
 - Falls back to Tier 2 (admin-mutable) when the Helm value is empty.
 
+### `email.*` (always Helm-only)
+
+```yaml
+email:
+  enabled: true
+  provider: ses
+  sesRegion: us-east-1
+  fromAddress: noreply@example.com
+  baseUrl: https://app.example.com
+```
+
+The four `email.*` settings are **statically** read-only: they are display projections of the Helm `email` block, pinned on every boot, and `PUT /admin/settings/email.*` always returns `409` — even when Helm sets nothing (the admin UI then shows "Not configured"). The mailer and every email link builder read only the Helm values, so there is no admin-editable fallback; a value stored in the database never had an effect (settings audit S6, F13; migration 000072 deletes such rows). Change email delivery in the Helm values and upgrade.
+
+### Restart-required settings
+
+`credentials.bedrockEnabled` and `devPreview.enabled / maxResponseBytes / maxConnsPerWorkspace` are read once at API start. They stay admin-editable, but the schema marks them `requiresRestart` and the admin UI shows a "Restart required" badge: a saved change takes effect after the API restarts.
+
 ### `workspace.defaultStorageClass`
 
 ```yaml
@@ -218,7 +228,7 @@ flowchart LR
 |---|---|---|
 | API listen port | Helm (`api.config.server.port`) | Process restart required. |
 | CORS origins | Helm (`api.config.security.allowedOrigins`) | Read at startup; not hot-reloaded. |
-| Rate-limit bucket sizes | Helm (`api.config.rateLimiting`) | Read at startup. |
+| Global rate limit | Admin settings API (`rateLimiting.*`) | Read per request; `defaultLimit` is per second per API replica under `token_bucket`. |
 | Log level for one pod | Env var (`LLMSAFESPACES_LOGGING_LEVEL`) | Per-pod override. |
 | Default workspace storage size | Admin settings API | Runtime-mutable; affects new workspaces only. |
 | Default StorageClass | Helm **or** admin settings API | Helm pins to Tier 1; empty falls through to Tier 2. |
@@ -270,18 +280,7 @@ api:
 
 ### Enable per-user rate limits
 
-Rate limits are Redis-backed and applied per API key (or per IP when no key is present). The buckets are configured statically:
-
-```yaml
-api:
-  config:
-    rateLimiting:
-      enabled: true
-      limits:
-        default:          { requests: 1000, window: 1h }
-        create_workspace: { requests: 100,  window: 1h }
-        execute_code:     { requests: 500,  window: 1h }
-```
+Rate limits are applied per API key (or per IP when no key is present) and configured by the `rateLimiting.*` instance settings in `/admin/settings` → Rate Limiting, read per request — there is no Helm value. Under the default `token_bucket` strategy, `rateLimiting.defaultLimit` is the refill rate in requests **per second per API replica** (each replica keeps its own bucket) and `burstSize` is the bucket capacity; `windowMinutes` applies only to `fixed_window` / `sliding_window`.
 
 ### Restrict the API metrics endpoint
 

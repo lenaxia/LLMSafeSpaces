@@ -110,3 +110,79 @@ func TestRedisStore_ClaimReconcileTurn_FailOpenOnOutage(t *testing.T) {
 	assert.True(t, s.ClaimReconcileTurn(context.Background(), "ws-1", time.Minute),
 		"Redis outage must fail OPEN (the pass is idempotent; blocking convergence inverts the S5b priority)")
 }
+
+// Session anti-entropy S3: the probe rotation state round-trips, is
+// replaced wholesale, decays on its own (longer) TTL and is cleared by
+// InvalidateAll.
+func TestRedisStore_ReconcileProbeProgress_RoundTrip(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	ctx := context.Background()
+
+	require.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "absent key reads nil")
+
+	in := map[string]ReconcileProbeProgress{
+		"ses_a": {QueuedAt: 10, LastProbedAt: 20, Passes: 3, Deferrals: 2},
+		"ses_b": {QueuedAt: 11, Passes: 1},
+	}
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	assert.Equal(t, in, s.GetReconcileProbeProgress(ctx, "ws-1"))
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", map[string]ReconcileProbeProgress{"ses_b": {QueuedAt: 11, Passes: 2}})
+	assert.Equal(t, map[string]ReconcileProbeProgress{"ses_b": {QueuedAt: 11, Passes: 2}},
+		s.GetReconcileProbeProgress(ctx, "ws-1"), "whole-map replace")
+
+	mr.FastForward(DefaultReconcileMissesTTL + time.Minute)
+	assert.NotNil(t, s.GetReconcileProbeProgress(ctx, "ws-1"),
+		"the progress outlives the miss TTL: a cadence gap must not reset the overdue streak")
+	mr.FastForward(DefaultReconcileProgressTTL)
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "abandoned progress decays")
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	s.InvalidateAll(ctx, "ws-1")
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "InvalidateAll clears it")
+
+	s.SetReconcileProbeProgress(ctx, "ws-1", in)
+	s.SetReconcileProbeProgress(ctx, "ws-1", nil)
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "empty map deletes the key")
+
+	require.NoError(t, s.client.Set(ctx, reconcileProgressKey("ws-1"), "not-json", time.Minute).Err())
+	assert.Nil(t, s.GetReconcileProbeProgress(ctx, "ws-1"), "a corrupt payload reads nil, never an error")
+}
+
+// S2: the reconcile-pass lock — mutual exclusion while one pass runs,
+// released by its holder only, bounded by its TTL.
+func TestRedisStore_AcquireReconcilePass(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	ctx := context.Background()
+
+	release, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok)
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "a held lock refuses a second pass")
+	_, ok = s.AcquireReconcilePass(ctx, "ws-2", time.Minute)
+	assert.True(t, ok, "the lock is per workspace")
+
+	release()
+	release2, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok, "released: the next pass acquires")
+
+	// A stale holder (its lock expired and was re-taken) never frees
+	// the new holder's lock.
+	mr.FastForward(2 * time.Minute)
+	release3, ok := s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	require.True(t, ok, "an expired lock is free")
+	release2()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.False(t, ok, "the stale holder's release left the new holder's lock in place")
+	release3()
+	_, ok = s.AcquireReconcilePass(ctx, "ws-1", time.Minute)
+	assert.True(t, ok)
+}
+
+func TestRedisStore_AcquireReconcilePass_FailsOpen(t *testing.T) {
+	s, mr := newReconcileTestStore(t)
+	mr.Close()
+	release, ok := s.AcquireReconcilePass(context.Background(), "ws-1", time.Minute)
+	assert.True(t, ok, "a Redis outage never blocks convergence (the ClaimReconcileTurn posture)")
+	release()
+}

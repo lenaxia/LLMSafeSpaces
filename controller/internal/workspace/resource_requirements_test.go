@@ -16,16 +16,17 @@ func assertQuantityEqual(t *testing.T, expected string, actual resource.Quantity
 	}
 }
 
-func TestResourceRequirements_BurstableDefaults(t *testing.T) {
+// Explicit limits (design NNNN_2026-12-27_explicit-workspace-limits): a CR
+// stating nothing gets the CRD default request and limit == request —
+// never a hidden multiple.
+func TestResourceRequirements_NoResources_GuaranteedAtCRDDefaults(t *testing.T) {
 	ws := &v1.Workspace{}
 	rr := resourceRequirementsFor(ws)
 
 	assertQuantityEqual(t, "500m", rr.Requests[corev1.ResourceCPU])
 	assertQuantityEqual(t, "512Mi", rr.Requests[corev1.ResourceMemory])
-
-	// Limits should be 4× requests for CPU and memory
-	assertQuantityEqual(t, "2000m", rr.Limits[corev1.ResourceCPU])
-	assertQuantityEqual(t, "2Gi", rr.Limits[corev1.ResourceMemory])
+	assertQuantityEqual(t, "500m", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "512Mi", rr.Limits[corev1.ResourceMemory])
 
 	// Ephemeral storage is intentionally NOT set on the pod — see
 	// resourceRequirementsFor docstring. Assert it stays absent so the
@@ -51,8 +52,34 @@ func TestResourceRequirements_CustomRequestEmptyLimit(t *testing.T) {
 
 	assertQuantityEqual(t, "1000m", rr.Requests[corev1.ResourceCPU])
 	assertQuantityEqual(t, "1Gi", rr.Requests[corev1.ResourceMemory])
-	// 4× custom request
-	assertQuantityEqual(t, "4000m", rr.Limits[corev1.ResourceCPU])
+	// No stated maximum → limit == request (no derived burst).
+	assertQuantityEqual(t, "1000m", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "1Gi", rr.Limits[corev1.ResourceMemory])
+}
+
+// The owner-decision defaults the API writes into every new CR render
+// verbatim: 2Gi/16Gi memory, 500m/4 CPU.
+func TestResourceRequirements_OwnerDefaultsRenderVerbatim(t *testing.T) {
+	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Resources: &v1.ResourceRequirements{
+		CPU: "500m", CPULimit: "4.0", Memory: "2Gi", MemoryLimit: "16Gi",
+	}}}
+	rr := resourceRequirementsFor(ws)
+	assertQuantityEqual(t, "500m", rr.Requests[corev1.ResourceCPU])
+	assertQuantityEqual(t, "4", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "2Gi", rr.Requests[corev1.ResourceMemory])
+	assertQuantityEqual(t, "16Gi", rr.Limits[corev1.ResourceMemory])
+}
+
+// A limit below its request (webhook bypassed) clamps the request down so
+// the kubelet does not reject the pod.
+func TestResourceRequirements_LimitBelowRequest_ClampsRequest(t *testing.T) {
+	ws := &v1.Workspace{Spec: v1.WorkspaceSpec{Resources: &v1.ResourceRequirements{
+		CPU: "2000m", CPULimit: "1000m", Memory: "8Gi", MemoryLimit: "4Gi",
+	}}}
+	rr := resourceRequirementsFor(ws)
+	assertQuantityEqual(t, "1000m", rr.Requests[corev1.ResourceCPU])
+	assertQuantityEqual(t, "1000m", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "4Gi", rr.Requests[corev1.ResourceMemory])
 	assertQuantityEqual(t, "4Gi", rr.Limits[corev1.ResourceMemory])
 }
 
@@ -121,12 +148,12 @@ func TestResourceRequirements_InvalidCPU_FallsBackToDefault(t *testing.T) {
 	}
 	rr := resourceRequirementsFor(ws)
 
-	// Falls back to default
+	// Falls back to the CRD default request; no limit stated → == request.
 	assertQuantityEqual(t, "500m", rr.Requests[corev1.ResourceCPU])
-	assertQuantityEqual(t, "2000m", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "500m", rr.Limits[corev1.ResourceCPU])
 }
 
-func TestResourceRequirements_InvalidLimit_FallsBackTo4xRequest(t *testing.T) {
+func TestResourceRequirements_InvalidLimit_FallsBackToRequest(t *testing.T) {
 	ws := &v1.Workspace{
 		Spec: v1.WorkspaceSpec{
 			Resources: &v1.ResourceRequirements{
@@ -137,7 +164,7 @@ func TestResourceRequirements_InvalidLimit_FallsBackTo4xRequest(t *testing.T) {
 	}
 	rr := resourceRequirementsFor(ws)
 
-	// Request is valid, limit falls back to 4× request
+	// Request is valid; an unparseable limit is no stated maximum → == request.
 	assertQuantityEqual(t, "1000m", rr.Requests[corev1.ResourceCPU])
-	assertQuantityEqual(t, "4000m", rr.Limits[corev1.ResourceCPU])
+	assertQuantityEqual(t, "1000m", rr.Limits[corev1.ResourceCPU])
 }

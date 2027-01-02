@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { workspacesApi } from "../api/workspaces";
+import { workspacesApi, type AbortPrecondition, type AbortResult } from "../api/workspaces";
 import { useConfirmDialog } from "../hooks/useConfirmDialog";
 import { ApiClientError } from "../api/client";
+import { ORCHESTRATOR_NEEDS_DECISION } from "../lib/orchestrator";
+import { OrchestratorRemovalDialog } from "../components/layout/OrchestratorRemovalDialog";
+import type { SessionListItem } from "../api/types";
 import { fileNoticeText } from "../api/fileNotices";
 import { workspaceWorkflowApi } from "../api/workflows";
 import { useWorkspaceStatus } from "../hooks/useWorkspaces";
@@ -30,6 +33,7 @@ import { SuspendedBanner } from "../components/chat/SuspendedBanner";
 import { AtCapBanner } from "../components/chat/AtCapBanner";
 import { HealthBanner } from "../components/chat/HealthBanner";
 import { AgentRestartBanner } from "../components/chat/AgentRestartBanner";
+import { StopOutcomeBanner, isRetryableStopError, type StopOutcome } from "../components/chat/StopOutcomeBanner";
 import type { AgentRestartEvent } from "../api/types";
 import { AgentReloadBanner } from "../components/workspace/AgentReloadBanner";
 import { DiskUsageBar } from "../components/workspace/DiskUsageBar";
@@ -50,10 +54,6 @@ import { useClearPendingUnread, useClearSessionBusy, useConfirmSessionBusy, useA
 
 type StreamPart = { type: "text" | "thinking" | "tool" | "file_notice"; text: string; partID?: string; toolState?: string; toolError?: string; toolStartedAt?: string; toolCallID?: string; toolInput?: unknown; toolOutput?: string; messageID?: string };
 
-// Dwell before the stuck-session auto-abort fires once all evidence
-// conditions hold. Guards the sub-second race where a question registers
-// in the projection between the stamped snapshot and its observation.
-const AUTO_ABORT_DWELL_MS = 1_500;
 
 // messageIdentityKey returns a stable identity for a chat message, used to tell
 // when an optimistic local message (id `local-N`) has round-tripped into server
@@ -188,6 +188,8 @@ export function ChatPage() {
   const { workspaceId, sessionId } = useParams();
   const navigate = useNavigate();
   const { confirm: confirmDelete, dialog: confirmDialog } = useConfirmDialog();
+  // The API's 409 orchestrator_delete_needs_decision, as a dialog.
+  const [orchRemoval, setOrchRemoval] = useState(false);
   const [localMessages, setLocalMessages] = useState<Message[]>([]);
   // sessionErrors holds error messages surfaced by contract ERROR events.
   // Kept separate from localMessages so they survive between send and idle.
@@ -583,6 +585,15 @@ export function ChatPage() {
   // prevContextUsedRef is always up-to-date before the next render's comparison.
   const prevContextUsedRef = useRef<number | undefined>(undefined);
   const [compactionDetected, setCompactionDetected] = useState(false);
+  // #2469: the compaction's EXECUTION indicator — the /compact notice
+  // ("Compaction requested") only ever marked the REQUEST; the
+  // compaction's happening itself was invisible (the owner's report:
+  // "sometimes I don't see any indication that compaction is happening").
+  // agentd publishes the execution as typed notice parts on the
+  // contract stream (compact-start / compact-done / compact-failure,
+  // the PublishNotice surface); this state rides their lifecycle:
+  // start → the banner is present, done/failure → it clears.
+  const [compactionInProgress, setCompactionInProgress] = useState(false);
   // D6 (#998): active hung-session alert (workspace.alert/session_hung).
   const [hungAlert, setHungAlert] = useState<WorkspaceAlertEvent | null>(null);
   useLayoutEffect(() => {
@@ -639,10 +650,6 @@ export function ChatPage() {
   // arrives via MESSAGE_START(type USER); its part echoes are dropped by
   // entity ID, not by text matching).
   const knownUserMessageIds = useRef<Set<string>>(new Set());
-  // Timestamp of the last contract-stream snapshot application — the
-  // auto-abort's evidence gate (replaces the D9/D10 input-snapshot flight:
-  // a stamped snapshot is authoritative for pending inputs, I12).
-  const lastContractSnapshotAtRef = useRef(0);
   // #1687 (pin 3): the fold's latest session statuses, read at RECONCILE
   // time. reconcileOnIdle is a long-lived callback; its render closure
   // would pin a stale fold, and the stream's onEvent fires before React
@@ -650,54 +657,41 @@ export function ChatPage() {
   // Kept current by the effect below the useContractStream call and by
   // onSnapshot (which lands before the re-render).
   const foldSessionsRef = useRef<ContractStreamState["sessions"]>(new Map());
-  // Dwell anchor: set when all abort evidence first holds; cleared when any
-  // evidence breaks (or on session change — evidence is per-session).
-  // A persistent anchor (not a fresh timer) means frequent effect re-runs
-  // (history refetches on reconnect churn) cannot defer the abort
-  // indefinitely — each timer schedules only the REMAINING dwell.
-  const abortDwellStartRef = useRef<number | null>(null);
-  // Last-known history for the stuck-tool check. A workspace-status refetch
-  // gap can momentarily gate the messages query off (history === undefined
-  // while isReady flickers) — the stuck tool did not vanish; evaluating the
-  // last-known transcript keeps the anchor from being reset by refetch churn.
-  // Reset on session change (N4): stale transcripts must never satisfy the
-  // stuck-tool check for the newly-viewed session.
-  const lastHistoryRef = useRef<Message[] | null>(null);
-  const sessionMountedAtRef = useRef(0); // set in the session-change effect (runs on mount) — keeps render pure
 
-  const [sessionWasInterrupted, setSessionWasInterrupted] = useState(false);
   const [agentDied, setAgentDied] = useState(false);
   const [agentDiedMessage, setAgentDiedMessage] = useState<string | null>(null);
   // #1760: live agent_restarted toast payload (from the SSE platform
   // event); the chat-load banner reads status.supervisor.lastAgentRestart.
   const [agentRestarted, setAgentRestarted] = useState<AgentRestartEvent | null>(null);
-  const hasAutoAbortedRef = useRef(false);
+  // tsk-basic-abbey-rambles: every Stop outcome is visible — a 502 (or
+  // any failure) used to be swallowed, leaving a dead-looking button.
+  // Design 0081 §3A: a 409 stale_turn says the targeted turn had already
+  // ended instead of stopping the next.
+  const [stopOutcome, setStopOutcome] = useState<StopOutcome | null>(null);
+  const stopSeqRef = useRef(0);
 
   // Reset per-session state on session change. Keyed on workspaceId
   // TOO (#1760 r3): agentRestarted (and agentDied) are workspace-scoped
   // — the /chat/:workspaceId route carries no sessionId, so a
   // sessionId-only key would never re-run on workspace-only switches.
   useEffect(() => {
-    hasAutoAbortedRef.current = false;
     knownUserMessageIds.current.clear();
-    setSessionWasInterrupted(false);
     setAgentDied(false);
     setAgentDiedMessage(null);
     // #1760 review r1: the live agent_restarted payload must not leak
     // across workspace switches (the router reuses this instance; a
     // toast from workspace A would otherwise shadow B's own status).
     setAgentRestarted(null);
+    stopSeqRef.current++;
+    setStopOutcome(null);
     // S36.4: Reset compaction state when navigating to a different session
     prevContextUsedRef.current = undefined;
     setCompactionDetected(false);
-    // Stamp this view's mount time (auto-abort snapshot-evidence gate):
-    // only a snapshot received AFTER this page started viewing the session
-    // counts as evidence.
-    sessionMountedAtRef.current = Date.now();
-    // Per-session abort state must not leak across the switch — see the
-    // lastHistoryRef declaration below.
-    lastHistoryRef.current = null;
-    abortDwellStartRef.current = null;
+    // #2469: the execution indicator is live-episode state for the
+    // viewed session — a switch starts a fresh view (a mid-compaction
+    // switch loses the banner; the completion's typed record still
+    // lands in the transcript when the history catches up).
+    setCompactionInProgress(false);
   }, [workspaceId, sessionId]); // #1760 r3: workspaceId in deps (workspace-only switches)
 
   // US-15.5: Reconcile on idle — fetch authoritative history and clear streaming state
@@ -784,7 +778,6 @@ export function ChatPage() {
   const contractStream = useContractStream(sseWorkspaceId, {
     onEvent: (evt) => handleContractABIEvent(evt),
     onSnapshot: (state) => {
-      lastContractSnapshotAtRef.current = Date.now();
       // #1687 (pin 3): snapshots land before the fold's state publish
       // re-renders — capture the statuses now so a reconnect racing the
       // commit still reads the freshest fold in reconcileOnIdle's gate.
@@ -911,20 +904,13 @@ export function ChatPage() {
     // key off the fold), so re-running on prompt-store changes converges.
   }, [workspaceId, sessionId, contractStream, sessionsListData, pendingQuestions, pendingPermissions, addPendingQuestion, addPendingPermission, dropPendingAction]);
 
-  // Auto-abort sessions stuck on a question/permission tool that the agent
-  // lost from its queue (e.g. the harness restarting while a question was
-  // pending; agentd reseeds its projection from the store on boot, so a
-  // lost question is absent from the fold by construction — I3/I12).
-  //
-  // Trigger: the fold says the viewed session is BUSY + history has loaded
-  // + the last assistant message ends with a question/permission tool in
-  // "running" state + no pending inputs in the fold (projection-authoritative)
-  // + no prompts in the provider store + a stamped snapshot received AFTER
-  // this page started viewing the session. A short dwell then guards the
-  // cut→observe race where a just-asked question is not yet in the fold.
-  //
-  // After abort we reconcile history and surface an "interrupted" banner.
-  const pendingPromptCount = pendingQuestions.length + pendingPermissions.length;
+  // The client never decides a session is stuck (design 0081 §3A,
+  // 2026-12-27 rational-abbey-wiggles incident): the former client
+  // auto-abort killed a live turn seconds after the user answered its
+  // question — the answer empties the fold's pendingInputs while the
+  // turn stays BUSY and the cached history still shows the question
+  // tool "running". Stuck-on-lost-input recovery is agentd's, behind a
+  // revision-guarded server check.
   const foldViewedSession = sessionId ? contractStream.sessions.get(sessionId) : undefined;
   // The session-view resume fix (view gate leg): the fold is the pod's
   // live projection of the viewed session — BUSY there means the turn
@@ -933,54 +919,6 @@ export function ChatPage() {
   // removed by a stale authority answer (the dead-view incident:
   // indicator gone + streamed parts hidden until turn end).
   const foldSaysViewedBusy = foldViewedSession?.status === SessionStatus.BUSY;
-  useEffect(() => {
-    const stuckToolPresent = (() => {
-      const h = history ?? lastHistoryRef.current;
-      if (!h || h.length === 0) return false;
-      const lastAssistant = [...h].reverse().find((m) => m.role === "assistant");
-      if (!lastAssistant) return false;
-      return lastAssistant.parts.some(
-        (p) =>
-          p.type === "tool_use" &&
-          p.toolState === "running" &&
-          (p.text?.startsWith("question") || p.text?.startsWith("permission")),
-      );
-    })();
-    if (history) lastHistoryRef.current = history;
-    const strongEvidenceHold =
-      !!workspaceId &&
-      !!sessionId &&
-      stuckToolPresent &&
-      !hasAutoAbortedRef.current &&
-      pendingPromptCount === 0 &&
-      foldViewedSession?.status === SessionStatus.BUSY &&
-      (foldViewedSession?.pendingInputs.length ?? 0) === 0 &&
-      lastContractSnapshotAtRef.current > sessionMountedAtRef.current;
-    if (!strongEvidenceHold) {
-      abortDwellStartRef.current = null;
-      return;
-    }
-    if (abortDwellStartRef.current === null) {
-      abortDwellStartRef.current = Date.now();
-    }
-
-    // All evidence holds — dwell briefly so a question registering in the
-    // projection between the snapshot cut and its fold publication (which
-    // would arrive as an INPUT_REQUEST and break the evidence, clearing
-    // the anchor) cannot be killed.
-    const remaining = Math.max(0, AUTO_ABORT_DWELL_MS - (Date.now() - abortDwellStartRef.current));
-    const timer = setTimeout(() => {
-      if (hasAutoAbortedRef.current) return;
-      if (abortDwellStartRef.current === null) return;
-      // A user send during the dwell resets the abort anchor (doSendNow)
-      // — this session is actively in use, not stuck.
-      hasAutoAbortedRef.current = true;
-      workspacesApi.abortSession(workspaceId!, sessionId!)
-        .then(() => { setSessionWasInterrupted(true); reconcileOnIdle(); })
-        .catch(() => { setSessionWasInterrupted(true); reconcileOnIdle(); });
-    }, remaining);
-    return () => clearTimeout(timer);
-  }, [workspaceId, sessionId, history, pendingPromptCount, foldViewedSession, reconcileOnIdle]);
   const hasAutoRenamedRef = useRef(false);
   useEffect(() => {
     if (!sessionTitle || !workspaceName || !workspaceId || hasAutoRenamedRef.current) return;
@@ -1126,6 +1064,35 @@ export function ChatPage() {
         if (evt.messageId && knownUserMessageIds.current.has(evt.messageId)) return;
         const part = evt.part;
         if (!part) return;
+        // #2469: the compaction surface's typed notice parts
+        // (agentd's PublishNotice emission) drive the execution
+        // indicator's lifecycle — start → present; done/failure →
+        // cleared, the failure ALSO surfaced on the session error
+        // surface (the ⚠️ arm, verbatim text intact). They must NOT
+        // fall through to the busy confirmation below: a notice on an
+        // idle session is not a turn, and latching busy here would
+        // re-create the false-busy class on every compaction notice.
+        if (part.id === "compact-start") {
+          setCompactionInProgress(true);
+          return;
+        }
+        if (part.id === "compact-done") {
+          setCompactionInProgress(false);
+          return;
+        }
+        if (part.id === "compact-failure") {
+          setCompactionInProgress(false);
+          // The verbatim failure text rides the part's text payload
+          // (the oneof accessor — payload.case === "text" carries the
+          // value); the fallback is the honest fixed line.
+          const failureText = part.payload.case === "text" ? part.payload.value : "";
+          setSessionErrors((prev) => [...prev, {
+            id: `error-${++idCounterRef.current}`,
+            role: "assistant",
+            parts: [{ type: "error" as const, text: failureText || "⚠️ Compaction failed." }],
+          }]);
+          return;
+        }
         // The session-view resume fix (contract BUSY bridge, delta leg):
         // parts streaming for the viewed session are live evidence the
         // turn runs — re-latch the provider's busy entry (half-lease
@@ -1311,14 +1278,6 @@ export function ChatPage() {
   const phaseLabel = status?.phase ? status.phase.toLowerCase() : "loading";
 
   const handleSend = (text: string, files: string[]) => {
-    // A send is active use — drop the abort anchor outright (review round 5
-    // recommendation). Applied on BOTH paths (direct and queued): with the
-    // contract-fold gate below, a send during a fold-BUSY dwell enqueues
-    // (the healthy busy-session path) — the queued send is still active
-    // user engagement, and the stuck-session abort must not fire under it.
-    // If stuck evidence genuinely re-establishes later, it re-anchors and
-    // re-dwells from scratch; no zero-dwell carryover.
-    abortDwellStartRef.current = null;
     // If busy OR there are still messages waiting in the queue, hold the
     // new message in the queue too. Without the queue-length check, a
     // direct send races ahead of the drain goroutine when the session
@@ -1370,6 +1329,72 @@ export function ChatPage() {
   };
 
   const sessionDisplayName = sessionTitle || "New chat";
+  // runStop issues a Stop and reports its outcome. The queue is never
+  // touched unless the user explicitly chose discardQueue, and even then
+  // only once the stop was accepted — a failed stop keeps every queued
+  // message (they run after the stop unless dismissed).
+  const runStop = async (opts: { force?: boolean; discardQueue?: boolean } = {}) => {
+    if (!workspaceId || !sessionId) return;
+    const seq = ++stopSeqRef.current;
+    const live = () => stopSeqRef.current === seq;
+    // Design 0081 §3A: the stop carries the turn this view shows in
+    // flight; the server stops only THAT turn and refuses (409) when it
+    // already ended — a stale view can never stop the next turn. Force
+    // stop is the unconditional one.
+    // Force stop also sends force: on pi the session's agent process is
+    // killed at once (tsk-ember-pelican-supports).
+    const precondition: AbortPrecondition | undefined = opts.force
+      ? { force: true }
+      : foldSaysViewedBusy && foldViewedSession
+        ? { ifTurnSeq: Number(foldViewedSession.turnSeq) }
+        : undefined;
+    setStopOutcome({ kind: "stopping" });
+    const attempt = async (pre: typeof precondition) => {
+      try {
+        return { ok: true as const, res: await workspacesApi.abortSession(workspaceId, sessionId, pre) };
+      } catch (err: unknown) {
+        return { ok: false as const, err };
+      }
+    };
+    let out = await attempt(precondition);
+    let fellBack = false;
+    // A conditional stop that failed retryably (a 502 — e.g. a turn being
+    // admitted) is retried once unconditionally: the user pressed Stop on
+    // a busy session and wants it stopped. A 409 is NOT retried — the
+    // targeted turn ended, and stopping the next one is the user's call
+    // (offered as Force stop).
+    if (!out.ok && precondition && !opts.force && isRetryableStopError(out.err)) {
+      if (!live()) return;
+      fellBack = true;
+      out = await attempt(undefined);
+    }
+    if (!live()) return;
+    if (out.ok) {
+      const res = out.res as AbortResult | undefined;
+      const latched = Boolean(res?.latched);
+      const killed = res?.outcome === "killed";
+      if (opts.discardQueue) void queue.clearAll();
+      setStopOutcome({ kind: latched ? "latched" : killed ? "killed" : "stopped", discarded: Boolean(opts.discardQueue) });
+      return;
+    }
+    const err = out.err;
+    if (err instanceof ApiClientError && err.status === 409 && !fellBack) {
+      setStopOutcome({ kind: "stale", discardQueue: opts.discardQueue });
+      return;
+    }
+    const detail = err instanceof ApiClientError
+      ? (err.body?.error || `HTTP ${err.status}`)
+      : (err instanceof Error ? err.message : String(err));
+    setStopOutcome({
+      kind: isRetryableStopError(err) ? "retryable" : "error",
+      detail,
+      discardQueue: opts.discardQueue,
+      // Force stop is offered whenever the failed attempt was the
+      // conditional one alone.
+      canForce: Boolean(precondition) && !fellBack,
+    });
+  };
+
   const kebabItems: KebabMenuItem[] = [
     {
       label: "Copy link",
@@ -1392,10 +1417,7 @@ export function ChatPage() {
       label: "Force Stop",
       onClick: () => {
         if (!workspaceId || !sessionId) return;
-        workspacesApi.abortSession(workspaceId, sessionId)
-          .catch(() => {
-            try { window.alert("Failed to force stop session."); } catch { /* blocked */ }
-          });
+        void runStop({ force: true });
       },
     },
     {
@@ -1411,9 +1433,14 @@ export function ChatPage() {
             workspacesApi.deleteSession(workspaceId, sessionId)
               .catch((err: unknown) => {
                 if (err instanceof ApiClientError && err.status === 404) return;
+                if (err instanceof ApiClientError && err.status === 409 && err.body?.code === ORCHESTRATOR_NEEDS_DECISION) {
+                  setOrchRemoval(true);
+                  return "needs-decision" as const;
+                }
                 throw err;
               })
-              .then(() => {
+              .then((outcome) => {
+                if (outcome === "needs-decision") return;
                 queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
                 navigate(`/chat/${workspaceId}`);
               })
@@ -1547,17 +1574,16 @@ export function ChatPage() {
         <AgentRestartBanner restart={agentRestarted ?? status?.supervisor?.lastAgentRestart} />
       )}
 
-      {isReady && sessionWasInterrupted && (
-        <div className="flex items-center gap-2 border-b border-yellow-200 bg-yellow-50 px-4 py-2 text-xs text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">
-          <span>⚠ Session was interrupted while waiting for your input. You can continue in this session or start a new one.</span>
-          <button
-            className="ml-auto shrink-0 underline hover:no-underline"
-            onClick={() => setSessionWasInterrupted(false)}
-          >
-            Dismiss
-          </button>
-        </div>
+      {isReady && stopOutcome && (
+        <StopOutcomeBanner
+          outcome={stopOutcome}
+          queuedCount={queue.queuedMessages.length}
+          onRetry={() => void runStop({ discardQueue: "discardQueue" in stopOutcome ? stopOutcome.discardQueue : false })}
+          onForce={() => void runStop({ force: true, discardQueue: "discardQueue" in stopOutcome ? stopOutcome.discardQueue : false })}
+          onDismiss={() => { stopSeqRef.current++; setStopOutcome(null); }}
+        />
       )}
+
 
       {isReady && agentDied && (
         <div role="alert" className="flex items-center gap-2 border-b border-yellow-200 bg-yellow-50 px-4 py-2 text-xs text-yellow-800 dark:border-yellow-800 dark:bg-yellow-950 dark:text-yellow-200">
@@ -1595,6 +1621,18 @@ export function ChatPage() {
           recovering={sessionsTruth?.recovering}
           unknownFresh={sessionsTruth?.unknownFresh}
         />
+      )}
+
+      {compactionInProgress && (
+        <div
+          role="status"
+          aria-label="Compaction in progress"
+          data-testid="compaction-indicator"
+          className="flex items-center gap-2 border-b border-blue-500/30 bg-blue-500/10 px-4 py-2 text-xs text-blue-700 dark:text-blue-300"
+        >
+          <Spinner size="sm" className="text-blue-700 dark:text-blue-300" />
+          <span>Compacting session history…</span>
+        </div>
       )}
 
       {compactionDetected && (
@@ -1699,12 +1737,8 @@ export function ChatPage() {
               createSessionMutation.mutate(workspaceId);
             }}
             onSend={handleSend}
-            onAbort={() => {
-              if (workspaceId && sessionId) {
-                workspacesApi.abortSession(workspaceId, sessionId);
-              }
-              void queue.clearAll();
-            }}
+            onAbort={() => void runStop()}
+            onAbortAndDiscard={() => void runStop({ discardQueue: true })}
             onLoadEarlier={() => fetchNextPage()}
             hasOlderMessages={hasNextPage}
             loadingOlder={isFetchingNextPage}
@@ -1792,6 +1826,27 @@ export function ChatPage() {
         }}
       />
       {confirmDialog}
+      {orchRemoval && workspaceId && sessionId && (
+        <OrchestratorRemovalDialog
+          open
+          onOpenChange={(o) => { if (!o) setOrchRemoval(false); }}
+          action="delete"
+          sessionId={sessionId}
+          sessions={queryClient.getQueryData<{ sessions: SessionListItem[] }>(["sessions", workspaceId])?.sessions ?? []}
+          onDecide={(decision) => {
+            setOrchRemoval(false);
+            workspacesApi.deleteSession(workspaceId, sessionId, decision)
+              .then(() => {
+                queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] });
+                queryClient.invalidateQueries({ queryKey: ["orchestrator", workspaceId] });
+                navigate(`/chat/${workspaceId}`);
+              })
+              .catch(() => {
+                try { window.alert("Failed to delete the orchestrator session."); } catch { /* blocked */ }
+              });
+          }}
+        />
+      )}
     </div>
   );
 }

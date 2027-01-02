@@ -139,9 +139,10 @@ func TestDemoScript_BootstrapDelegation(t *testing.T) {
 	}
 }
 
-// TestDemoScript_FrontendValuesOverride pins the demo's values override
-// (the chart-default frontend.enabled=false is the known gap the demo
-// must close — WITHOUT changing chart defaults).
+// TestDemoScript_FrontendValuesOverride pins the demo's values override.
+// Since S8 the chart ships frontend.enabled=true, but local/bootstrap.sh
+// opts out (it builds no frontend image), so the demo's override must
+// still re-enable it AFTER bootstrap's opt-out (later --set wins).
 func TestDemoScript_FrontendValuesOverride(t *testing.T) {
 	src := mustReadDemo(t, demoScript)
 	for _, pin := range []string{
@@ -157,12 +158,17 @@ func TestDemoScript_FrontendValuesOverride(t *testing.T) {
 			t.Errorf("demo lost its frontend values override: %s", pin)
 		}
 	}
-	// And the chart default stays off — the override is the demo's, not
-	// the chart's (out-of-scope guard).
+	// S8: the chart default is ON; bootstrap opts out BEFORE the
+	// HELM_EXTRA_ARGS hook, so the demo's re-enable wins.
 	values := mustReadDemo(t, filepath.Join("..", "helm", "values.yaml"))
-	sec := regexp.MustCompile(`(?m)^frontend:\n  enabled: false`).FindString(values)
-	if sec == "" {
-		t.Error("helm/values.yaml must keep frontend.enabled=false — the demo overrides it, chart defaults are not this story's to change")
+	if regexp.MustCompile(`(?m)^frontend:\n  enabled: true`).FindString(values) == "" {
+		t.Error("helm/values.yaml must ship frontend.enabled=true (S8, settings audit 05 §5.1)")
+	}
+	boot := mustReadDemo(t, filepath.Join("..", "local", "bootstrap.sh"))
+	optOut := strings.Index(boot, `--set "frontend.enabled=false" \`)
+	hook := strings.Index(boot, "${HELM_EXTRA_ARGS:+${HELM_EXTRA_ARGS}}")
+	if optOut < 0 || hook < 0 || optOut > hook {
+		t.Error("local/bootstrap.sh must opt out of the frontend BEFORE the HELM_EXTRA_ARGS hook (so the demo's --set frontend.enabled=true wins)")
 	}
 }
 

@@ -608,7 +608,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 	sender := newBoardResolvingSender(piAdapter, boardPhraseLookupFor(pool))
 	worker := newBoardWakeWorker(boardWakeWorkerDeps{
 		Store:  outbox,
-		DB:     newBoardWakeDB(pool),
+		DB:     newBoardWakeDB(pool, svc),
 		Sender: sender,
 		Logger: slogNop(),
 	})

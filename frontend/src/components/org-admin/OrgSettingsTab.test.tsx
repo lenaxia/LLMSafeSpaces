@@ -177,7 +177,7 @@ describe("OrgAdminSettingsTab", () => {
     fireEvent.change(inputs[inputs.length - 1]!, { target: { value: "5" } });
 
     // Change default runtime
-    const runtimeInput = screen.getByPlaceholderText(/python-3.12-node-22/);
+    const runtimeInput = screen.getByLabelText("Default workspace image");
     fireEvent.change(runtimeInput, { target: { value: "my-image" } });
 
     fireEvent.click(screen.getByText("Save Settings"));
@@ -273,5 +273,47 @@ describe("OrgAdminSettingsTab", () => {
     await waitFor(() =>
       expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "allowed_image_configs", []),
     );
+  });
+
+  // F18: the MCP cap's effective default when unset is 5 (the backend's
+  // DefaultMaxMcpServersPerWorkspace) — the form must show it rather than a
+  // 0 that a save would then persist.
+  it("shows the effective MCP default 5 when the cap is unset, and saves it unchanged", async () => {
+    mockListOrgPolicies.mockResolvedValue([]);
+    renderTab();
+    const mcp = (await screen.findByLabelText("Max MCP servers per workspace")) as HTMLInputElement;
+    expect(mcp.value).toBe("5");
+    expect(screen.getByText(/default 5/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Save Settings"));
+    await waitFor(() =>
+      expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "max_mcp_servers_per_workspace", 5),
+    );
+  });
+
+  it("round-trips a stored MCP cap of 0 as unlimited", async () => {
+    mockListOrgPolicies.mockResolvedValue([
+      { key: "max_mcp_servers_per_workspace", value: 0, updatedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    renderTab();
+    const mcp = (await screen.findByLabelText("Max MCP servers per workspace")) as HTMLInputElement;
+    expect(mcp.value).toBe("0");
+    expect(screen.getByText(/single workspace \(0 = unlimited/)).toBeInTheDocument();
+  });
+
+  it("unset workspace limits display 0, which the backend now reads as unlimited", async () => {
+    mockListOrgPolicies.mockResolvedValue([]);
+    renderTab();
+    const ws = (await screen.findByLabelText("Max workspaces per member")) as HTMLInputElement;
+    const active = screen.getByLabelText("Max active workspaces per member") as HTMLInputElement;
+    expect(ws.value).toBe("0");
+    expect(active.value).toBe("0");
+  });
+
+  it("describes the default image as a config hash (names never resolve)", async () => {
+    renderTab();
+    const input = (await screen.findByLabelText("Default workspace image")) as HTMLInputElement;
+    expect(input.placeholder).toMatch(/^e\.g\. s-/);
+    expect(screen.queryByText(/name or hash/)).not.toBeInTheDocument();
   });
 });

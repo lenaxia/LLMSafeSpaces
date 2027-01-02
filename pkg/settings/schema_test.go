@@ -4,7 +4,15 @@
 package settings
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
 	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -167,7 +175,6 @@ func TestInstanceSettings_WorkflowTriggerKeys(t *testing.T) {
 		{"workflows.maxPerOrg", KeyWorkflowsMaxPerOrg, TypeInt, 200},
 		{"workflows.maxRunDurationSec", KeyWorkflowsMaxRunDurationSec, TypeInt, 3600},
 		{"workflows.workspaceActivationTimeoutSec", KeyWorkflowsWorkspaceActivationSec, TypeInt, 120},
-		{"workflows.maxNodeOutputBytes", KeyWorkflowsMaxNodeOutputBytes, TypeInt, 1048576},
 		{"triggers.maxPerUser", KeyTriggersMaxPerUser, TypeInt, 20},
 		{"triggers.cronMinIntervalSec", KeyTriggersCronMinIntervalSec, TypeInt, 60},
 		{"triggers.webhookRateLimitPerSec", KeyTriggersWebhookRateLimitPerSec, TypeInt, 10},
@@ -194,6 +201,39 @@ func TestInstanceSettings_WorkflowTriggerKeys(t *testing.T) {
 				t.Errorf("typed key default = %v, want %v", p.typedKey.Default(), p.def)
 			}
 		})
+	}
+}
+
+// TestInstanceSetting_TriggersMaxPerOrg (settings-audit F1): the org trigger
+// quota key read by TriggersHandler.checkQuota must be declared, or
+// InstanceService.get rejects it and every POST /orgs/:id/triggers is a 500.
+// Shape mirrors triggers.maxPerUser / workflows.maxPerOrg: TypeInt, Min 0
+// (0 = unlimited), Category Triggers.
+func TestInstanceSetting_TriggersMaxPerOrg(t *testing.T) {
+	def, ok := InstanceSettingIndex()["triggers.maxPerOrg"]
+	if !ok {
+		t.Fatal("triggers.maxPerOrg missing from InstanceSettings() — InstanceService rejects it as unknown")
+	}
+	if def.Tier != 2 || def.Type != TypeInt || def.Category != "Triggers" {
+		t.Errorf("tier/type/category = %d/%v/%q, want 2/int/Triggers", def.Tier, def.Type, def.Category)
+	}
+	if def.Default != 100 {
+		t.Errorf("default = %v, want 100", def.Default)
+	}
+	if def.Min == nil || *def.Min != 0 {
+		t.Errorf("min = %v, want 0 (0 = unlimited)", def.Min)
+	}
+	if def.Max == nil || *def.Max < 100 {
+		t.Errorf("max = %v, want a bound >= the default", def.Max)
+	}
+	if err := Validate(def, 0); err != nil {
+		t.Errorf("0 (unlimited) must validate: %v", err)
+	}
+	if err := Validate(def, -1); err == nil {
+		t.Error("-1 must be rejected")
+	}
+	if !IsKnown("triggers.maxPerOrg") {
+		t.Error("triggers.maxPerOrg not registered in KnownKeys")
 	}
 }
 
@@ -514,9 +554,11 @@ func TestValidate_UnknownType(t *testing.T) {
 // (e.g. workspace.defaultResources.ephemeralStorage) add it here so
 // the contract is enforced.
 var resourceQuantitySettings = map[string]string{
-	"workspace.defaultResources.memory": MemoryQuantityPattern,
-	"workspace.defaultResources.cpu":    CPUQuantityPattern,
-	"workspace.defaultStorageSize":      StorageQuantityPattern,
+	"workspace.defaultResources.memory":      MemoryQuantityPattern,
+	"workspace.defaultResources.cpu":         CPUQuantityPattern,
+	"workspace.defaultResources.memoryLimit": MemoryQuantityPattern,
+	"workspace.defaultResources.cpuLimit":    CPUQuantityPattern,
+	"workspace.defaultStorageSize":           StorageQuantityPattern,
 }
 
 func TestInstanceSettings_ResourceQuantitiesHavePatterns(t *testing.T) {
@@ -679,5 +721,568 @@ func TestValidate_StorageSize_RejectsBogusValues(t *testing.T) {
 		if err := Validate(def, v); err != nil {
 			t.Errorf("Validate rejected valid storage value %q: %v", v, err)
 		}
+	}
+}
+
+// --- Key-reader walker (F1/F17: a read without a schema key) ---------------
+//
+// TestInstanceSettingReaders_AllKeysInSchema enumerates every key passed to an
+// instance-settings getter (GetBool/GetInt/GetString/GetStrings with the
+// (ctx, key) arity) in non-test Go code outside pkg/settings, and fails on any
+// key missing from InstanceSettingIndex(). InstanceService.get rejects such a
+// key at runtime ("unknown instance setting key"), so every request on that
+// path fails — the triggers.maxPerOrg 500 (F1) and the devPreview.* hard
+// disable (#946) were both this class.
+//
+// Arity is the discriminator: InstanceService getters take (ctx, key);
+// UserService getters take (ctx, userID, key); gin's Context.GetString takes
+// (key). Only 2-argument calls are instance reads.
+//
+// The key argument is resolved syntactically:
+//   - a string literal;
+//   - <settingsImport>.KeyX.Name(), via the KeyX = register(Key{"…", …})
+//     lines in registry.go;
+//   - an identifier: every assignment to it in the enclosing function, else
+//     a package-level string const/var, else — when it is a parameter of the
+//     enclosing function — the matching argument at every same-package call
+//     site of that function (name + arity match).
+//
+// Any key argument the walker cannot resolve FAILS the test (never silently
+// skipped), so a new indirection form must be taught here rather than escape
+// the check.
+func TestInstanceSettingReaders_AllKeysInSchema(t *testing.T) {
+	root := settingsRepoRoot(t)
+	reads, unresolved := walkInstanceSettingReads(t, root)
+
+	for _, u := range unresolved {
+		t.Errorf("unresolved instance-setting key argument at %s — teach walkInstanceSettingReads this form", u)
+	}
+
+	idx := InstanceSettingIndex()
+	for _, r := range reads {
+		if _, ok := idx[r.key]; !ok {
+			t.Errorf("%s reads instance setting %q, which is not in InstanceSettings() — InstanceService.get returns \"unknown instance setting key\" for it", r.pos, r.key)
+		}
+	}
+
+	// Non-vacuity: the walker must see the known reader shapes, or a broken
+	// walk (wrong root, parse filter too tight) would pass trivially.
+	seen := map[string]bool{}
+	for _, r := range reads {
+		seen[r.key] = true
+	}
+	for _, want := range []string{
+		"triggers.maxPerUser",                  // identifier assigned in-function (triggers.go checkQuota)
+		"triggers.maxPerOrg",                   // same — the F1 key
+		"workflows.maxPerOrg",                  // parameter resolved through call sites (workflows.go)
+		"mcp.allowOrgAdminServers",             // string literal (mcp_servers.go)
+		"credentials.bedrockEnabled",           // package-level const (bedrockEnabledSettingKey)
+		"workspace.maxActiveWorkspacesPerUser", // settings.KeyX.Name()
+	} {
+		if !seen[want] {
+			t.Errorf("walker did not observe a read of %q — the walk is incomplete", want)
+		}
+	}
+	if len(reads) < 30 {
+		t.Errorf("walker found only %d instance-setting reads; expected at least 30 — the walk is incomplete", len(reads))
+	}
+}
+
+// TestInstanceSettingReaders_WalkerDetectsPhantoms proves the walker resolves
+// each indirection form and reports phantom keys and unresolvable arguments,
+// on a synthetic package (so the guard is shown to bite, not just to pass).
+func TestInstanceSettingReaders_WalkerDetectsPhantoms(t *testing.T) {
+	dir := t.TempDir()
+	src := `package fixture
+
+import (
+	"context"
+
+	st "github.com/lenaxia/llmsafespaces/pkg/settings"
+)
+
+type getter interface {
+	GetInt(ctx context.Context, key string) (int, error)
+	GetBool(ctx context.Context, key string) (bool, error)
+	GetString(ctx context.Context, key string) (string, error)
+}
+
+const constKey = "phantom.const"
+
+func lit(g getter)   { g.GetBool(context.Background(), "phantom.literal") }
+func typed(g getter) { g.GetInt(context.Background(), st.KeyTriggersMaxPerUser.Name()) }
+func local(g getter, org bool) {
+	k := "triggers.maxPerUser"
+	if org {
+		k = "phantom.local"
+	}
+	g.GetInt(context.Background(), k)
+}
+func viaConst(g getter) { g.GetString(context.Background(), constKey) }
+func param(g getter, key string) { g.GetInt(context.Background(), key) }
+func callers(g getter) { param(g, "phantom.param") }
+func dynamic(g getter, m map[string]string) { g.GetInt(context.Background(), m["x"]) }
+func orphanParam(g getter, key string) { g.GetBool(context.Background(), key) }
+func userRead(u interface{ GetString(context.Context, string, string) (string, error) }) {
+	u.GetString(context.Background(), "user-1", "phantom.user.ignored")
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "fixture.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reads, unresolved := walkInstanceSettingReads(t, dir)
+
+	got := map[string]bool{}
+	for _, r := range reads {
+		got[r.key] = true
+	}
+	for _, want := range []string{"phantom.literal", "triggers.maxPerUser", "phantom.local", "phantom.const", "phantom.param"} {
+		if !got[want] {
+			t.Errorf("walker missed key %q (reads=%v)", want, reads)
+		}
+	}
+	if got["phantom.user.ignored"] {
+		t.Error("walker treated a 3-arg UserService read as an instance read")
+	}
+	if len(unresolved) != 2 {
+		t.Errorf("want 2 unresolved arguments (map index, parameter with no callers), got %d: %v", len(unresolved), unresolved)
+	}
+}
+
+type instanceSettingRead struct {
+	key string
+	pos string
+}
+
+var instanceGetterNames = map[string]bool{"GetBool": true, "GetInt": true, "GetString": true, "GetStrings": true}
+
+const settingsImportPath = "github.com/lenaxia/llmsafespaces/pkg/settings"
+
+// settingsRepoRoot returns the repository root (two levels above pkg/settings).
+func settingsRepoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil || !strings.Contains(string(data), "module github.com/lenaxia/llmsafespaces\n") {
+		t.Fatalf("%s is not the llmsafespaces repo root (go.mod: %v)", root, err)
+	}
+	return root
+}
+
+// typedKeyNames parses registry.go for `KeyX = register(Key{"name", …})` and
+// returns KeyX → name.
+func typedKeyNames(t *testing.T) map[string]string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "registry.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse registry.go: %v", err)
+	}
+	out := map[string]string{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range vs.Names {
+			if i >= len(vs.Values) {
+				break
+			}
+			call, ok := vs.Values[i].(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				continue
+			}
+			if fn, ok := call.Fun.(*ast.Ident); !ok || fn.Name != "register" {
+				continue
+			}
+			lit, ok := call.Args[0].(*ast.CompositeLit)
+			if !ok || len(lit.Elts) == 0 {
+				continue
+			}
+			if s, ok := stringLit(lit.Elts[0]); ok {
+				out[name.Name] = s
+			}
+		}
+		return true
+	})
+	if len(out) == 0 {
+		t.Fatal("no register(Key{\"…\", …}) typed keys found in registry.go")
+	}
+	return out
+}
+
+func stringLit(e ast.Expr) (string, bool) {
+	bl, ok := e.(*ast.BasicLit)
+	if !ok || bl.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(bl.Value)
+	return s, err == nil
+}
+
+type walkPkg struct {
+	fset    *token.FileSet
+	files   []*ast.File
+	consts  map[string][]ast.Expr      // package-level const/var name → value exprs
+	funcs   map[string][]*ast.FuncDecl // func/method name → decls
+	callers map[string][]*ast.CallExpr // callee name → call sites
+}
+
+// walkInstanceSettingReads walks every non-test .go file under root (skipping
+// pkg/settings itself, vendor, node_modules, testdata and dot-dirs) and
+// returns each resolved instance-setting read plus the positions of key
+// arguments it could not resolve.
+func walkInstanceSettingReads(t *testing.T, root string) ([]instanceSettingRead, []string) {
+	t.Helper()
+	typed := typedKeyNames(t)
+	selfDir := filepath.Join(root, "pkg", "settings")
+
+	pkgs := map[string]*walkPkg{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			if path == selfDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		p := pkgs[dir]
+		if p == nil {
+			p = &walkPkg{fset: token.NewFileSet(), consts: map[string][]ast.Expr{}, funcs: map[string][]*ast.FuncDecl{}, callers: map[string][]*ast.CallExpr{}}
+			pkgs[dir] = p
+		}
+		f, perr := parser.ParseFile(p.fset, path, nil, parser.SkipObjectResolution)
+		if perr != nil {
+			return fmt.Errorf("parse %s: %w", path, perr)
+		}
+		p.files = append(p.files, f)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+
+	var reads []instanceSettingRead
+	var unresolved []string
+	for _, p := range pkgs {
+		p.index()
+		for _, f := range p.files {
+			settingsAlias := importAlias(f, settingsImportPath)
+			for _, decl := range f.Decls {
+				fd, _ := decl.(*ast.FuncDecl)
+				ast.Inspect(decl, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) != 2 {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || !instanceGetterNames[sel.Sel.Name] {
+						return true
+					}
+					keys, ok := p.resolve(call.Args[1], fd, settingsAlias, typed, 0)
+					pos := relPos(root, p.fset.Position(call.Pos()))
+					if !ok {
+						unresolved = append(unresolved, pos)
+						return true
+					}
+					for _, k := range keys {
+						reads = append(reads, instanceSettingRead{key: k, pos: pos})
+					}
+					return true
+				})
+			}
+		}
+	}
+	sort.Slice(reads, func(i, j int) bool { return reads[i].pos < reads[j].pos })
+	sort.Strings(unresolved)
+	return reads, unresolved
+}
+
+func relPos(root string, p token.Position) string {
+	if rel, err := filepath.Rel(root, p.Filename); err == nil {
+		return fmt.Sprintf("%s:%d", rel, p.Line)
+	}
+	return p.String()
+}
+
+func importAlias(f *ast.File, path string) string {
+	for _, imp := range f.Imports {
+		if s, _ := strconv.Unquote(imp.Path.Value); s == path {
+			if imp.Name != nil {
+				return imp.Name.Name
+			}
+			return filepath.Base(path)
+		}
+	}
+	return ""
+}
+
+func (p *walkPkg) index() {
+	for _, f := range p.files {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.GenDecl:
+				if d.Tok != token.CONST && d.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range d.Specs {
+					vs := spec.(*ast.ValueSpec)
+					for i, n := range vs.Names {
+						if i < len(vs.Values) {
+							p.consts[n.Name] = append(p.consts[n.Name], vs.Values[i])
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				p.funcs[d.Name.Name] = append(p.funcs[d.Name.Name], d)
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fn := call.Fun.(type) {
+			case *ast.Ident:
+				p.callers[fn.Name] = append(p.callers[fn.Name], call)
+			case *ast.SelectorExpr:
+				p.callers[fn.Sel.Name] = append(p.callers[fn.Sel.Name], call)
+			}
+			return true
+		})
+	}
+}
+
+// resolve returns every string value expr can take, or ok=false when any
+// path through it is not statically resolvable.
+func (p *walkPkg) resolve(expr ast.Expr, fd *ast.FuncDecl, settingsAlias string, typed map[string]string, depth int) ([]string, bool) {
+	if depth > 4 {
+		return nil, false
+	}
+	if s, ok := stringLit(expr); ok {
+		return []string{s}, true
+	}
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return p.resolve(e.X, fd, settingsAlias, typed, depth+1)
+	case *ast.CallExpr:
+		// <settingsAlias>.KeyX.Name()
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Name" || len(e.Args) != 0 {
+			return nil, false
+		}
+		inner, ok := sel.X.(*ast.SelectorExpr)
+		if !ok {
+			return nil, false
+		}
+		pkgIdent, ok := inner.X.(*ast.Ident)
+		if !ok || settingsAlias == "" || pkgIdent.Name != settingsAlias {
+			return nil, false
+		}
+		name, ok := typed[inner.Sel.Name]
+		if !ok {
+			return nil, false
+		}
+		return []string{name}, true
+	case *ast.Ident:
+		return p.resolveIdent(e.Name, fd, settingsAlias, typed, depth)
+	}
+	return nil, false
+}
+
+func (p *walkPkg) resolveIdent(name string, fd *ast.FuncDecl, settingsAlias string, typed map[string]string, depth int) ([]string, bool) {
+	if fd != nil && fd.Body != nil {
+		// 1. Assignments inside the enclosing function.
+		var exprs []ast.Expr
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch s := n.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range s.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
+						if len(s.Rhs) == len(s.Lhs) {
+							exprs = append(exprs, s.Rhs[i])
+						} else {
+							exprs = append(exprs, nil) // multi-value assignment: unresolvable
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range s.Names {
+					if id.Name == name && i < len(s.Values) {
+						exprs = append(exprs, s.Values[i])
+					}
+				}
+			}
+			return true
+		})
+		if len(exprs) > 0 {
+			var out []string
+			for _, x := range exprs {
+				if x == nil {
+					return nil, false
+				}
+				vals, ok := p.resolve(x, fd, settingsAlias, typed, depth+1)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, vals...)
+			}
+			return out, true
+		}
+		// 2. A parameter: resolve the argument at every same-package call site.
+		if idx, ok := paramIndex(fd, name); ok {
+			arity := paramCount(fd)
+			var out []string
+			for _, call := range p.callers[fd.Name.Name] {
+				if len(call.Args) != arity {
+					continue
+				}
+				caller := p.enclosingFunc(call)
+				vals, ok := p.resolve(call.Args[idx], caller, settingsAlias, typed, depth+1)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, vals...)
+			}
+			return out, len(out) > 0
+		}
+	}
+	// 3. A package-level const/var.
+	if vals, ok := p.consts[name]; ok && len(vals) == 1 {
+		return p.resolve(vals[0], nil, settingsAlias, typed, depth+1)
+	}
+	return nil, false
+}
+
+func paramIndex(fd *ast.FuncDecl, name string) (int, bool) {
+	i := 0
+	for _, field := range fd.Type.Params.List {
+		if len(field.Names) == 0 {
+			i++
+			continue
+		}
+		for _, n := range field.Names {
+			if n.Name == name {
+				return i, true
+			}
+			i++
+		}
+	}
+	return 0, false
+}
+
+func paramCount(fd *ast.FuncDecl) int {
+	n := 0
+	for _, field := range fd.Type.Params.List {
+		if len(field.Names) == 0 {
+			n++
+		} else {
+			n += len(field.Names)
+		}
+	}
+	return n
+}
+
+func (p *walkPkg) enclosingFunc(call *ast.CallExpr) *ast.FuncDecl {
+	for _, f := range p.files {
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if ok && fd.Body != nil && fd.Pos() <= call.Pos() && call.End() <= fd.End() {
+				return fd
+			}
+		}
+	}
+	return nil
+}
+
+// TestRegistry_DefaultsMatchSchema (F17): every typed Key in KnownKeys must be
+// declared in InstanceSettings() with the same default and a section equal to
+// the key's first dotted segment. The registry had drifted (a phantom
+// rateLimiting.defaultWindow; rateLimiting.enabled false vs true;
+// auth.lockoutAttempts 0 vs 5; …), so Key.Default() lied about what
+// InstanceService.get returns for an unset key.
+func TestRegistry_DefaultsMatchSchema(t *testing.T) {
+	idx := InstanceSettingIndex()
+	for name, k := range KnownKeys {
+		def, ok := idx[name]
+		if !ok {
+			t.Errorf("registry key %q is not declared in InstanceSettings() — InstanceService rejects it", name)
+			continue
+		}
+		if !reflect.DeepEqual(k.Default(), def.Default) {
+			t.Errorf("registry default for %q = %#v, schema default = %#v", name, k.Default(), def.Default)
+		}
+		if want := strings.SplitN(name, ".", 2)[0]; k.Section() != want {
+			t.Errorf("registry section for %q = %q, want %q", name, k.Section(), want)
+		}
+	}
+	// Reverse direction: KnownKeys claims to be the complete registry, so
+	// every instance setting must have a typed key.
+	for _, def := range InstanceSettings() {
+		if !IsKnown(def.Key) {
+			t.Errorf("schema key %q has no typed Key in registry.go", def.Key)
+		}
+	}
+	if len(KnownKeys) != len(InstanceSettings()) {
+		t.Errorf("KnownKeys has %d entries, InstanceSettings() has %d", len(KnownKeys), len(InstanceSettings()))
+	}
+}
+
+// TestRegistry_NoDefaultWindowPhantom pins the removal of the registry-only
+// rateLimiting.defaultWindow key (a duplicate of rateLimiting.windowMinutes
+// with no reader).
+func TestRegistry_NoDefaultWindowPhantom(t *testing.T) {
+	if IsKnown("rateLimiting.defaultWindow") {
+		t.Error("rateLimiting.defaultWindow is still registered in KnownKeys")
+	}
+	if _, ok := InstanceSettingIndex()["rateLimiting.defaultWindow"]; ok {
+		t.Error("rateLimiting.defaultWindow must not be in the schema")
+	}
+}
+
+// TestInstanceSettings_AutoSuspendDescriptionsAreTruthful pins settings
+// audit S2 (F3, F11): the auto-suspend and TTL keys are copied into a
+// workspace at CREATE and reach existing workspaces only via the admin
+// apply-defaults action — the descriptions must say so (the old copy,
+// "Global auto-suspend", said the opposite) — and the TTL key must say it
+// deletes the workspace volume (the old "Auto-delete after suspend" did not
+// say what is deleted).
+func TestInstanceSettings_AutoSuspendDescriptionsAreTruthful(t *testing.T) {
+	idx := InstanceSettingIndex()
+	const scope = "Default for new workspaces; use Apply defaults for existing ones"
+	for _, key := range []string{
+		"workspace.autoSuspend.enabled",
+		"workspace.autoSuspend.idleTimeoutMinutes",
+		"workspace.ttlDaysAfterSuspended",
+	} {
+		def, ok := idx[key]
+		if !ok {
+			t.Fatalf("%s missing from the schema", key)
+		}
+		if !strings.Contains(def.Description, scope) {
+			t.Errorf("%s description %q must state %q", key, def.Description, scope)
+		}
+		if strings.Contains(strings.ToLower(def.Description), "global") {
+			t.Errorf("%s description %q must not claim to be global", key, def.Description)
+		}
+	}
+	ttl := idx["workspace.ttlDaysAfterSuspended"].Description
+	if !strings.Contains(ttl, "deletes the workspace volume") {
+		t.Errorf("ttlDaysAfterSuspended description %q must state it deletes the workspace volume", ttl)
+	}
+	if !strings.Contains(ttl, "board") {
+		t.Errorf("ttlDaysAfterSuspended description %q must state the pending-board-work hold", ttl)
 	}
 }

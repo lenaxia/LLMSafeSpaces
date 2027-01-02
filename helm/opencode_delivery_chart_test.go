@@ -104,6 +104,7 @@ func TestOpencodeDelivery_OneSidedHashOverrideFailsRender(t *testing.T) {
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--kube-version", testKubeVersion, "-f", valuesPath,
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	)
@@ -127,6 +128,7 @@ func TestOpencodeDelivery_OneSidedArm64OverrideFailsRender(t *testing.T) {
 `), 0o600))
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--kube-version", testKubeVersion, "-f", valuesPath,
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	)
@@ -154,6 +156,7 @@ func TestOpencodeDelivery_HashesWithoutImageFailsRender(t *testing.T) {
 
 	cmd := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--kube-version", testKubeVersion, "-f", valuesPath,
 		"--set-string", "controller.agentdDelivery.image=ghcr.io/lenaxia/llmsafespaces/agentd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	)
@@ -247,6 +250,7 @@ func TestOpencodeDelivery_DoesNotGateAgentdSidecar(t *testing.T) {
 `), 0o600))
 	out, err := exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--kube-version", testKubeVersion, "-f", p).CombinedOutput()
 	require.NoError(t, err, "agentdSidecar must not require opencodeDelivery; output: %s", out)
 
@@ -262,6 +266,7 @@ func TestOpencodeDelivery_DoesNotGateAgentdSidecar(t *testing.T) {
 `), 0o600))
 	out, err = exec.Command("helm", "template", "test-release", chartDir(t), "-n", "test-ns",
 		"--kube-version", testKubeVersion,
+		"--set", "api.config.security.allowedOrigins[0]=https://chart-test.invalid",
 		"--kube-version", testKubeVersion, "-f", p2).CombinedOutput()
 	require.NoError(t, err, "opencodeDelivery must not require agentdSidecar; output: %s", out)
 }

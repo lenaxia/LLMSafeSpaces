@@ -38,7 +38,6 @@ func writeLedger(t *testing.T, root, rel, content string) {
 func TestMergeConflictMarkersCheck_CleanTree(t *testing.T) {
 	dir := t.TempDir()
 	writeLedger(t, dir, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Added — something\n- body\n")
-	writeLedger(t, dir, "COORDINATE.md", "| row | status |\n|-----|--------|\n")
 	writeLedger(t, dir, "worklogs/0001_2026-01-01_example.md", "# Worklog\n\ntext\n")
 	rep, err := MergeConflictMarkersCheck(dir)
 	require.NoError(t, err)
@@ -48,7 +47,7 @@ func TestMergeConflictMarkersCheck_CleanTree(t *testing.T) {
 func TestMergeConflictMarkersCheck_DetectsCommittedMarkers(t *testing.T) {
 	dir := t.TempDir()
 	writeLedger(t, dir, "CHANGELOG.md", conflictFixture)
-	writeLedger(t, dir, "COORDINATE.md", conflictFixture)
+	writeLedger(t, dir, "worklogs/0003_2026-01-01_rebased.md", conflictFixture)
 	rep, err := MergeConflictMarkersCheck(dir)
 	require.NoError(t, err)
 	assert.False(t, rep.OK(), "committed conflict markers must fail")
@@ -58,7 +57,7 @@ func TestMergeConflictMarkersCheck_DetectsCommittedMarkers(t *testing.T) {
 }
 
 func TestMergeConflictMarkersCheck_MissingLedgersAreNotAnError(t *testing.T) {
-	dir := t.TempDir() // no CHANGELOG, no COORDINATE, no worklogs/
+	dir := t.TempDir() // no CHANGELOG, no worklogs/
 	rep, err := MergeConflictMarkersCheck(dir)
 	require.NoError(t, err)
 	assert.True(t, rep.OK(), "a fresh tree without ledgers is not a violation")
@@ -93,7 +92,7 @@ func TestMergeConflictMarkersCheck_SetextUnderlineIsNotAViolation(t *testing.T) 
 
 func TestMergeConflictMarkersCheck_OrphanCloseStillFlagged(t *testing.T) {
 	dir := t.TempDir()
-	writeLedger(t, dir, "COORDINATE.md", "| row |\n>>>>>>> dc76861ba\n")
+	writeLedger(t, dir, "worklogs/0004_2026-01-01_orphan.md", "text\n>>>>>>> dc76861ba\n")
 	rep, err := MergeConflictMarkersCheck(dir)
 	require.NoError(t, err)
 	assert.False(t, rep.OK(), "a close marker without its open is still a committed marker")

@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/sharedmode"
 )
 
 // defaultSessionSubscriptionsPath is the PVC-backed registry file
@@ -185,7 +186,7 @@ func newSessionSubscriptionStoreWithLegacy(path, legacyPath string) *sessionSubs
 	// The PVC dir exists by boot (platform-init / platform-dirs, the
 	// seq cursor's openSeqCursor precedent); best-effort ensure keeps
 	// the first persist from ENOENT on a dev box or a staging chart.
-	_ = os.MkdirAll(filepath.Dir(path), 0o750)
+	_ = sharedmode.MkdirAll(filepath.Dir(path))
 	s := &sessionSubscriptionStore{
 		path:    path,
 		latches: map[string]*sessionLatch{},
@@ -594,7 +595,7 @@ func (s *sessionSubscriptionStore) persistLocked() error {
 		return err
 	}
 	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := sharedmode.OpenFresh(tmp, os.O_WRONLY)
 	if err != nil {
 		return err
 	}

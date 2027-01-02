@@ -158,6 +158,7 @@ func main() {
 	failures += runChangelogDuplicateHeadings(root)
 	failures += runChangelogDuplicateHeaders(root)
 	failures += runHarnessBehaviorCoverage(root)
+	failures += runAuthzMatrix(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -523,7 +524,7 @@ func runGinSetMode(root string) int {
 }
 
 // runMergeConflictMarkers fails when a shared ledger (CHANGELOG.md,
-// COORDINATE.md, worklogs/*.md) still carries an unresolved git
+// worklogs/*.md) still carries an unresolved git
 // merge-conflict marker outside a fenced code block. The failure mode
 // is proven: the botched single-commit rewrite of PR #2320 shipped
 // literal markers to main on 2026-12-14 — docs-only corruption every
@@ -732,6 +733,28 @@ func runHarnessBehaviorCoverage(root string) int {
 	}
 	if !rep.OK() {
 		fmt.Fprintf(os.Stderr, "FAIL  harness-behavior coverage gate:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    " + rep.String())
+	return 0
+}
+
+// runAuthzMatrix is the route × role × scope authorization-matrix
+// coverage gate (coverage audit S5; the #2562 class): every mutating
+// route registered in api/internal/server/router.go must have a row in
+// api/internal/server/testdata/authz_matrix.tsv naming its authorization
+// class — the row is what api/internal/server/authz_matrix_test.go turns
+// into executed actor × target cells. A new route without a row, a
+// stale row, or a malformed row fails here, pre-commit. See
+// pkg/repolint/authz_matrix.go.
+func runAuthzMatrix(root string) int {
+	rep, err := repolint.AuthzMatrixCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  authz matrix gate: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  authz matrix gate:\n%s", rep.String())
 		return 1
 	}
 	fmt.Println("ok    " + rep.String())

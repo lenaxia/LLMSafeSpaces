@@ -326,7 +326,7 @@ func TestCreateOpencodeSession_SuccessRegistersAtMint(t *testing.T) {
 	t.Setenv("WORKSPACE_ID", "ws-dispatch")
 	store := withShortIDStore(t)
 
-	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword)
+	id, code, detail := createOpencodeSession(context.Background(), mcpTestPassword, "")
 	require.Equal(t, "ses_created_1", id, "the parsed session ID")
 	require.Empty(t, code)
 	require.Empty(t, detail)

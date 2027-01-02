@@ -87,8 +87,9 @@ type DatabaseService interface {
 	CheckResourceOwnership(ctx context.Context, userID, resourceType, resourceID string) (bool, error)
 	ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 	// CountTopLevelSessions is the top-level quota's count source:
-	// every non-deleted TOP-LEVEL index row (parent_session_id IS NULL
-	// — the children/workers ride their own caps) — active AND
+	// every non-deleted TOP-LEVEL index row of the user's own sessions
+	// (parent_session_id IS NULL and no worker/routine/workflow origin
+	// mark — those classes ride their own caps, S8) — active AND
 	// archived counted, the user's explicit delete excluded. Same WHERE
 	// shape as ListSessionIndex minus the payload.
 	CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error)
@@ -111,10 +112,21 @@ type DatabaseService interface {
 	ResolveStaleSessionAlerts(ctx context.Context, workspaceID string, before time.Time) (int64, error)
 	DeleteSessionIndex(ctx context.Context, workspaceID string) error
 	DeleteSessionTree(ctx context.Context, workspaceID, sessionID string) error
-	// MarkSessionIndexDeleted is the #1882 durable death mark (the
-	// session's row + descendants) — the read-path filter's signal,
-	// written before the row delete in every delete-effects tail.
-	MarkSessionIndexDeleted(ctx context.Context, workspaceID, sessionID string) error
+	// TombstoneSessionTree is the S4 delete commit point: durable
+	// session_tombstones rows for the session + descendants and the
+	// removal of their index rows, in one transaction. Returns the
+	// tombstoned ids.
+	TombstoneSessionTree(ctx context.Context, workspaceID, sessionID string) ([]string, error)
+	// TombstoneSessionRow is the registry's Reap commit point (ID1): the
+	// durable tombstone for exactly one session and the removal of its
+	// row, in one statement (no descendant walk).
+	TombstoneSessionRow(ctx context.Context, workspaceID, sessionID string) error
+	// CleanTombstonedSessionRows hard-cleans the workspace's tombstoned
+	// or death-marked index rows (the reconcile pass's S4 step).
+	CleanTombstonedSessionRows(ctx context.Context, workspaceID string) (int64, error)
+	// The session observation legs are UPDATE-ONLY (ID1): they never
+	// birth a row. An unknown id answers types.ErrSessionUnknown, a
+	// tombstoned id types.ErrSessionTombstoned.
 	UpsertSessionMessage(ctx context.Context, workspaceID, sessionID string, at time.Time) error
 	UpsertSessionTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	UpsertSessionMessageCount(ctx context.Context, workspaceID, sessionID string, count int) error
@@ -132,12 +144,17 @@ type DatabaseService interface {
 	// absent OR ambiguous — names are caller-owned).
 	FindWorkspaceIDByPhrase(ctx context.Context, phrase string) (string, error)
 	FindWorkspaceIDByName(ctx context.Context, userID, name string) (string, error)
-	// EnsureSessionRegistered is design 0066's single registration seam:
-	// mint-and-persist the short id (retrying on (workspace_id,
-	// short_id) uniqueness violation), or return the surviving row's
-	// existing short id — the one DB write path that can create a
-	// short id. All other surfaces read or replicate.
-	EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID, harnessType string) (string, error)
+	// EnsureSessionRegistered is design 0066's single registration seam
+	// and the registry's ONE row birth (ID1): mint-and-persist the short
+	// id (retrying on (workspace_id, short_id) uniqueness violation) with
+	// the birth's parent in the same statement, or return the surviving
+	// row's existing short id. Called only by the registry's Create
+	// (sessionindex), which demands existence evidence first.
+	EnsureSessionRegistered(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
+	// EnsureSessionPhrase is the update-only phrase read (ID1): the short
+	// id of an existing untombstoned row (filling a NULL one in place);
+	// never inserts. types.ErrSessionUnknown / ErrSessionTombstoned.
+	EnsureSessionPhrase(ctx context.Context, workspaceID, sessionID string) (string, error)
 	// FindSessionByShortID resolves a case-insensitive short id to the
 	// canonical harness session id within one workspace ("" when absent).
 	FindSessionByShortID(ctx context.Context, workspaceID, shortID string) (string, error)
@@ -208,6 +225,12 @@ type WorkspaceService interface {
 	SuspendWorkspace(ctx context.Context, userID, workspaceID string) error
 	RestartWorkspace(ctx context.Context, userID, workspaceID string) error
 	RefreshWorkspaceCompute(ctx context.Context, userID, workspaceID string) (*types.RefreshWorkspaceResult, error)
+	// GetWorkspaceResources / UpdateWorkspaceResources are GET/PATCH
+	// /workspaces/:id/resources (explicit workspace limits): the
+	// per-workspace guaranteed + maximum CPU/memory, bounded by the
+	// cluster caps, applied on the next pod rebuild, audit-logged.
+	GetWorkspaceResources(ctx context.Context, userID, workspaceID string) (*types.WorkspaceResourcesResult, error)
+	UpdateWorkspaceResources(ctx context.Context, userID, workspaceID string, req types.UpdateWorkspaceResourcesRequest) (*types.WorkspaceResourcesResult, error)
 	GetWorkspaceStatus(ctx context.Context, userID, workspaceID string) (*types.WorkspaceStatusResult, error)
 	ActivateWorkspace(ctx context.Context, userID, workspaceID string) (*types.ActivateWorkspaceResponse, error)
 	// EnsureSession's harness param is the bind-once first-session
@@ -235,12 +258,36 @@ type SessionIndexService interface {
 	RecordMessage(workspaceID, sessionID, title string, at time.Time)
 	ListByWorkspace(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 	DeleteByWorkspace(ctx context.Context, workspaceID string) error
-	DeleteSession(ctx context.Context, workspaceID, sessionID string) error
-	// MarkSessionDeleted stamps the #1882 durable death mark on the
-	// session's index row (+ descendants) — the belt-and-braces that
-	// keeps a lingering row out of ListSessionIndex even when the row
-	// delete itself fails.
-	MarkSessionDeleted(ctx context.Context, workspaceID, sessionID string) error
+	// Create is the registry's one row birth (session anti-entropy ID1):
+	// existence-checked (birth.Evidence is required —
+	// types.ErrNoExistenceEvidence otherwise), tombstone-gated in the
+	// birth statement (types.ErrSessionTombstoned), with the parent link
+	// written at birth. Returns the short id.
+	Create(ctx context.Context, workspaceID, sessionID string, birth types.SessionBirth) (string, error)
+	// Observe is the registry's update-only identity read (ID1): the
+	// short id of an existing row, never a new one. An unknown id is
+	// queued for the adopter (a by-id harness probe, then Create) and
+	// answers ""; a tombstoned id answers "".
+	Observe(ctx context.Context, workspaceID, sessionID string) string
+	// Reap is the reconciler's state transition for a session whose
+	// by-id probe answered definitively gone (ID1): the durable tombstone
+	// for that one session and the removal of its row, then the
+	// register-LRU eviction. Every confirmed harness death the
+	// reconciler acts on leaves a tombstone.
+	Reap(ctx context.Context, workspaceID, sessionID string) error
+	// TombstoneSession is the S4 delete commit point: durable
+	// session_tombstones rows for the session (+ descendants) and the
+	// removal of their index rows in one transaction, then the
+	// register-LRU eviction. nil means the tombstone is durable; every
+	// row-creating writer refuses a tombstoned id from then on.
+	TombstoneSession(ctx context.Context, workspaceID, sessionID string) error
+	// CleanTombstoned hard-cleans the workspace's tombstoned (and legacy
+	// death-marked) index rows — the reconcile pass's S4 step.
+	CleanTombstoned(ctx context.Context, workspaceID string) (int64, error)
+	// The field writers below are the registry's update-only Observe
+	// legs (ID1): an unknown id writes nothing, answers
+	// types.ErrSessionUnknown and is queued for the adopter; a
+	// tombstoned id answers types.ErrSessionTombstoned.
 	UpsertTitle(ctx context.Context, workspaceID, sessionID, title string) error
 	// RebuildMessageCount sets a session's count ABSOLUTELY from the
 	// harness-walked ground truth (#1481) — the reconcile repair for the
@@ -253,17 +300,13 @@ type SessionIndexService interface {
 	IsArchived(ctx context.Context, workspaceID, sessionID string) (bool, error)
 	// CountTopLevelSessions is the top-level quota's count source (the
 	// owner's 2026-12-21 ruling): the workspace's TOP-LEVEL session
-	// rows (parent_session_id IS NULL — the children/workers ride their
-	// own caps) — active AND archived counted (the archive is a state,
+	// rows (parent_session_id IS NULL and no worker/routine/workflow
+	// origin mark — the children, workers and routines ride their own
+	// caps, S8) — active AND archived counted (the archive is a state,
 	// not a deletion; archiving never frees capacity), user-deleted
 	// excluded (the delete is the explicit "gone"). The creation gate
 	// refuses at 75; freeing room means deleting sessions.
 	CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error)
-	// Register is the registration seam's service wrapper (design
-	// 0066): idempotent mint-and-persist behind a known-registered LRU
-	// so the hot per-message path stays registration-free after first
-	// sight. Returns the short id ("" when the seam is degraded).
-	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
 	// ResolveShortID is the READ-ONLY seam (#1817 piece 3): returns the
 	// registered short id WITHOUT minting (LRU-only, no DB write) — the
 	// delete tail uses it so the `deleted` clear does not resurrect a
@@ -272,6 +315,24 @@ type SessionIndexService interface {
 	ResolveShortID(workspaceID, sessionID string) string
 	Start() error
 	Stop() error
+}
+
+// SessionOrphanStore is the kept-for-operator bookkeeping (session
+// anti-entropy S5): history-bearing index rows whose session the
+// reconcile pass's by-ID probe confirmed gone. Optional: a session
+// index without it keeps the pre-S5 behavior (kept rows counted,
+// never listed). Every method is keyed by the harness session id.
+type SessionOrphanStore interface {
+	// ListSessionOrphanState returns the rows that carry any orphan
+	// bookkeeping (confirmations > 0 or orphaned).
+	ListSessionOrphanState(ctx context.Context, workspaceID string) (map[string]types.SessionOrphanState, error)
+	// RecordSessionOrphanConfirmation counts one definitive not-found
+	// verdict; at threshold the row is orphaned (the return value).
+	RecordSessionOrphanConfirmation(ctx context.Context, workspaceID, sessionID string, threshold int) (bool, error)
+	// ClearSessionOrphan resets the bookkeeping (the session was seen live).
+	ClearSessionOrphan(ctx context.Context, workspaceID, sessionID string) error
+	// ListOrphanedSessions returns the orphaned rows (oldest first).
+	ListOrphanedSessions(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
 }
 
 // SessionAlertsService persists D6 (#998) escalations so hung-session

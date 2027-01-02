@@ -332,7 +332,7 @@ func TestResolveBedrockInvokeModelIDs_FallsBackWhenUnset(t *testing.T) {
 // bracket-and-quote-mangled garbage IDs. json.Unmarshal of this string
 // would have succeeded before this fix; comma-splitting it instead
 // yields literal entries like `["us.anthropic.claude-sonnet-5-5"` —
-// every one of which fails isBedrockModelID-shape expectations and
+// every one of which fails secrets.IsBedrockModelID-shape expectations and
 // would silently seed a broken credential, so this must fall back, not
 // just avoid crashing.
 func TestResolveBedrockInvokeModelIDs_FallsBackOnJSONArray(t *testing.T) {
@@ -391,6 +391,70 @@ func TestEnsureBedrockCredential_UsesDynamicModelIDs(t *testing.T) {
 			"not the hardcoded secrets.BedrockInvokeModelIDs, when the env var is set")
 	require.Len(t, pd.Models, 1)
 	assert.Equal(t, "us.anthropic.claude-haiku-5-5", pd.Models[0].ID)
+}
+
+// cdkBedrockInvokeModelIDsValue is the exact BEDROCK_INVOKE_MODEL_IDS
+// ConfigMap value llmsafespaces-aws-cdk PR #25 emits (pinned there in
+// test/stacks.test.ts). Cross-repo, no automated pin: if the CDK value
+// changes, update this literal AND secrets.BedrockInvokeModelIDs.
+const cdkBedrockInvokeModelIDsValue = "us.anthropic.claude-sonnet-5-5,us.anthropic.claude-sonnet-5-6,us.anthropic.claude-opus-5-5,us.anthropic.claude-haiku-5-5,us.openai.gpt-6.2-sol,us.openai.gpt-6.3-astra,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-sonnet-5-6,global.anthropic.claude-opus-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-fable-5-2,global.openai.gpt-6.2-sol,global.openai.gpt-6.3-astra"
+
+// TestResolveBedrockInvokeModelIDs_CDKValue_MatchesFallback pins the
+// two halves of the "two allowlists" lockstep together: the CDK-emitted
+// env value (mixed-vendor, dotted OpenAI model segments) parses to
+// EXACTLY the hardcoded fallback, so a cluster with and without the
+// ConfigMap key seeds the same Bedrock model set.
+func TestResolveBedrockInvokeModelIDs_CDKValue_MatchesFallback(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", cdkBedrockInvokeModelIDsValue)
+	logger, _ := logger.NewObserved()
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, resolveBedrockInvokeModelIDs(logger),
+		"the CDK ConfigMap value and the hardcoded fallback must stay in lockstep")
+}
+
+// TestEnsureBedrockCredential_OpenAIProfiles_SeedValidCredential is the
+// end-to-end seed path for the OpenAI-on-Bedrock profiles: the
+// mixed-vendor env value reaches the encrypted plaintext verbatim and
+// the result passes LLMProviderData.Validate (materialize would
+// otherwise skip the whole credential).
+func TestEnsureBedrockCredential_OpenAIProfiles_SeedValidCredential(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "global.openai.gpt-6.2-sol,us.openai.gpt-6.3-astra,global.anthropic.claude-fable-5-2")
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{value: true}
+	kek := make([]byte, 32)
+	for i := range kek {
+		kek[i] = byte(i + 1)
+	}
+	prov, err := secrets.NewStaticKeyProvider(kek)
+	require.NoError(t, err)
+	logger, _ := logger.NewObserved()
+
+	require.NoError(t, ensureBedrockCredential(context.Background(), seeder, settingsSvc, prov, logger))
+	plain, err := prov.Decrypt(context.Background(), seeder.upserted)
+	require.NoError(t, err)
+	var pd secrets.LLMProviderData
+	require.NoError(t, json.Unmarshal(plain, &pd))
+	require.NoError(t, pd.Validate())
+	want := []string{"global.openai.gpt-6.2-sol", "us.openai.gpt-6.3-astra", "global.anthropic.claude-fable-5-2"}
+	assert.Equal(t, want, pd.ModelAllowlist)
+	got := make([]string, len(pd.Models))
+	for i, m := range pd.Models {
+		got[i] = m.ID
+		spec, declared := secrets.LookupBedrockModelSpec(m.ID)
+		if !declared {
+			assert.Empty(t, m.Label, "%s: an ID the platform table does not declare gets no guessed label", m.ID)
+			assert.Zero(t, m.ContextLimit, "%s: no guessed limit", m.ID)
+			continue
+		}
+		// tsk-gilded-harvest-notices: the declared name/limits ride the
+		// seed (a bare ID reaches pi as a 128k default window).
+		assert.Equal(t, spec.Name, m.Label, m.ID)
+		assert.Equal(t, spec.ContextLimit, m.ContextLimit, m.ID)
+		assert.Equal(t, spec.OutputLimit, m.OutputLimit, m.ID)
+	}
+	assert.Equal(t, want, got)
+	for _, id := range pd.ModelAllowlist {
+		assert.True(t, secrets.IsBedrockModelID(id), "%q must classify as a Bedrock ID", id)
+	}
 }
 
 // TestEnsureBedrockCredential_SettingsReadError_Propagates ensures a

@@ -1,0 +1,16 @@
+# spec/tla/timeouts.tsv — per-config wall-clock budgets for spec/tla/run-tlc-lane.sh.
+#
+# Every MC_*.cfg / NEG_*.cfg run is killed (`timeout`, TLC rc 124, lane RED) when it
+# exceeds its budget. A config WITHOUT a row here runs under the default budget,
+# TLA_MODEL_TIMEOUT_SECS (600 s). A row overrides that default for one config.
+#
+# A budget is a wall-clock guard, not a semantic bound: the state-space checks
+# (models.tsv distinct / max_distinct / max_prunes) are unchanged by it. Raising a
+# budget is a deliberate, reviewed diff. The CI job's own timeout-minutes
+# (.github/workflows/tla-model-checking.yml) must cover the largest budget plus the
+# rest of the lane (pinned by TestTimeoutsTSV_JobTimeoutCoversLargestBudget).
+#
+# Columns (whitespace-separated): config  timeout_secs
+#
+# config            timeout_secs
+MC_SprintBoard      1800

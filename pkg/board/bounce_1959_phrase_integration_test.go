@@ -98,6 +98,7 @@ func (s *BoardSuite) TestBounce1959Phrase_EvidenceAndDeliveryReceiveRawID() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 
 	s.Require().Len(evidence.seen, 1, "the evidence consult must run exactly once")
 	s.Require().Equal(rawImpl, evidence.seen[0],
@@ -144,6 +145,7 @@ func (s *BoardSuite) TestBounce1959Phrase_UnresolvablePhraseFallsBack() {
 	}, "")
 	s.Require().NoError(err)
 	s.Require().True(v.Applied)
+	s.reclaimRequeued(svc, ws, task)
 
 	s.Require().Empty(redispatch.to, "an unresolvable phrase is never messaged")
 	s.Require().Len(spawner.claims, spawnsBefore+1, "the honest zero drives the fresh-worker fallback")

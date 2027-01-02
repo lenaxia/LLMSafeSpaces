@@ -1285,9 +1285,23 @@ func openCodeProviderFromEntry(e agent.ProviderEntry) *opencodeProvider {
 		// could mistake "" for a real, if-empty, credential field;
 		// omitting the key entirely matches "nothing to render" the
 		// same way AuthStoreDelivered's skip does for the zen kind).
-		return &opencodeProvider{
+		//
+		// The model map below still renders (formatConfig parity —
+		// TestApply_IRSABedrock_ByteParityWithFormatter): until
+		// 2026-12-27 this branch returned region-only and dropped the
+		// seeded credential's models, so a runtime re-render lost the
+		// boot render's model list and opencode fell back to its own
+		// catalog to know e.g. global.openai.gpt-6.2-sol exists. The
+		// render is vendor-neutral by construction: no npm override
+		// (BaseURL is always empty here, so the built-in
+		// @ai-sdk/amazon-bedrock package serves every Bedrock vendor)
+		// and no per-model options beyond the declared name/limit/
+		// attachment — nothing Anthropic-only is ever emitted.
+		op := &opencodeProvider{
 			Options: opencodeOptions{Region: e.Region},
 		}
+		op.Models = openCodeModelsFromEntry(e.Models)
+		return op
 	}
 
 	op := &opencodeProvider{
@@ -1307,38 +1321,48 @@ func openCodeProviderFromEntry(e agent.ProviderEntry) *opencodeProvider {
 		op.NPM = "@ai-sdk/openai-compatible"
 	}
 
-	if len(e.Models) > 0 {
-		op.Models = make(map[string]*opencodeModel, len(e.Models))
-		for _, m := range e.Models {
-			om := &opencodeModel{}
-			if m.Name != "" {
-				om.Name = m.Name
-			}
-			// Credential-declared attachment capability (probe-verified
-			// 2026-10-05): opencode's schema accepts a per-model
-			// `attachment` boolean and surfaces it in
-			// /config/providers capabilities.attachment. nil stays
-			// omitted — undeclared is a valid state (opencode's own
-			// catalog decides for models it knows).
-			if m.Attachment != nil {
-				om.Attachment = m.Attachment
-			}
-			// opencode's published JSON Schema requires BOTH context and
-			// output when `limit` is present (required: ["context", "output"],
-			// additionalProperties: false). Emitting a partial block makes
-			// opencode reject the entire config with SchemaError, so we omit
-			// the whole block when either value is missing. Re-validate against
-			// https://opencode.ai/config.json before relaxing this rule.
-			if m.ContextLimit > 0 && m.OutputLimit > 0 {
-				om.Limit = &opencodeModelLimit{
-					Context: m.ContextLimit,
-					Output:  m.OutputLimit,
-				}
-			}
-			op.Models[m.ID] = om
-		}
-	}
+	op.Models = openCodeModelsFromEntry(e.Models)
 	return op
+}
+
+// openCodeModelsFromEntry renders a ProviderEntry's declared model list
+// into the opencode provider's models map (nil when none are declared,
+// so the key is omitted). Shared by the IRSA and key-backed branches of
+// openCodeProviderFromEntry; mirrors formatConfig's per-model render.
+func openCodeModelsFromEntry(models []agent.ProviderModelEntry) map[string]*opencodeModel {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make(map[string]*opencodeModel, len(models))
+	for _, m := range models {
+		om := &opencodeModel{}
+		if m.Name != "" {
+			om.Name = m.Name
+		}
+		// Credential-declared attachment capability (probe-verified
+		// 2026-10-05): opencode's schema accepts a per-model
+		// `attachment` boolean and surfaces it in
+		// /config/providers capabilities.attachment. nil stays
+		// omitted — undeclared is a valid state (opencode's own
+		// catalog decides for models it knows).
+		if m.Attachment != nil {
+			om.Attachment = m.Attachment
+		}
+		// opencode's published JSON Schema requires BOTH context and
+		// output when `limit` is present (required: ["context", "output"],
+		// additionalProperties: false). Emitting a partial block makes
+		// opencode reject the entire config with SchemaError, so we omit
+		// the whole block when either value is missing. Re-validate against
+		// https://opencode.ai/config.json before relaxing this rule.
+		if m.ContextLimit > 0 && m.OutputLimit > 0 {
+			om.Limit = &opencodeModelLimit{
+				Context: m.ContextLimit,
+				Output:  m.OutputLimit,
+			}
+		}
+		out[m.ID] = om
+	}
+	return out
 }
 
 // relayModelsFromAgent converts the agent-layer RelayModel slice to the

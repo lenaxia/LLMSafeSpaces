@@ -487,6 +487,7 @@ func TestAdmissionCanary_E2E_SlowHeaders_RestartRequestedWithSessionID(t *testin
 	installWedgeFire(t, w, proc, tracker, restartLog)
 
 	sup := newTurnResumeSupervisorWithWatch(c, w)
+	sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	// Three interrupted-turn events on ses_a (the shared fixtures'
 	// session): each fires a resume → ResumeTurn POST → hung headers →
@@ -524,6 +525,7 @@ func TestAdmissionCanary_E2E_SlowBodyAdmissions_NeverRestart(t *testing.T) {
 	w := freshWatch()
 	installWedgeFire(t, w, proc, newSessionStatusTracker(), newAgentRestartLog())
 	sup := newTurnResumeSupervisorWithWatch(c, w)
+	sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	// Far more resume attempts than the threshold — a slow BODY is a
 	// successful admission (ResumeTurn returns nil), so nothing ever
@@ -547,6 +549,7 @@ func TestAdmissionCanary_E2E_ProviderRefusals_NeverRestart(t *testing.T) {
 	w := freshWatch()
 	installWedgeFire(t, w, proc, newSessionStatusTracker(), newAgentRestartLog())
 	sup := newTurnResumeSupervisorWithWatch(c, w)
+	sup.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	for i := 0; i < 6; i++ {
 		turnEventFeed(t, sup, evCut1732)
@@ -733,6 +736,7 @@ func Test1732_TurnResume_RepeatedAdmissionTimeout_EscalatesToErrorAndSuspectCoun
 	p := &fakeResumePrompter{err: &errAdmissionTimeout{sessionID: "ses_a", cause: errors.New("hang")}}
 	w := freshWatch()
 	s := newTurnResumeSupervisorWithWatch(p, w)
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	turnEventFeed(t, s, evUserMsg1732, evCut1732) // failure #1 → WARN
 	turnEventFeed(t, s, evCut1732)                // failure #2 → ERROR + suspect
@@ -767,6 +771,7 @@ func Test1732_TurnResume_FirstAdmissionTimeout_StaysWarnNoSuspect(t *testing.T) 
 
 	p := &fakeResumePrompter{err: &errAdmissionTimeout{sessionID: "ses_a", cause: errors.New("hang")}}
 	s := newTurnResumeSupervisorWithWatch(p, freshWatch())
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	turnEventFeed(t, s, evUserMsg1732, evCut1732) // the FIRST timeout failure
 
@@ -788,6 +793,7 @@ func Test1732_TurnResume_NonTimeoutFailures_NeverDeclareSuspect(t *testing.T) {
 	// wedge class.
 	p := &fakeResumePrompter{err: fmt.Errorf("POST /session/ses_a/message returned 401: refused")}
 	s := newTurnResumeSupervisorWithWatch(p, freshWatch())
+	s.credResolver = &fakeCredentialResolver{failUntil: 0} // always-ready fake (PR #2533 review round 1 finding)
 
 	for i := 0; i < 5; i++ {
 		turnEventFeed(t, s, evCut1732)

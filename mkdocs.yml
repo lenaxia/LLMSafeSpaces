@@ -108,8 +108,10 @@ nav:
       - Installation: operator/installation.md
       - Configuration: operator/configuration.md
       - Storage: operator/storage.md
+      - Workspace Sizing (CPU/Memory): operator/workspace-sizing.md
       - Networking: operator/networking.md
       - Security Hardening: operator/security.md
+      - Tool-call Network Audit: operator/tool-network-audit.md
       - Runtime Environments: operator/runtime-environments.md
       - Multi-tenant Isolation: operator/multi-tenant.md
       - OIDC SSO: operator/oidc-sso.md
@@ -140,6 +142,7 @@ nav:
       - Testing: contributing/testing.md
       - Worklogs: contributing/worklogs.md
       - Docs Maintenance: contributing/docs-maintenance.md
+      - Self-hosted CI Runners: ci/self-hosted-runners.md
   - Reference:
       - Helm Values: reference/helm-values.md
       - CRDs: reference/crds.md
