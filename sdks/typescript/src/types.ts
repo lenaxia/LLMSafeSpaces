@@ -851,6 +851,14 @@ export interface BoardLifecycleRequest {
   requestId?: string;
 }
 
+/** The story resume body: `rerun` is the explicit re-run lever — a story
+ * whose recorded PR is already merged refuses 409 `already_merged` (or
+ * 409 `merge_state_unknown` when its merge state cannot be read) and
+ * stays paused unless `rerun` is true. */
+export interface BoardResumeRequest extends BoardLifecycleRequest {
+  rerun?: boolean;
+}
+
 /** #1747: the delete result — orphaned dependents listed; every removal
  * keeps a full snapshot in the audit log. */
 export interface BoardDeleteResult {

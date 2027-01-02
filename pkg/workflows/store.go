@@ -793,6 +793,43 @@ func (s *Store) HasInFlightRun(ctx context.Context, workflowID string) (bool, er
 	return exists, err
 }
 
+// HeartbeatWorkflowRun refreshes a running run's updated_at — the liveness
+// lease the executing replica holds (audit L4). Returns false when the run
+// is no longer running (canceled via the API, or recovered as orphaned by
+// FailStaleRunningRuns): the executor should stop driving it.
+func (s *Store) HeartbeatWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET updated_at = now() WHERE id = $1 AND status = 'running'
+	`, runID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// FailStaleRunningRuns is the orphaned-run recovery sweep (audit L4): runs
+// are driven in-process by the replica that claimed them, and a replica
+// that dies mid-run (OOM, rollout) leaves its rows `running` forever —
+// blocking the workflow behind the single-in-flight index. Every running
+// row whose heartbeat (updated_at) is older than staleAfter is failed with
+// error_code api_restart (design epic-64 edge case 11) and returned so the
+// caller can mirror the outcome onto each run's fire. The status guard
+// makes the sweep safe against a run that finishes concurrently.
+func (s *Store) FailStaleRunningRuns(ctx context.Context, staleAfter time.Duration, errMsg json.RawMessage) ([]*WorkflowRunRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE workflow_runs
+		SET status = 'failed', error_code = 'api_restart', error = $2,
+		    finished_at = COALESCE(finished_at, now()), updated_at = now()
+		WHERE status = 'running' AND updated_at < now() - make_interval(secs => $1)
+		RETURNING id, workflow_id, spec_snapshot, input, output, status, error_code, error, trigger_id, trigger_fire_id, workspace_id, started_at, finished_at, created_at, updated_at
+	`, staleAfter.Seconds(), nullableJSON(errMsg))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkflowRunRows(rows)
+}
+
 // GetWorkflowPolicy returns the on_missing_workspace policy + owner for a workflow.
 // Used by the engine to decide whether to create a workspace on missing (Epic 64).
 func (s *Store) GetWorkflowPolicy(ctx context.Context, workflowID string) (onMissing, ownerType, ownerID string, err error) {
