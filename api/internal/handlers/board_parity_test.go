@@ -1655,10 +1655,11 @@ func TestBoardParity_RequestSchemaParity(t *testing.T) {
 
 	t.Run("task request DTOs", func(t *testing.T) {
 		// The handler struct is SHARED between the create and update
-		// sites; the spec splits it — setCriteriaMet is update-only
-		// (the #1837 check-off), dependsOn is create-only (#1747).
+		// sites; the spec splits it — setCriteriaMet and forgiveStrike
+		// are update-only (the #1837 check-off; tsk-fuzzy-rodeo-pricks),
+		// dependsOn is create-only (#1747).
 		dto := boardDTOJSONNames(t, boardTaskRequest{})
-		createWant := slices.DeleteFunc(slices.Clone(dto), func(k string) bool { return k == "setCriteriaMet" })
+		createWant := slices.DeleteFunc(slices.Clone(dto), func(k string) bool { return k == "setCriteriaMet" || k == "forgiveStrike" })
 		assert.ElementsMatch(t, createWant, slices.Collect(maps.Keys(spec["BoardTaskCreateRequest"])),
 			"boardTaskRequest minus the update-only key and BoardTaskCreateRequest must carry the same wire keys")
 		updateWant := slices.DeleteFunc(slices.Clone(dto), func(k string) bool { return k == "dependsOn" })

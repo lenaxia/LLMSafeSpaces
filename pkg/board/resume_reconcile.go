@@ -449,14 +449,22 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
 		}
-		noStrike := answered || waiting
+		// tsk-fuzzy-rodeo-pricks: a paused row never gains a strike
+		// (paused_lapse.go) — the release lands, the count stays.
+		paused, err := pausedEffectiveByIDTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		noStrike := answered || waiting || paused
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
+				`+pausedKeepImplementerSQL("$8")+`,
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$4")+`, `+answeredFailureCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
-				cooldown_until=now()+make_interval(secs=>$3::float8)
+				cooldown_until=(CASE WHEN $8::bool THEN cooldown_until ELSE now()+make_interval(secs=>$3::float8) END)
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token=$5 AND assignee_session=$2
@@ -472,7 +480,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			                        AND (si.session_id = tasks.assignee_session
 			                             OR lower(si.short_id) = lower(tasks.assignee_session))))`,
 			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike,
-			v.token, v.episode, grace.Seconds())
+			v.token, v.episode, grace.Seconds(), paused)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return applied, resumed, err
@@ -495,6 +503,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			"mint_age_seconds":    int64(v.mintAge().Seconds()),
 			"failure_count":       failuresAfter,
 			"verdict_answered":    answered,
+			"paused":              paused,
 			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
 		// the reaped worker's typed answer keys on it (claim_reaped.go)
 		payload[claimTokenFingerprintKey] = claimTokenFingerprint(v.token)
@@ -516,9 +525,7 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		staleLeaseReaps.Inc()
-		if answered {
-			verdictAnsweredReleases.Inc()
-		}
+		countNoStrikeRelease(answered, paused)
 		if waiting && !answered {
 			slog.WarnContext(ctx, "board: stale lease released without a strike — "+sessionLostWhileWaitingReason(waitReason),
 				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,

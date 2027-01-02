@@ -725,7 +725,10 @@ type boardTaskRequest struct {
 	// DependsOn (create only, #1747): prerequisite task refs (tsk-… or
 	// UUID); the edges are added in the create's own transaction.
 	DependsOn []string `json:"dependsOn"`
-	RequestID string   `json:"requestId"`
+	// ForgiveStrike (update only, manager-only, rides alone —
+	// tsk-fuzzy-rodeo-pricks): forgive ONE recorded strike, audited.
+	ForgiveStrike *board.StrikeForgiveness `json:"forgiveStrike,omitempty"`
+	RequestID     string                   `json:"requestId"`
 }
 
 // CreateEpicTask creates a backlog task in an epic. Task tags may carry
@@ -749,6 +752,10 @@ func (h *BoardHandler) CreateEpicTask(c *gin.Context) {
 	// carrying setCriteriaMet is refused loudly, never silently dropped.
 	if req.SetCriteriaMet != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "setCriteriaMet applies to task UPDATES only — create accepts criteria with explicit met flags", "code": board.GuardInput})
+		return
+	}
+	if req.ForgiveStrike != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "forgiveStrike applies to task UPDATES only", "code": board.GuardInput})
 		return
 	}
 	t, err := h.board.CreateTask(c.Request.Context(), h.boardActor(c), c.Param("id"), "",
@@ -840,7 +847,7 @@ func (h *BoardHandler) UpdateTask(c *gin.Context) {
 		board.TaskInput{
 			Title: req.Title, Description: req.Description,
 			Tags: req.Tags, AcceptanceCriteria: req.AcceptanceCriteria, SetCriteriaMet: req.SetCriteriaMet,
-			Model: req.Model,
+			Model: req.Model, ForgiveStrike: req.ForgiveStrike,
 		}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)

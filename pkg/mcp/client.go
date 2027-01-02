@@ -1357,7 +1357,10 @@ type BoardStoryBody struct {
 	Model          *string              `json:"model,omitempty"`
 	SetCriteriaMet *board.CriteriaCheck `json:"setCriteriaMet,omitempty"`
 	DependsOn      []string             `json:"dependsOn,omitempty"`
-	RequestID      string               `json:"requestId,omitempty"`
+	// ForgiveStrike (update only, tsk-fuzzy-rodeo-pricks): forgive ONE
+	// recorded strike with a reason — rides alone, audited.
+	ForgiveStrike *board.StrikeForgiveness `json:"forgiveStrike,omitempty"`
+	RequestID     string                   `json:"requestId,omitempty"`
 }
 
 // BoardPlanBody mirrors the REST boardPlanRequest (#1747 import_plan).

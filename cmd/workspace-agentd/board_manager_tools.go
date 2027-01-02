@@ -107,6 +107,12 @@ func boardWorkerSelfCertificationPin(name, sid string, args map[string]any) erro
 	}
 	switch name {
 	case "board_update_story":
+		// tsk-fuzzy-rodeo-pricks: forgiving a strike is a manager's
+		// judgment about a worker's attempt — a spawned board worker
+		// never forgives (its own or a sibling's) strikes.
+		if _, ok := args["forgiveStrike"]; ok {
+			return fmt.Errorf("%s failed: forgiveStrike is a manager action — a spawned board worker may not forgive strikes (tsk-fuzzy-rodeo-pricks)", name)
+		}
 		if _, ok := args["setCriteriaMet"]; ok {
 			return fmt.Errorf("%s failed: task-worker self-certification stays refused — criteria-met recording is the reviewer-persona claim's scoped grant (issue #1946); a spawned board worker may not check off its own work through the manager shape (ruling 2026-10-27, tsk-copper-refectory-generates)", name)
 		}
@@ -227,7 +233,7 @@ func boardToolFileSpec(name string) boardFileSpec {
 	case "board_create_epic":
 		return boardFileSpec{fileKey: "bodyFile", inline: []string{"projectId"}}
 	case "board_update_story":
-		return boardFileSpec{fileKey: "patchFile", inline: []string{"taskId", "shortId", "claimToken", "setCriteriaMet"}}
+		return boardFileSpec{fileKey: "patchFile", inline: []string{"taskId", "shortId", "claimToken", "setCriteriaMet", "forgiveStrike"}}
 	case "board_update_epic":
 		return boardFileSpec{fileKey: "patchFile", inline: []string{"epicId"}}
 	case "board_import_plan":
@@ -295,7 +301,9 @@ func resolveBoardToolFileArgs(name string, args map[string]any) (string, error) 
 	// payload structure (#1946/#1837 P2b: {index, met} is small,
 	// index-addressed control-plane) — board_update_story admits it
 	// without a patch file; every other call needs the file.
-	controlPlaneOnly := name == "board_update_story" && args["setCriteriaMet"] != nil
+	// tsk-fuzzy-rodeo-pricks: the strike forgiveness {reason} is the
+	// same class — a small manager control-plane write, inline only.
+	controlPlaneOnly := name == "board_update_story" && (args["setCriteriaMet"] != nil || args["forgiveStrike"] != nil)
 	if !present || raw == nil {
 		if controlPlaneOnly {
 			return "", nil

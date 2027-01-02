@@ -263,13 +263,17 @@ func (s *Service) dispatchClaim(ctx context.Context, c *Claim, affinity string) 
 		s.spawnAfter(ctx, c)
 		return
 	}
+	redispatch := s.redispatchBounce
+	if c.resumeAfterPause {
+		redispatch = s.redispatchPausedResume
+	}
 	if s.asyncSpawn {
 		go func() { //nolint:gosec,contextcheck // G118/contextcheck: deliberate — same rationale as spawnAfter: the delivery outlives the drive's context; failures heal by lease lapse
-			s.redispatchBounce(context.Background(), c.TaskID, c.ClaimToken, affinity)
+			redispatch(context.Background(), c.TaskID, c.ClaimToken, affinity)
 		}()
 		return
 	}
-	s.redispatchBounce(ctx, c.TaskID, c.ClaimToken, affinity)
+	redispatch(ctx, c.TaskID, c.ClaimToken, affinity)
 }
 
 // withClaimNote marks a claim event that granted a re-queued row (and

@@ -18,11 +18,14 @@ package board
 // alive is moot and the prod shape was a paused probe renewed every
 // ~45m for 2.5 days). A long pause lapses naturally at its next expiry
 // sweep — the reconciler
-// requeues the row to backlog where the paused flag parks it. Resume
-// clears the flag AND delivers a RESUME directive: the held session
-// continues if its lease survived; otherwise the row re-enters the FIFO
-// pool and the next claim spawns a fresh worker (the stale session's
-// next write 409s and it re-reads).
+// requeues the row to backlog where the paused flag parks it, as a
+// NON-STRIKE release (tsk-fuzzy-rodeo-pricks, paused_lapse.go: no
+// failure count, no cooldown, no session archived, the implementer kept).
+// Resume clears the flag AND delivers a RESUME directive: the held
+// session continues if its lease survived; otherwise the row re-enters
+// the FIFO pool and the next claim resumes the same implementer when its
+// session still exists (the requeue affinity; a fresh worker otherwise —
+// the stale token's next write 409s and it re-reads).
 
 import (
 	"context"

@@ -839,6 +839,14 @@ func (n nudge) fire(ctx context.Context, s *Service) {
 // a phrase no live session holds keeps the stored ref, and the evidence
 // consult's honest zero drives the fallback (a dead original's verdict).
 func (s *Service) redispatchBounce(ctx context.Context, taskID, token, implementer string) {
+	s.redispatchTo(ctx, taskID, token, implementer, func(t *Task) string {
+		return bounceRedispatchText(t, token, s.claimVerdictChain(ctx, t.ProjectID, taskID))
+	})
+}
+
+// redispatchTo is the shared re-dispatch body: the bounce's and the
+// paused-lapse resume's (paused_lapse.go) — only the turn text differs.
+func (s *Service) redispatchTo(ctx context.Context, taskID, token, implementer string, render func(t *Task) string) {
 	if s.redispatcher == nil {
 		s.spawnFor(ctx, taskID, token) // no delivery seam: the fresh-worker fallback
 		return
@@ -879,7 +887,7 @@ func (s *Service) redispatchBounce(ctx context.Context, taskID, token, implement
 			return
 		}
 	}
-	text := bounceRedispatchText(t, token, s.claimVerdictChain(ctx, t.ProjectID, taskID))
+	text := render(t)
 	if err := s.redispatcher(ctx, implementer, text, t.ShortID); err != nil {
 		slog.WarnContext(ctx, "board: bounce re-dispatch delivery failed — falling back to a fresh worker",
 			"task_id", taskID, "implementer", implementer, "err", err.Error())

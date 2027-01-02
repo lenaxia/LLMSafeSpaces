@@ -213,22 +213,30 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			_ = tx.Rollback(ctx)
 			return applied, err
 		}
-		noStrike := answered || waiting
+		// tsk-fuzzy-rodeo-pricks: a paused row never gains a strike
+		// (paused_lapse.go) — the release lands, the count stays.
+		paused, err := pausedEffectiveByIDTx(ctx, tx, v.id)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, err
+		}
+		noStrike := answered || waiting || paused
 		var failuresAfter int32
 		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET
+				`+pausedKeepImplementerSQL("$5")+`,
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
 				`+answeredLastAttemptFailedSQL("$4")+`,
 				`+answeredFailureEpisodeCountSQL("$4")+`, `+answeredLastFailureAtSQL("$4")+`,
-				`+failureEpisodeCooldownSQL("$3")+`
+				`+pausedFailureEpisodeCooldownSQL("$5", "$3")+`
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
 			  AND lease_expires_at >= now()
 			RETURNING failure_count`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike).Scan(&failuresAfter)
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds(), noStrike, paused).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -245,6 +253,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			"assignee":            v.assignee,
 			"failure_count":       failuresAfter,
 			"verdict_answered":    answered,
+			"paused":              paused,
 			"last_attempt_failed": !noStrike, "last_failure_at": time.Now().UTC()}
 		if waiting {
 			payload["waiting_on"] = waitReason
@@ -266,9 +275,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 			Assignee: v.assignee, Reason: reason, FailureCount: failuresAfter,
 		})
 		phantomReaps.Inc()
-		if answered {
-			verdictAnsweredReleases.Inc()
-		}
+		countNoStrikeRelease(answered, paused)
 		if waiting && !answered {
 			slog.WarnContext(ctx, "board: phantom claim released without a strike — "+sessionLostWhileWaitingReason(waitReason),
 				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
