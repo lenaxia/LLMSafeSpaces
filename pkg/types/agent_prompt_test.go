@@ -82,3 +82,13 @@ func bulletContaining(t *testing.T, p, substr string) string {
 	t.Fatalf("no bullet contains %q", substr)
 	return ""
 }
+
+// TestDefaultPlatformPromptPointsAtDocsIndex (owner decision
+// 2026-12-29): the platform prompt points agents at the version-matched
+// docs index shipped in the pod.
+func TestDefaultPlatformPromptPointsAtDocsIndex(t *testing.T) {
+	assert.Contains(t, DefaultPlatformPrompt, "/sandbox-runtime/docs/README.md",
+		"the platform prompt must point at the platform docs index")
+	assert.Equal(t, 1, strings.Count(DefaultPlatformPrompt, "/sandbox-runtime/docs/"),
+		"one line, one pointer")
+}

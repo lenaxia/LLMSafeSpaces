@@ -56,7 +56,7 @@ that silently defaults to the empty string collapses every event into one.
 The full worked forms — normalized external polling, conditional requests,
 marker dedup across fires, failure postures (quiet vs fail-open),
 self-contained action prompts — live in the pod-side gate-script doc:
-**`/sandbox-runtime/docs/gate-script-patterns.md`**. Its patterns apply
+**`/sandbox-runtime/docs/triggers/gate-script-patterns.md`**. Its patterns apply
 verbatim to workflow SCRIPT nodes (same inline-handler contract, same
 workspace execution); the difference is placement — a trigger gate script
 runs before a routine's single LLM call, while a workflow script node is a

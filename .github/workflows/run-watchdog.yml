@@ -9,7 +9,7 @@ name: Run Watchdog
 # the 2026-10-29 19:28–21:25Z WINDOW (5 dark heads across #1983/#1984,
 # event-type-scoped: synchronize lost while issue_comment / schedule /
 # workflow_dispatch / pull_request.opened delivered — evidence register
-# in docs/automation/ci-event-delivery.md). Silent impact: a lane looks
+# in docs/automation/ci/ci-event-delivery.md). Silent impact: a lane looks
 # "awaiting review" while GitHub never dispatched anything — without an
 # external poller, PRs stall indefinitely.
 #
@@ -65,7 +65,7 @@ on:
     # Every 10 minutes NOMINAL — measured 2026-10-23→30, GitHub
     # delivers only 5–15 of the 144 daily ticks (scheduled-event
     # scarcity under load, documented in
-    # docs/automation/ci-event-delivery.md; on the support-ticket
+    # docs/automation/ci/ci-event-delivery.md; on the support-ticket
     # ask). Detection latency is therefore bounded by DELIVERED
     # cadence, which is why the issue_comment trigger below exists.
     - cron: '*/10 * * * *'
