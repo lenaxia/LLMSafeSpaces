@@ -83,3 +83,37 @@ export function validateResources(
   if (memLimit < mem) return { field: "memoryLimit", message: "Maximum memory must be at least the guaranteed memory" };
   return null;
 }
+
+const STORAGE_RE = /^([1-9][0-9]*)(Gi|Mi)$/;
+
+/** Storage size in Mi (the CRD/webhook accept-set: Gi or Mi); null when
+ * the value does not parse. */
+export function storageMi(value: string): number | null {
+  const m = STORAGE_RE.exec(value);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return m[2] === "Gi" ? n * 1024 : n;
+}
+
+/** Client-side twin of the grow-only storage check (the server stays
+ * authoritative): a valid size, not below the current size, within the
+ * effective cap (maxStorageGi, 0 = uncapped). */
+export function validateStorageGrow(next: string, current: string, maxStorageGi: number): string | null {
+  const nextMi = storageMi(next);
+  if (nextMi === null) return "Disk size must be an integer with Gi or Mi (e.g. 60Gi)";
+  const curMi = storageMi(current);
+  if (curMi !== null && nextMi < curMi) return `Disk size cannot shrink below the current ${current}`;
+  if (maxStorageGi > 0 && nextMi > maxStorageGi * 1024) return `Disk size exceeds the maximum ${maxStorageGi}Gi`;
+  return null;
+}
+
+/** The disk-usage ratio at which the workspace suggests an online grow. */
+export const DISK_GROW_HINT_RATIO = 0.85;
+
+/** True when the workspace's size is below the effective cap (or the cap
+ * is unset) — i.e. a grow is possible. */
+export function canGrowStorage(current: string, maxStorageGi: number): boolean {
+  const curMi = storageMi(current);
+  if (curMi === null) return false;
+  return maxStorageGi <= 0 || curMi < maxStorageGi * 1024;
+}

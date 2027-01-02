@@ -219,6 +219,7 @@ type WorkspaceMetadata struct {
 type WorkspaceUpdates struct {
 	Name         *string `json:"name,omitempty"`
 	DefaultModel *string `json:"defaultModel,omitempty"`
+	StorageSize  *string `json:"storageSize,omitempty"`
 }
 
 // WorkspaceConfig is non-sensitive workspace metadata (default model)
@@ -279,6 +280,10 @@ type WorkspaceResourcesResult struct {
 	// AppliesOnRestart is always true: a resize is applied when the
 	// workspace's pod is next rebuilt (restart, refresh, or resume).
 	AppliesOnRestart bool `json:"appliesOnRestart"`
+	// StorageSize is the workspace's spec.storage.size; MaxStorageGi is
+	// the effective grow cap (see WorkspaceStorageResult).
+	StorageSize  string `json:"storageSize"`
+	MaxStorageGi int64  `json:"maxStorageGi"`
 }
 
 // UpdateWorkspaceResourcesRequest is the body for PATCH
@@ -291,6 +296,29 @@ type UpdateWorkspaceResourcesRequest struct {
 	Memory          *string `json:"memory,omitempty"`
 	MemoryLimit     *string `json:"memoryLimit,omitempty"`
 	ResetToDefaults bool    `json:"resetToDefaults,omitempty"`
+}
+
+// UpdateWorkspaceRequest is the body for PATCH /workspaces/:id.
+// StorageSize grows the workspace's volume online (grow-only, bounded by
+// the effective cap).
+type UpdateWorkspaceRequest struct {
+	StorageSize *string `json:"storageSize,omitempty"`
+}
+
+// WorkspaceStorageResult is the response of a storage grow.
+// MaxStorageGi is the effective cap: the smaller of the platform cap
+// (Helm webhooks.maxWorkspaceStorageGi) and the workspace namespace's
+// PersistentVolumeClaim LimitRange max (0 = uncapped); MaxStorageSource
+// names which one binds ("platform" or "limitRange").
+type WorkspaceStorageResult struct {
+	StorageSize         string `json:"storageSize"`
+	PreviousStorageSize string `json:"previousStorageSize"`
+	MaxStorageGi        int64  `json:"maxStorageGi"`
+	MaxStorageSource    string `json:"maxStorageSource,omitempty"`
+	// Online is always true: the controller grows the PVC without
+	// restarting the pod (the Workspace's Resizing /
+	// FileSystemResizePending conditions report progress).
+	Online bool `json:"online"`
 }
 
 // ApplyWorkspaceDefaultsResult is the response of the admin

@@ -82,6 +82,7 @@ func New(cfg *config.Config, log *logger.Logger, k8sClient interfaces.Kubernetes
 		// API so create/resize reject with a clear 422.
 		MaxCPUMillicores: cfg.Workspace.MaxCPUMillicores,
 		MaxMemoryMi:      cfg.Workspace.MaxMemoryMi,
+		MaxStorageGi:     cfg.Workspace.MaxStorageGi,
 	}
 
 	workspaceService, err := workspace.New(

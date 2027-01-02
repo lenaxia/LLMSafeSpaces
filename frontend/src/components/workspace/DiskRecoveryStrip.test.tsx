@@ -13,10 +13,25 @@ import type { DiskRecoveryReport } from "../../api/types";
 vi.mock("../../api/workspaces", () => ({
   workspacesApi: {
     recoverDisk: vi.fn(),
+    getResources: vi.fn(),
   },
 }));
 
 const mocked = vi.mocked(workspacesApi.recoverDisk);
+const getResources = vi.mocked(workspacesApi.getResources);
+
+function resources(storageSize: string, maxStorageGi: number) {
+  return {
+    resources: { cpu: "500m", cpuLimit: "4.0", memory: "2Gi", memoryLimit: "16Gi" },
+    defaults: { cpu: "500m", cpuLimit: "4.0", memory: "2Gi", memoryLimit: "16Gi" },
+    custom: false,
+    maxCPUMillicores: 16000,
+    maxMemoryMi: 65536,
+    appliesOnRestart: true,
+    storageSize,
+    maxStorageGi,
+  };
+}
 
 // Fixture sizes sit well above NEGLIGIBLE_ROW_BYTES so the default rows
 // render; the small-row folding has its own describe block below.
@@ -47,6 +62,52 @@ function report(overrides: Partial<DiskRecoveryReport> = {}): DiskRecoveryReport
 
 beforeEach(() => {
   mocked.mockReset();
+  getResources.mockReset();
+  getResources.mockRejectedValue(new Error("not under test"));
+});
+
+describe("DiskRecoveryStrip — online grow hint (~85%)", () => {
+  it("at 85%+ below the cap renders a one-line grow hint", async () => {
+    getResources.mockResolvedValue(resources("30Gi", 100));
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={8700} diskTotalBytes={10000} />);
+    const hint = await screen.findByTestId("disk-grow-hint");
+    expect(hint).toHaveTextContent("Disk at 87%");
+    expect(hint).toHaveTextContent("30Gi disk can grow online (up to 100Gi)");
+    expect(hint).toHaveTextContent("Settings → Resources");
+    expect(getResources).toHaveBeenCalledWith("ws-1");
+    // Not the critical banner: no recovery actions at this tier.
+    expect(screen.queryByTestId("disk-recover-review")).not.toBeInTheDocument();
+  });
+
+  it("no hint when the workspace is already at the cap", async () => {
+    getResources.mockResolvedValue(resources("100Gi", 100));
+    const { container } = render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9000} diskTotalBytes={10000} />);
+    await waitFor(() => expect(getResources).toHaveBeenCalled());
+    expect(screen.queryByTestId("disk-grow-hint")).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("below 85% neither renders nor reads the resources", () => {
+    const { container } = render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={8400} diskTotalBytes={10000} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(getResources).not.toHaveBeenCalled();
+  });
+
+  it("the hint is dismissible", async () => {
+    getResources.mockResolvedValue(resources("30Gi", 0));
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={8800} diskTotalBytes={10000} />);
+    const hint = await screen.findByTestId("disk-grow-hint");
+    expect(hint).toHaveTextContent("can grow online —");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("disk-grow-hint")).not.toBeInTheDocument();
+  });
+
+  it("at the critical tier the banner carries the grow hint too", async () => {
+    getResources.mockResolvedValue(resources("30Gi", 100));
+    render(<DiskRecoveryStrip workspaceId="ws-1" diskUsedBytes={9700} diskTotalBytes={10000} />);
+    expect(await screen.findByTestId("disk-grow-hint")).toHaveTextContent("up to 100Gi");
+    expect(screen.getByTestId("disk-recover-review")).toBeInTheDocument();
+  });
 });
 
 describe("DiskRecoveryStrip — surfacing rules", () => {

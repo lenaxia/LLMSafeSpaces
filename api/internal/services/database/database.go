@@ -586,6 +586,11 @@ func (s *Service) UpdateWorkspace(ctx context.Context, workspaceID string, updat
 		query += fmt.Sprintf(", default_model = $%d", i)
 		args = append(args, *updates.DefaultModel)
 	}
+	if updates.StorageSize != nil {
+		i++
+		query += fmt.Sprintf(", storage_size = $%d", i)
+		args = append(args, *updates.StorageSize)
+	}
 	if i == 0 {
 		return nil
 	}

@@ -124,6 +124,8 @@ func (s *Service) resourcesResult(ctx context.Context, crd *v1.Workspace) *types
 		MaxCPUMillicores: caps.MaxCPUMillicores,
 		MaxMemoryMi:      caps.MaxMemoryMi,
 		AppliesOnRestart: true,
+		StorageSize:      crd.Spec.Storage.Size,
+		MaxStorageGi:     s.storageCapGi(ctx),
 	}
 	if s.instanceSettings != nil {
 		if d, err := s.instanceSettings.DefaultWorkspaceResources(ctx); err == nil {

@@ -270,6 +270,11 @@ type Config struct {
 		DefaultStorageClass string `mapstructure:"defaultStorageClass"`
 		MaxCPUMillicores    int64  `mapstructure:"maxCPUMillicores"`
 		MaxMemoryMi         int64  `mapstructure:"maxMemoryMi"`
+		// MaxStorageGi is the platform cap on spec.storage.size (Helm
+		// webhooks.maxWorkspaceStorageGi, the controller webhook's
+		// --max-workspace-storage-gi); the namespace's PVC LimitRange max
+		// lowers it further at validation time. 0 = uncapped.
+		MaxStorageGi int64 `mapstructure:"maxStorageGi"`
 	} `mapstructure:"workspace"`
 
 	// Canary is the epic-71 / 0c production canary (#1312, metrics-only):
@@ -671,6 +676,7 @@ func Load(path string) (*Config, error) {
 	// --max-workspace-{cpu-millicores,memory-mi} flag defaults.
 	v.SetDefault("workspace.maxCPUMillicores", 16000)
 	v.SetDefault("workspace.maxMemoryMi", 65536)
+	v.SetDefault("workspace.maxStorageGi", 1024)
 
 	// Board (design 0067, ruling R6): platform-deploy knobs, chart → env.
 	v.SetDefault("board.enabled", true)

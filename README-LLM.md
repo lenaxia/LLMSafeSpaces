@@ -741,7 +741,7 @@ Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL
 **Helm-managed override for `workspace.defaultStorageClass`:** operators can pin the value in `values.yaml` under `workspace.defaultStorageClass`. When non-empty at API boot, `app.go` (`configureStorageClassPolicy`) calls `instanceSettings.SetHelmOverrides`, which promotes it to Tier 1 (read-only in the admin UI, PUTs return 409). The pin is enforced as policy, not just a default (settings audit S5): `POST /workspaces` with a different `storageClass` returns 422, and when `webhooks.allowedStorageClassNames` is unset the chart renders the admission allow-list to the pinned class (an explicit list must include the pin, or the render fails). The allow-list applies on CREATE and on an UPDATE that changes the class; an unchanged class on an existing workspace is grandfathered because the PVC's class is immutable. When the pin is empty (the chart default), the setting stays Tier 2 and admin-editable, and a save that names a StorageClass not present in the cluster returns 422 ("StorageClass not found"). A failed lookup returns 503 and saves nothing. The API ServiceAccount holds a get-only `storageclasses` ClusterRole for this check. Refresh compute never rewrites `spec.storage.storageClassName`. This exists so operators running on clusters with dedicated low-durability StorageClasses (e.g. Longhorn 2-replica) can declare that choice in the chart instead of relying on post-install UI configuration.
 
 **Removed settings:**
-- `workspace.maxStorageSize` — removed. PVC size is set once at creation and never changed; the admission webhook (`webhooks.maxWorkspaceStorageGi: 1024 Gi` in `values.yaml`) is the correct infrastructure-level ceiling. A dynamic DB-backed cap that only applied to the API path added complexity without meaningful safety.
+- `workspace.maxStorageSize` — removed. The admission webhook (`webhooks.maxWorkspaceStorageGi: 1024 Gi` in `values.yaml`, threaded to the API as `workspace.maxStorageGi`) is the infrastructure-level ceiling; the API clamps it to the namespace PVC LimitRange max at validation time. A dynamic DB-backed cap that only applied to the API path added complexity without meaningful safety.
 - `workspace.defaultResources.ephemeralStorage` — removed alongside the entire ephemeral-storage concept (see "Ephemeral storage — not set on the pod" below).
 
 ### Workspace CPU/memory — explicit guaranteed + maximum (design `NNNN_2026-12-27_explicit-workspace-limits`)
@@ -759,8 +759,13 @@ Both are Tier 2 (admin-mutable) `instance_settings` entries stored in PostgreSQL
 2. **API service** (`api/internal/services/workspace/workspace_service.go`): on `CreateWorkspace`, if `req.StorageSize` is empty, `instanceSettings.GetString(ctx, "workspace.defaultStorageSize")` supplies it.
 3. The resolved size is written into `WorkspaceSpec.Storage.Size` in the CRD, persisted to the `workspace_metadata` PostgreSQL table, and returned in API responses as `storageSize`.
 
+### Online storage grow
+
+- `PATCH /api/v1/workspaces/:id {storageSize}` (owner or org admin; `api/internal/services/workspace/storage.go`): grow-only (shrink → 422 `storage_shrink_refused`; the webhook also denies a lowered `spec.storage.size`), bounded by the effective cap = min(`workspace.maxStorageGi`, the namespace PersistentVolumeClaim LimitRange `max.storage`, read per request; over → 422 `storage_exceeds_cap`; unreadable LimitRange → 503). Writes the CR `spec.storage.size` AND `workspaces.storage_size` (metering's input); audit `workspace.storage.update`. UI: Settings → Resources → Disk size; the disk strip hints a grow from ~85% when below the cap.
+- Controller (`controller/internal/workspace/pvc_resize.go`, every reconcile after Pending): spec > PVC request → patch the request up; spec < request → ignored (never shrinks). Mirrors PVC conditions as Workspace `Resizing` (ResizeRequested / ResizeInProgress / False ResizeRefused) and `FileSystemResizePending`, removed when done. Envtest: `TestEnvtestPVCResize`.
+
 **Side effects of changing `defaultStorageSize`:**
-- Affects only **new** workspaces. Existing PVCs are never resized.
+- Affects only **new** workspaces. Existing PVCs grow only via the online grow above.
 - Takes effect immediately on the next workspace creation — no redeploy needed.
 - The hard ceiling is `webhooks.maxWorkspaceStorageGi` (default `1024 Gi`, Helm value) enforced at the Kubernetes admission layer for all paths including direct `kubectl apply`.
 

@@ -558,6 +558,24 @@ const (
 	// (unstamped build or dev controller). Never gates health or
 	// restarts — the roll decision stays with the #1746 updatePolicy.
 	WorkspaceConditionAgentdVersionStale WorkspaceConditionType = "AgentdVersionStale"
+	// WorkspaceConditionResizing reports an online PVC grow in flight:
+	// True while the PVC's request exceeds its capacity (the controller
+	// patched the request up from spec.storage.size) or the PVC carries
+	// its own Resizing condition; False with ReasonResizeRefused when the
+	// apiserver refused the PVC patch. Removed once the grow completes.
+	WorkspaceConditionResizing WorkspaceConditionType = "Resizing"
+	// WorkspaceConditionFileSystemResizePending mirrors the PVC's
+	// FileSystemResizePending condition: the volume grew and the kubelet
+	// has not yet grown the filesystem. Removed once the PVC clears it.
+	WorkspaceConditionFileSystemResizePending WorkspaceConditionType = "FileSystemResizePending"
+)
+
+// Storage grow condition reasons (Resizing / FileSystemResizePending).
+const (
+	ReasonResizeRequested         = "ResizeRequested"
+	ReasonResizeInProgress        = "ResizeInProgress"
+	ReasonResizeRefused           = "ResizeRefused"
+	ReasonFileSystemResizePending = "FileSystemResizePending"
 )
 
 const (

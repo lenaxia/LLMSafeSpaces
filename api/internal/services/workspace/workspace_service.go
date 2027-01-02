@@ -44,32 +44,9 @@ func RegisterAgentRuntime() {
 // and settings.StorageQuantityPattern — all three must agree on the accept-set.
 var storageSizeRegex = regexp.MustCompile(`^([1-9][0-9]*)(Gi|Mi)$`)
 
-// maxWorkspaceStorageGi is the API-layer cap on workspace storage, matching
-// the controller webhook's default (--max-workspace-storage-gi=1024). Keeps
-// the API self-contained when the webhook is disabled.
-const maxWorkspaceStorageGi = 1024
-
-// storageSizeInGi parses a storage size string (e.g. "15Gi", "512Mi") and
-// returns the value in GiB, rounding Mi up. Returns (0, false) on malformed
-// input. Mirrors the webhook's storageSizeGi.
-func storageSizeInGi(s string) (int64, bool) {
-	m := storageSizeRegex.FindStringSubmatch(s)
-	if m == nil {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(m[1], 10, 64)
-	if err != nil || n < 1 {
-		return 0, false
-	}
-	if m[2] == "Mi" {
-		gi := (n + 1023) / 1024
-		if gi < 1 {
-			gi = 1
-		}
-		return gi, true
-	}
-	return n, true
-}
+// defaultMaxStorageGi mirrors the controller webhook's
+// --max-workspace-storage-gi default for a service built without config.
+const defaultMaxStorageGi = 1024
 
 // WorkspaceConfig is non-sensitive workspace metadata persisted for pod boot.
 // Re-exported from pkg/types to avoid requiring callers to import both.
@@ -282,6 +259,11 @@ type Config struct {
 	// so create/resize fail with a clear 422. 0 = uncapped.
 	MaxCPUMillicores int64
 	MaxMemoryMi      int64
+	// MaxStorageGi is the platform cap on spec.storage.size (Helm
+	// webhooks.maxWorkspaceStorageGi → workspace.maxStorageGi), further
+	// clamped to the namespace's PVC LimitRange max at validation time
+	// (effectiveStorageCap). 0 = uncapped.
+	MaxStorageGi int64
 	// OpencodePort is gone: the opencode port is the seam's fact
 	// (agentd.AgentPort, pkg/agent/opencode) — the service dials no
 	// pod (the raw-create seam story, #2255 lane).
@@ -308,7 +290,7 @@ func New(
 		return nil, fmt.Errorf("database service cannot be nil")
 	}
 	if config == nil {
-		config = &Config{Namespace: "default"}
+		config = &Config{Namespace: "default", MaxStorageGi: defaultMaxStorageGi}
 	}
 	return &Service{
 		logger:         logger,
@@ -387,12 +369,8 @@ func (s *Service) CreateWorkspace(ctx context.Context, userID string, req types.
 			fmt.Errorf("storageSize format invalid"),
 		)
 	}
-	if gi, ok := storageSizeInGi(req.StorageSize); ok && gi > maxWorkspaceStorageGi {
-		return nil, apierrors.NewValidationError(
-			fmt.Sprintf("storage size %s (%d Gi) exceeds maximum %d Gi", req.StorageSize, gi, maxWorkspaceStorageGi),
-			map[string]interface{}{"field": "storageSize"},
-			fmt.Errorf("storageSize too large"),
-		)
+	if err := s.checkCreateStorageCap(ctx, req.StorageSize); err != nil {
+		return nil, err
 	}
 
 	if err := s.enforceStorageClassPin(req.StorageClass); err != nil {

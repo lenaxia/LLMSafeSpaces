@@ -350,6 +350,9 @@ func TestConfig_Workspace_ResourceCaps_DefaultToControllerFlags(t *testing.T) {
 	if cfg.Workspace.MaxCPUMillicores != 16000 || cfg.Workspace.MaxMemoryMi != 65536 {
 		t.Errorf("caps = %d/%d, want 16000/65536", cfg.Workspace.MaxCPUMillicores, cfg.Workspace.MaxMemoryMi)
 	}
+	if cfg.Workspace.MaxStorageGi != 1024 {
+		t.Errorf("storage cap = %d, want 1024 (--max-workspace-storage-gi default)", cfg.Workspace.MaxStorageGi)
+	}
 }
 
 // TestConfig_Workspace_ResourceCaps_FromYAML: the Helm-rendered values
@@ -360,7 +363,7 @@ func TestConfig_Workspace_ResourceCaps_FromYAML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	raw = append(raw, []byte("\nworkspace:\n  maxCPUMillicores: 8000\n  maxMemoryMi: 0\n")...)
+	raw = append(raw, []byte("\nworkspace:\n  maxCPUMillicores: 8000\n  maxMemoryMi: 0\n  maxStorageGi: 100\n")...)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -370,6 +373,9 @@ func TestConfig_Workspace_ResourceCaps_FromYAML(t *testing.T) {
 	}
 	if cfg.Workspace.MaxCPUMillicores != 8000 || cfg.Workspace.MaxMemoryMi != 0 {
 		t.Errorf("caps = %d/%d, want 8000/0", cfg.Workspace.MaxCPUMillicores, cfg.Workspace.MaxMemoryMi)
+	}
+	if cfg.Workspace.MaxStorageGi != 100 {
+		t.Errorf("storage cap = %d, want 100", cfg.Workspace.MaxStorageGi)
 	}
 }
 

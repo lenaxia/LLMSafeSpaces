@@ -5,6 +5,7 @@ vi.mock("../../api/workspaces", () => ({
   workspacesApi: {
     getResources: vi.fn(),
     updateResources: vi.fn(),
+    growStorage: vi.fn(),
   },
 }));
 
@@ -18,10 +19,58 @@ const base = {
   maxCPUMillicores: 16000,
   maxMemoryMi: 65536,
   appliesOnRestart: true,
+  storageSize: "",
+  maxStorageGi: 0,
 };
 
 const getRes = vi.mocked(workspacesApi.getResources);
 const update = vi.mocked(workspacesApi.updateResources);
+const grow = vi.mocked(workspacesApi.growStorage);
+
+describe("WorkspaceResourcesSection — online disk grow", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getRes.mockResolvedValue({ ...structuredClone(base), storageSize: "30Gi", maxStorageGi: 100 });
+  });
+
+  it("shows the disk size and its cap; Grow is disabled until the size changes", async () => {
+    render(<WorkspaceResourcesSection workspaceId="ws-1" open />);
+    expect(await screen.findByLabelText("Disk size")).toHaveValue("30Gi");
+    expect(screen.getByText(/Grows online — no restart. Grow-only, up to 100Gi/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Grow disk" })).toBeDisabled();
+  });
+
+  it("grows (normalized) via PATCH /workspaces/:id and confirms", async () => {
+    grow.mockResolvedValue({ storageSize: "60Gi", previousStorageSize: "30Gi", maxStorageGi: 100, online: true });
+    render(<WorkspaceResourcesSection workspaceId="ws-1" open />);
+    fireEvent.change(await screen.findByLabelText("Disk size"), { target: { value: "60gi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Grow disk" }));
+    await waitFor(() => expect(grow).toHaveBeenCalledWith("ws-1", "60Gi"));
+    expect(await screen.findByTestId("workspace-storage-grown")).toBeInTheDocument();
+    expect(screen.getByLabelText("Disk size")).toHaveValue("60Gi");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("blocks a shrink and an over-cap size client-side", async () => {
+    render(<WorkspaceResourcesSection workspaceId="ws-1" open />);
+    const input = await screen.findByLabelText("Disk size");
+    fireEvent.change(input, { target: { value: "20Gi" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("cannot shrink below the current 30Gi");
+    expect(screen.getByRole("button", { name: "Grow disk" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "150Gi" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("exceeds the maximum 100Gi");
+    expect(screen.getByRole("button", { name: "Grow disk" })).toBeDisabled();
+    expect(grow).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a server refusal", async () => {
+    grow.mockRejectedValue(new Error("storage_exceeds_cap: storage size 90Gi exceeds the namespace LimitRange"));
+    render(<WorkspaceResourcesSection workspaceId="ws-1" open />);
+    fireEvent.change(await screen.findByLabelText("Disk size"), { target: { value: "90Gi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Grow disk" }));
+    expect(await screen.findByTestId("workspace-storage-error")).toHaveTextContent("exceeds the namespace LimitRange");
+  });
+});
 
 describe("WorkspaceResourcesSection (per-workspace resize)", () => {
   beforeEach(() => {

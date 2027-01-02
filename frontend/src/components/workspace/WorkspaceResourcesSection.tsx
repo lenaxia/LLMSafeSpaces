@@ -4,7 +4,7 @@ import {
   type WorkspaceResourceValues,
   type WorkspaceResourcesResult,
 } from "../../api/workspaces";
-import { formatRatio, packingRatio, validateResources } from "../../lib/resourceQuantity";
+import { formatRatio, packingRatio, validateResources, validateStorageGrow } from "../../lib/resourceQuantity";
 import { normalizeSettingValue } from "../../lib/settingsNormalize";
 
 /** Per-workspace resize (explicit workspace limits, design
@@ -32,6 +32,10 @@ export function WorkspaceResourcesSection({ workspaceId, open }: { workspaceId: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [storageInput, setStorageInput] = useState("");
+  const [growing, setGrowing] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [storageGrown, setStorageGrown] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -44,6 +48,7 @@ export function WorkspaceResourcesSection({ workspaceId, open }: { workspaceId: 
         if (cancelled || !isResult(res)) return;
         setData(res);
         setForm({ ...res.resources });
+        setStorageInput(res.storageSize ?? "");
       })
       .catch(() => {
         if (!cancelled) setData(null);
@@ -84,6 +89,26 @@ export function WorkspaceResourcesSection({ workspaceId, open }: { workspaceId: 
       setError(e instanceof Error ? e.message : "Resize failed");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const storageNext = normalizeSettingValue("workspace.defaultStorageSize", storageInput.trim());
+  const storageChanged = !!data.storageSize && storageNext !== data.storageSize;
+  const storageIssue = storageChanged ? validateStorageGrow(storageNext, data.storageSize, data.maxStorageGi) : null;
+
+  const grow = async () => {
+    setGrowing(true);
+    setStorageError(null);
+    setStorageGrown(false);
+    try {
+      const res = await workspacesApi.growStorage(workspaceId, storageNext);
+      setData({ ...data, storageSize: res.storageSize, maxStorageGi: res.maxStorageGi });
+      setStorageInput(res.storageSize);
+      setStorageGrown(true);
+    } catch (e: unknown) {
+      setStorageError(e instanceof Error ? e.message : "Disk grow failed");
+    } finally {
+      setGrowing(false);
     }
   };
 
@@ -162,6 +187,53 @@ export function WorkspaceResourcesSection({ workspaceId, open }: { workspaceId: 
           </button>
         )}
       </div>
+      {data.storageSize && (
+        <div className="mt-4" data-testid="workspace-storage-grow">
+          <label className="flex flex-col gap-0.5 text-xs">
+            <span className="font-medium">Disk size</span>
+            <input
+              aria-label="Disk size"
+              type="text"
+              value={storageInput}
+              onChange={(e) => {
+                setStorageInput(e.target.value);
+                setStorageGrown(false);
+              }}
+              aria-invalid={storageIssue ? "true" : undefined}
+              className={
+                "rounded-md border bg-background px-2 py-1 text-sm " +
+                (storageIssue ? "border-destructive" : "border-border")
+              }
+            />
+            <span className="text-muted-foreground">
+              Grows online — no restart. Grow-only{data.maxStorageGi > 0 ? `, up to ${data.maxStorageGi}Gi` : ""}.
+            </span>
+          </label>
+          {storageIssue && (
+            <p role="alert" className="text-xs text-destructive mt-1">
+              {storageIssue}
+            </p>
+          )}
+          {storageError && (
+            <p role="alert" className="text-xs text-destructive mt-1" data-testid="workspace-storage-error">
+              {storageError}
+            </p>
+          )}
+          {storageGrown && !storageError && (
+            <p className="text-xs text-muted-foreground mt-1" data-testid="workspace-storage-grown">
+              Disk grow requested — the volume expands in the background.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => void grow()}
+            disabled={growing || !storageChanged || !!storageIssue}
+            className="mt-2 rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+          >
+            {growing ? "Growing..." : "Grow disk"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

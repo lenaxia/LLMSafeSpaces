@@ -161,6 +161,15 @@ jobs:
       - name: Run envtest auto-suspend (controller) tests
         run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestAutoSuspend -v
 
+      # Online storage grow: spec.storage.size > the PVC request → the
+      # production Reconcile patches the request up (bound-claim update
+      # validation + the PersistentVolumeClaimResize admission are real
+      # apiserver semantics); a spec shrink is ignored; the PVC's
+      # Resizing / FileSystemResizePending conditions are mirrored and
+      # cleared; a refused grow surfaces Resizing=False/ResizeRefused.
+      - name: Run envtest PVC resize tests
+        run: go test -timeout 300s -race -tags envtest ./controller/internal/workspace/ -run TestEnvtestPVCResize -v
+
       # LC1 (#2635): a Suspended CR never keeps a pod (pre-Active suspend heal + orphan sweep), and the
       # workspace ServiceAccount converges its IRSA annotation. Real-apiserver pins; without this step they
       # ran nowhere in CI (the #1448 unwired-envtest class).
