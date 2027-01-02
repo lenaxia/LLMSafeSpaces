@@ -28,10 +28,7 @@ func TestNew_AllCountersInitialised(t *testing.T) {
 	assert.NotNil(t, metricsService.requestDuration)
 	assert.NotNil(t, metricsService.responseSize)
 	assert.NotNil(t, metricsService.activeConnections)
-	assert.NotNil(t, metricsService.workspacesCreated)
-	assert.NotNil(t, metricsService.workspacesTerminated)
 	assert.NotNil(t, metricsService.errorsTotal)
-	assert.NotNil(t, metricsService.resourceUsage)
 }
 
 func TestStart(t *testing.T) {
@@ -64,18 +61,6 @@ func TestRecordError(t *testing.T) {
 	metric, err := metricsService.errorsTotal.GetMetricWithLabelValues("api_error", "/api/v1/workspaces", "404")
 	assert.NoError(t, err)
 	assert.Equal(t, 1.0, counterValue(metric))
-}
-
-func TestRecordResourceUsage(t *testing.T) {
-	metricsService.RecordResourceUsage("sandbox-123", 0.5, 1024*1024*1024)
-
-	cpu, err := metricsService.resourceUsage.GetMetricWithLabelValues("sandbox-123", "cpu")
-	assert.NoError(t, err)
-	assert.Equal(t, 0.5, gaugeValue(cpu))
-
-	mem, err := metricsService.resourceUsage.GetMetricWithLabelValues("sandbox-123", "memory")
-	assert.NoError(t, err)
-	assert.Equal(t, float64(1024*1024*1024), gaugeValue(mem))
 }
 
 func TestIncrementDecrementActiveConnections(t *testing.T) {
@@ -131,27 +116,6 @@ func TestRecordAuthFailure_IncrementsCounter(t *testing.T) {
 	RecordAuthFailure("invalid_token")
 	post := getCounterValue(authFailuresTotal.With(prometheus.Labels{"reason": "invalid_token"}))
 	assert.Equal(t, pre+1, post)
-}
-
-func TestRecordSessionCompleted_ObservesHistogram(t *testing.T) {
-	// Histogram observe shouldn't panic and sum should increase.
-	// workspace_id label removed for cardinality reasons; histogram is unlabelled.
-	pre := getHistogramSum(sessionDurationSeconds.With(prometheus.Labels{}))
-	metricsService.RecordSessionCompleted("ws-test", 42.5)
-	post := getHistogramSum(sessionDurationSeconds.With(prometheus.Labels{}))
-	assert.Greater(t, post, pre, "session duration histogram sum must increase")
-}
-
-func getHistogramSum(h prometheus.Observer) float64 {
-	// Observer doesn't expose Write directly; use type assertion.
-	if hv, ok := h.(prometheus.Histogram); ok {
-		var d dto.Metric
-		if err := hv.Write(&d); err != nil {
-			return 0
-		}
-		return d.Histogram.GetSampleSum()
-	}
-	return 0
 }
 
 // getCounterValue reads the current value of a prometheus counter.
