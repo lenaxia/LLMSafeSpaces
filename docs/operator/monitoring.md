@@ -369,6 +369,7 @@ Metrics tell you *what* is happening; logs tell you *why*. Ship logs to an aggre
 | Controller pods | Reconcile decisions, phase transitions, webhook validations. |
 | Workspace pods (agentd) | Health probes, credential reload, OOM warnings. |
 | Workspace pods (main, opencode) | Agent behavior — high volume; consider sampling. |
+| Workspace pods (agentd sidecar), `{app="agentd", stream="tool-net"}` | The admin-only tool-call network audit: one line per network-capable agent tool call (destination host, session, board task), kept for 30 days. See [Tool-call network audit](tool-network-audit.md) for the Vector route and the trace query. |
 
 !!! info "Secret logging (G25 fixed)"
     The secret `value` field is masked in all logged JSON bodies (added to `SensitiveFields`), and body logging is entirely skipped on credential-bearing paths (`/api/v1/secrets/*`, `/api/v1/account/*`, `/api/v1/auth/*`) via `SkipPathPrefixes`. Two-layer defense — either alone prevents the leak.
