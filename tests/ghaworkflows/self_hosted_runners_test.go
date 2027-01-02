@@ -164,6 +164,7 @@ var allowedJobWrites = map[string][]string{
 	"e2e-nightly.yml":            {"issues"},
 	"flake-nightly.yml":          {"issues"},
 	"issue-opened.yml":           {"id-token", "issues", "pull-requests"},
+	"malware-scan.yml":           {"issues"},
 	"numbering-gate.yml":         {"checks"},
 	"opencode-version-bump.yml":  {"actions", "contents", "pull-requests"},
 	"pi-e2e.yml":                 {"issues"},

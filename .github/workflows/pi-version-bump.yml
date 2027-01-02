@@ -152,6 +152,12 @@ jobs:
           Re-run with \`gh workflow run ci.yml --ref <branch>\` after any
           push to the branch.
 
+          The same run carries the **Malware scan** job: ClamAV over the
+          new pin's downloads and the built runtime images
+          (\`docs/security/malware-scan.md\`). The Pin-bump gate is red
+          unless it is green. A detection is a security incident, not a
+          flake: follow the response runbook there before any re-run.
+
           ## Merge checklist (bump gate will enforce)
 
           1. **Fixture refresh** — re-capture the RPC fixtures per

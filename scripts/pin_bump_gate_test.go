@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-type pinResults struct{ originPluginPin, test, lint string }
+type pinResults struct{ originPluginPin, test, lint, malwareScan string }
 
 func runPinGate(t *testing.T, r pinResults, mutate func(g *gateRepo)) (string, error) {
 	t.Helper()
@@ -56,7 +56,8 @@ func runPinGateFrom(t *testing.T, r pinResults, mutateBase, mutate func(g *gateR
 	cmd.Env = append(os.Environ(),
 		"ORIGIN_PLUGIN_PIN_RESULT="+r.originPluginPin,
 		"TEST_RESULT="+r.test,
-		"LINT_RESULT="+r.lint)
+		"LINT_RESULT="+r.lint,
+		"MALWARE_SCAN_RESULT="+r.malwareScan)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -71,7 +72,7 @@ func bumpPi(g *gateRepo) {
 	g.write("pkg/agent/pi/testdata/a.jsonl", "{}\n{}\n")
 }
 
-var allGreen = pinResults{"success", "success", "success"}
+var allGreen = pinResults{"success", "success", "success", "success"}
 
 // resultCancelled is GitHub's needs.<job>.result spelling. Built by
 // concatenation because `make pre-commit-fix` runs `misspell -w -locale US`,
@@ -125,7 +126,7 @@ func TestPinBumpGate_UnreadableBasePinIsABump(t *testing.T) {
 				g.write("pkg/agent/opencode/testdata/a.jsonl", "{}\n{}\n")
 			})
 	}
-	if out, err := g(pinResults{"skipped", "success", "success"}); err == nil {
+	if out, err := g(pinResults{"skipped", "success", "success", "success"}); err == nil {
 		t.Fatalf("an unreadable base pin must require the legs; output:\n%s", out)
 	}
 	if out, err := g(allGreen); err != nil {
@@ -134,7 +135,7 @@ func TestPinBumpGate_UnreadableBasePinIsABump(t *testing.T) {
 }
 
 func TestPinBumpGate_NoPinChangePassesWhateverTheLegsDid(t *testing.T) {
-	for _, r := range []pinResults{allGreen, {"skipped", "skipped", "skipped"}, {"failure", "", ""}} {
+	for _, r := range []pinResults{allGreen, {"skipped", "skipped", "skipped", "skipped"}, {"failure", "", "", "failure"}} {
 		out, err := runPinGate(t, r, func(g *gateRepo) { g.write("README.md", "x\n") })
 		if err != nil {
 			t.Fatalf("a change that leaves both pins alone must pass (results %+v); output:\n%s", r, out)
@@ -147,12 +148,29 @@ func TestPinBumpGate_OpencodeBumpRequiresTheRealBinaryLegs(t *testing.T) {
 		t.Fatalf("an opencode bump with green legs and refreshed fixtures must pass; output:\n%s", out)
 	}
 	for _, res := range []string{"failure", "skipped", resultCancelled, ""} {
-		out, err := runPinGate(t, pinResults{res, "success", "success"}, bumpOpencode)
+		out, err := runPinGate(t, pinResults{res, "success", "success", "success"}, bumpOpencode)
 		if err == nil {
 			t.Fatalf("an opencode bump must FAIL when origin-plugin-pin is %q; output:\n%s", res, out)
 		}
 		if !strings.Contains(out, "origin-plugin-pin is") {
 			t.Fatalf("the failure must name the leg job; output:\n%s", out)
+		}
+	}
+}
+
+// TestPinBumpGate_BumpRequiresTheMalwareScan: a harness pin bump is red
+// unless the ClamAV build-input scan ran green over the new pin (the
+// GuardDuty p4-windows incident came in through the automated pi bump).
+func TestPinBumpGate_BumpRequiresTheMalwareScan(t *testing.T) {
+	for name, bump := range map[string]func(g *gateRepo){"opencode": bumpOpencode, "pi": bumpPi} {
+		for _, res := range []string{"failure", "skipped", resultCancelled, ""} {
+			out, err := runPinGate(t, pinResults{"success", "success", "success", res}, bump)
+			if err == nil {
+				t.Fatalf("a %s bump must FAIL when malware-scan is %q; output:\n%s", name, res, out)
+			}
+			if !strings.Contains(out, "malware-scan is") {
+				t.Fatalf("the failure must name the malware-scan job; output:\n%s", out)
+			}
 		}
 	}
 }
@@ -171,9 +189,9 @@ func TestPinBumpGate_PiBumpRequiresItsGatesAndTheAgentdLegs(t *testing.T) {
 		t.Fatalf("a pi bump with everything green must pass; output:\n%s", out)
 	}
 	for _, r := range []pinResults{
-		{"success", "failure", "success"},
-		{"success", "success", "skipped"},
-		{"skipped", "success", "success"},
+		{"success", "failure", "success", "success"},
+		{"success", "success", "skipped", "success"},
+		{"skipped", "success", "success", "success"},
 	} {
 		if out, err := runPinGate(t, r, bumpPi); err == nil {
 			t.Fatalf("a pi bump must FAIL with results %+v; output:\n%s", r, out)
@@ -205,7 +223,8 @@ func TestPinBumpGate_Wiring(t *testing.T) {
 		job = job[:j[0]+1]
 	}
 	for _, want := range []string{
-		"needs: [changes, lint, test, origin-plugin-pin]",
+		"needs: [changes, lint, test, origin-plugin-pin, malware-scan]",
+		"MALWARE_SCAN_RESULT: ${{ needs.malware-scan.result }}",
 		"if: always()",
 		"ORIGIN_PLUGIN_PIN_RESULT: ${{ needs.origin-plugin-pin.result }}",
 		"TEST_RESULT: ${{ needs.test.result }}",

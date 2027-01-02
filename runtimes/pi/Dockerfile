@@ -87,13 +87,43 @@ RUN apt-get update \
 # Fetch the release SOURCE ARCHIVE and verify its sha256 against the
 # release's SHA256SUMS entry BEFORE building (stronger than the opencode
 # overlay's TLS-only posture: pi publishes checksums).
+#
+# MINIMAL EXTRACTION (docs/security/guardduty-risk-registry.md, the
+# 2027-01 GuardDuty Sev-2): the archive is the whole upstream monorepo,
+# including the Windows and macOS desktop apps. GuardDuty malware
+# protection flagged the unmodified upstream
+# apps/p4-windows/tools/ui-test.ps1 (Generic.PWSH.Downloader) on a CI
+# node after this stage unpacked everything to /src. The build needs
+# none of the non-Linux trees:
+#   - apps/p4-windows, apps/p4-mac, apps/p2-mac carry no package.json,
+#     so they are not npm workspaces (npm ci and the lockfile never see
+#     them), and build:offline builds packages/* only;
+#   - build-binaries.sh --platform linux-<arch> copies only
+#     packages/tui/native/linux/prebuilds/linux-<arch>; the win32 and
+#     darwin prebuilds are loaded by process.platform at runtime and are
+#     never referenced on Linux;
+#   - pi-test.bat / pi-test.ps1 are Windows dev launchers.
+# The Windows-script extensions are excluded everywhere as a backstop, and
+# the extracted tree is checked for them, so a new upstream .ps1 fails the
+# build here instead of landing on a node. The archive is removed in the
+# same layer. Pinned by local/dockerfile_archive_extraction_test.go.
 RUN set -eux; \
     curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
         "https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/pi-${PI_VERSION}-source.tar.gz" \
         -o /tmp/pi-source.tar.gz; \
     echo "${PI_SOURCE_SHA256}  /tmp/pi-source.tar.gz" | sha256sum -c - ; \
     mkdir -p /src; \
-    tar -xzf /tmp/pi-source.tar.gz -C /src
+    tar -xzf /tmp/pi-source.tar.gz -C /src \
+        --exclude='pi-*/apps/p4-windows' \
+        --exclude='pi-*/apps/p4-mac' \
+        --exclude='pi-*/apps/p2-mac' \
+        --exclude='pi-*/packages/tui/native/win32' \
+        --exclude='pi-*/packages/tui/native/darwin' \
+        --exclude='*.ps1' --exclude='*.bat' --exclude='*.cmd' --exclude='*.exe' \
+        --exclude='*.dll' --exclude='*.vbs' --exclude='*.msi'; \
+    rm -f /tmp/pi-source.tar.gz; \
+    win="$(find /src -type f -iregex '.*\.\(ps1\|bat\|cmd\|exe\|dll\|vbs\|msi\)$')"; \
+    if [ -n "${win}" ]; then echo "FATAL: Windows scripts/binaries extracted from the pi source archive:" >&2; echo "${win}" >&2; exit 1; fi
 
 # bun 1.4.4 — the version upstream's release workflow pins. TLS to
 # github releases + the versioned asset name (upstream publishes no
@@ -110,7 +140,8 @@ RUN set -eux; \
         "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-${BUN_ARCH}.zip" \
         -o /tmp/bun.zip; \
     mkdir -p /opt/bun /usr/local/bin; \
-    unzip -q /tmp/bun.zip -d /opt/bun; \
+    unzip -q /tmp/bun.zip "bun-linux-${BUN_ARCH}/bun" -d /opt/bun; \
+    rm -f /tmp/bun.zip; \
     ln -s /opt/bun/bun-linux-${BUN_ARCH}/bun /usr/local/bin/bun; \
     bun --version
 

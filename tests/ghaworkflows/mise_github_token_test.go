@@ -18,6 +18,9 @@ package ghaworkflows
 //     carries `--secret id=github_token,env=GITHUB_TOKEN`, and the step
 //     (or its job / the workflow) maps GITHUB_TOKEN to
 //     ${{ secrets.GITHUB_TOKEN }} so the env source is non-empty.
+//     A script whose build target comes from a manifest (the ClamAV
+//     scan's `scan.sh build-images` over hack/malware-scan/images.tsv) is
+//     listed in manifestBuilds and held to the same rule.
 //  3. The token never travels as a build arg (that would bake it into the
 //     image history). The Dockerfile side — secret mount only, never
 //     ARG/ENV — is pinned by local/runtime_dockerfiles_test.go.
@@ -133,6 +136,61 @@ var (
 
 func normPath(p string) string { return strings.TrimPrefix(filepath.ToSlash(p), "./") }
 
+// manifestBuild is a script subcommand whose `docker build -f` target
+// comes from a manifest, not a literal path (so miseBuildLines cannot see
+// it): the build is of every Dockerfile the manifest's dockerfile column
+// lists.
+type manifestBuild struct {
+	script, subcommand, manifest string
+	column                       int // 0-based tab-separated column holding the Dockerfile path
+}
+
+// manifestBuilds: the ClamAV build-input scan builds the runtime images
+// listed in hack/malware-scan/images.tsv (name, context, dockerfile).
+var manifestBuilds = []manifestBuild{
+	{"hack/malware-scan/scan.sh", "build-images", "hack/malware-scan/images.tsv", 2},
+}
+
+// manifestBuildsMise reports whether mb's manifest lists a mise Dockerfile.
+func manifestBuildsMise(t *testing.T, mb manifestBuild, mise map[string]bool) bool {
+	t.Helper()
+	rows := 0
+	found := false
+	for _, ln := range strings.Split(readFile(t, filepath.Join(repoRoot(t), mb.manifest)), "\n") {
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		c := strings.Split(ln, "\t")
+		if len(c) <= mb.column {
+			t.Fatalf("%s: %q has no column %d", mb.manifest, ln, mb.column)
+		}
+		rows++
+		if mise[normPath(c[mb.column])] {
+			found = true
+		}
+	}
+	if rows == 0 {
+		t.Fatalf("%s: no rows — manifestBuilds entry is stale", mb.manifest)
+	}
+	return found
+}
+
+// manifestBuildLines: every docker-build line in the manifest-driven
+// script (they all build manifest rows).
+func manifestBuildLines(t *testing.T, mb manifestBuild) []string {
+	t.Helper()
+	var out []string
+	for _, ln := range logicalLines(readFile(t, filepath.Join(repoRoot(t), mb.script))) {
+		if dockerBuildRe.MatchString(ln) {
+			out = append(out, ln)
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s: no docker build line — manifestBuilds entry is stale", mb.script)
+	}
+	return out
+}
+
 // miseBuildLines returns the docker-build command lines in body whose -f
 // target is a mise Dockerfile.
 func miseBuildLines(body string, mise map[string]bool) []string {
@@ -212,6 +270,21 @@ func TestMiseImageBuilds_PassGitHubTokenSecret(t *testing.T) {
 						needEnv = true
 					}
 				}
+				for _, mb := range manifestBuilds {
+					if !regexp.MustCompile(regexp.QuoteMeta(mb.script) + `\s+` + regexp.QuoteMeta(mb.subcommand) + `\b`).MatchString(st.Run) {
+						continue
+					}
+					if !manifestBuildsMise(t, mb, mise) {
+						continue
+					}
+					covered[name]++
+					needEnv = true
+					for _, ln := range manifestBuildLines(t, mb) {
+						if !strings.Contains(ln, miseSecretFlag) {
+							t.Errorf("%s: %s %s builds %s rows (a mise Dockerfile among them) without %q: %s", where, mb.script, mb.subcommand, mb.manifest, miseSecretFlag, ln)
+						}
+					}
+				}
 				if needEnv && !tokenEnvMapped(st.Env, job.Env, w.Env) {
 					t.Errorf("%s: builds a mise Dockerfile but GITHUB_TOKEN is not mapped to %s in step/job/workflow env — the secret's env source would be empty", where, miseTokenEnvExpr)
 				}
@@ -225,6 +298,7 @@ func TestMiseImageBuilds_PassGitHubTokenSecret(t *testing.T) {
 		"ci.yml", "base-image.yml", "posture-gate.yml", "e2e-nightly.yml", "pi-e2e.yml",
 		"us-70-delivery-pool.yml", "e2e-attachments-single-container.yml",
 		"workspace-lifecycle-integration.yml", "us2-kind-integration.yml", "s5-overlay-validation.yml",
+		"malware-scan-run.yml",
 	} {
 		if covered[wf] == 0 {
 			t.Errorf("%s: no mise-Dockerfile build detected — the pin's detector (or the workflow) drifted", wf)
@@ -256,6 +330,17 @@ func TestMiseImageBuilds_ScriptsPassGitHubTokenSecret(t *testing.T) {
 			hits++
 			if !strings.Contains(ln, miseSecretFlag) {
 				t.Errorf("%s: mise Dockerfile build lacks %q: %s", rel, miseSecretFlag, ln)
+			}
+		}
+	}
+	for _, mb := range manifestBuilds {
+		if !manifestBuildsMise(t, mb, mise) {
+			continue
+		}
+		for _, ln := range manifestBuildLines(t, mb) {
+			hits++
+			if !strings.Contains(ln, miseSecretFlag) {
+				t.Errorf("%s: manifest-driven build (%s) of a mise Dockerfile lacks %q: %s", mb.script, mb.manifest, miseSecretFlag, ln)
 			}
 		}
 	}

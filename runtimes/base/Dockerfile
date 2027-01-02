@@ -137,7 +137,7 @@ RUN set -eux; \
         echo "FATAL: gh CLI checksum mismatch (expected ${EXPECTED_HASH}, got ${ACTUAL_HASH})" >&2; \
         exit 1; \
     fi; \
-    tar -xzf /tmp/gh.tar.gz -C /tmp/; \
+    tar -xzf /tmp/gh.tar.gz -C /tmp/ "gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh"; \
     cp "/tmp/gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh" /usr/local/bin/gh; \
     chmod +x /usr/local/bin/gh; \
     rm -rf "/tmp/gh_${GH_VERSION}_linux_${GH_ARCH}" /tmp/gh.tar.gz /tmp/gh_checksums.txt
@@ -158,7 +158,7 @@ RUN set -eux; \
     curl --fail --show-error --location --retry 5 --retry-delay 3 --retry-all-errors \
         "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${MISE_ARCH}.tar.gz" \
         -o /tmp/mise.tar.gz; \
-    tar -xzf /tmp/mise.tar.gz -C /tmp/; \
+    tar -xzf /tmp/mise.tar.gz -C /tmp/ mise/bin/mise; \
     cp /tmp/mise/bin/mise /usr/local/bin/mise; \
     chmod +x /usr/local/bin/mise; \
     rm -rf /tmp/mise /tmp/mise.tar.gz
@@ -199,7 +199,7 @@ RUN set -eux; \
         "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}-${AWSCLI_VERSION}.zip.sig" \
         -o /tmp/awscliv2.zip.sig; \
     gpg --batch --verify /tmp/awscliv2.zip.sig /tmp/awscliv2.zip; \
-    unzip -q /tmp/awscliv2.zip -d /tmp; \
+    unzip -q /tmp/awscliv2.zip 'aws/install' 'aws/dist/*' -d /tmp; \
     /tmp/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli; \
     rm -rf /tmp/aws /tmp/awscliv2.zip /tmp/awscliv2.zip.sig /tmp/aws-cli-team.pgp "${GNUPGHOME}"; \
     aws --version
