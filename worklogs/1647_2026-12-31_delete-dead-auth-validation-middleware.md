@@ -113,4 +113,4 @@ None for this story. CI and review are next.
 - `api/internal/middleware/tests/auth_rbac_test.go` → `tests/org_permission_matrix_test.go`
 - `pkg/repolint/deleted_symbols.go`
 - `pkg/repolint/deleted_symbols_test.go`
-- `worklogs/NNNN_2026-12-31_delete-dead-auth-validation-middleware.md`
+- `worklogs/1647_2026-12-31_delete-dead-auth-validation-middleware.md`

@@ -111,4 +111,4 @@ None.
 - `api/internal/handlers/workflows.go`
 - `api/internal/handlers/workflows_test.go`
 - `CHANGELOG.md`
-- `worklogs/NNNN_2026-12-27_workflow-run-terminal-guard.md` (new)
+- `worklogs/1642_2026-12-27_workflow-run-terminal-guard.md` (new)
