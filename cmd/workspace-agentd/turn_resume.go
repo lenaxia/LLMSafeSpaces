@@ -42,11 +42,9 @@ package main
 // stamps it too, exactly as V1's own re-prompt did). The V1 and V2
 // taxonomies are disjoint (LEG 3, pinned by the taxonomy-disjointness
 // gate), so both arms run on every frame and exactly one can ever
-// match. The re-prompt itself is generation-dispatched at the prompter
-// (OpenCodeClient.ResumeTurn, its construction-time pin): V1 POST
-// /session/:id/message (admit-and-schedule, byte-identical to the
-// pre-port wire), 2.x POST /api/session/:id/prompt with delivery
-// "queue" (the queue-at-boundary replacement) and an IDEMPOTENT
+// match. The re-prompt itself (OpenCodeClient.ResumeTurn) is POST
+// /api/session/:id/prompt with delivery "queue" (the
+// queue-at-boundary replacement) and an IDEMPOTENT
 // msg_-prefixed inbox id derived from the interrupted turn's last
 // assistant message — a re-drive (SSE replay after reconnect, a
 // supervisor restart re-observing the same turn-end) re-POSTs the
@@ -112,10 +110,8 @@ const (
 
 // turnResumePrompter is the action seam (OpenCodeClient satisfies it;
 // tests fake it). resumeID is the 2.x idempotency key derived from the
-// interrupted turn's assistant message (v2ResumePromptID): the V1 arm
-// ignores it (V1's message POST has no id field — the wire stays
-// byte-identical), the 2.x arm passes it as the prompt's inbox id so a
-// re-drive of the SAME interrupted turn dedupes server-side.
+// interrupted turn's assistant message (v2ResumePromptID), passed as
+// the prompt's inbox id so a re-drive of the SAME interrupted turn dedupes server-side.
 type turnResumePrompter interface {
 	ResumeTurn(ctx context.Context, sessionID, resumeID, text string) error
 }

@@ -45,6 +45,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // Mode is the resolved lane topology.
@@ -268,9 +270,8 @@ type Server struct {
 	// Generation2 is the boot's /api/info verdict (the ONE bounded
 	// body-read — the #2238 discriminator: 200 JSON with a version
 	// string = 2.x, the HTML shell = 1.x). Boot evidence for the run
-	// log — the drivers never pin this field: each driver probes its
-	// own generation through the resolved client's dispatch
-	// (WithServerGeneration has no current consumer).
+	// log — the drivers never pin this field (every client speaks 2.x;
+	// a 1.x binary is refused at agentd boot).
 	Generation2 bool
 	// Version is the boot's self-reported version string (the report's
 	// binary provenance).
@@ -738,4 +739,38 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// HistoryReader is the transcript read PromptCount needs (agent.Adapter
+// satisfies it).
+type HistoryReader interface {
+	GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error)
+}
+
+// PromptCount counts the user messages in a session's transcript that
+// carry prompt as a text part (or as the message text). The legs assert
+// a prompt's cardinality with it: exactly one means the prompt reached
+// the transcript and was never re-driven.
+func PromptCount(ctx context.Context, r HistoryReader, userID, workspaceID, sessionID, prompt string) (int, error) {
+	msgs, err := r.GetHistory(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range msgs {
+		if m.Type != session.MessageUser {
+			continue
+		}
+		if m.Text == prompt {
+			n++
+			continue
+		}
+		for _, p := range m.Parts {
+			if p.Type == session.PartText && p.Text == prompt {
+				n++
+				break
+			}
+		}
+	}
+	return n, nil
 }

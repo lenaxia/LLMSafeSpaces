@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -17,29 +16,23 @@ import (
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
-// buildHistoryFixture returns an opencode-shaped /session/{id}/message
-// payload (oldest-first array) of N alternating user/assistant messages.
-// IDs are zero-padded so lexical order matches creation order.
-func buildHistoryFixture(n int) string {
-	msgs := make([]map[string]any, 0, n)
+// buildHistoryFixture returns an opencode 2.x message store
+// (chronological records — the fake route serves them newest-first) of
+// N alternating user/assistant messages. IDs are zero-padded so lexical
+// order matches creation order.
+func buildHistoryFixture(n int) []string {
+	records := make([]string, 0, n)
 	for i := 0; i < n; i++ {
-		role := "user"
-		if i%2 == 1 {
-			role = "assistant"
+		id := fmt.Sprintf("msg_%04d", i)
+		created := int64(1786400000000 + i*1000)
+		text := fmt.Sprintf("body %d", i)
+		if i%2 == 0 {
+			records = append(records, v2UserRecord(id, text, created))
+		} else {
+			records = append(records, v2AssistantRecord(id, created, v2TextPart(text)))
 		}
-		msgs = append(msgs, map[string]any{
-			"info": map[string]any{
-				"role": role,
-				"id":   fmt.Sprintf("msg_%04d", i),
-				"time": map[string]any{"created": 1000 + i},
-			},
-			"parts": []map[string]any{
-				{"type": "text", "text": fmt.Sprintf("body %d", i)},
-			},
-		})
 	}
-	b, _ := json.Marshal(msgs)
-	return string(b)
+	return records
 }
 
 // Sanity: extract message IDs from a response body.
@@ -67,18 +60,15 @@ func extractIDs(t *testing.T, body []byte) []string {
 // api/messages.ts) relies on. Before the fix, the handler is a dumb
 // pass-through to opencode and returns ALL 84 messages with no header.
 func TestGetHistory_FirstPage_DefaultLimit50(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Upstream should be called WITHOUT pagination params — those are
-		// API-server concerns and must not be forwarded to opencode.
-		assert.NotContains(t, r.URL.RawQuery, "before=",
-			"before must not be forwarded to the agent")
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(84)))
-	}))
-	defer backend.Close()
+	backend, store := newV2StoreBackend(t, buildHistoryFixture(84))
 	env := newE2EEnv(t, backend)
+	t.Cleanup(func() {
+		// The API's pagination params are API-server concerns and must
+		// not be forwarded to opencode.
+		for _, q := range store.hits() {
+			assert.NotContains(t, q, "before=", "before must not be forwarded to the agent")
+		}
+	})
 
 	w := env.do("GET", "/api/v1/workspaces/ws-1/sessions/ses_1/message", nil)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -99,12 +89,7 @@ func TestGetHistory_FirstPage_DefaultLimit50(t *testing.T) {
 // TestGetHistory_FirstPage_FewerThanLimit_NoCursor asserts no cursor header
 // is emitted when the entire history fits in one page.
 func TestGetHistory_FirstPage_FewerThanLimit_NoCursor(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(10)))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(10))
 	env := newE2EEnv(t, backend)
 
 	w := env.do("GET", "/api/v1/workspaces/ws-1/sessions/ses_1/message?limit=50", nil)
@@ -123,12 +108,7 @@ func TestGetHistory_FirstPage_FewerThanLimit_NoCursor(t *testing.T) {
 //   - response is oldest-first within the page
 //   - X-Next-Cursor advances backwards (oldest id of the new page)
 func TestGetHistory_BeforeCursor_ReturnsOlderPage(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(84)))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(84))
 	env := newE2EEnv(t, backend)
 
 	// Second page: before=msg_0034 should give msg_0000..msg_0033 (34 messages).
@@ -148,12 +128,7 @@ func TestGetHistory_BeforeCursor_ReturnsOlderPage(t *testing.T) {
 // TestGetHistory_LimitCappedAtMax verifies the server caps absurd ?limit
 // values at the documented maximum (200) to bound memory.
 func TestGetHistory_LimitCappedAtMax(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(500)))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(500))
 	env := newE2EEnv(t, backend)
 
 	w := env.do("GET",
@@ -192,12 +167,7 @@ func TestGetHistory_InvalidLimit_Rejected(t *testing.T) {
 // cursor doesn't appear in the upstream message list, return an empty
 // array and no X-Next-Cursor (degenerate but well-defined behavior).
 func TestGetHistory_BeforeCursor_NotFound_ReturnsEmpty(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(10)))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(10))
 	env := newE2EEnv(t, backend)
 
 	w := env.do("GET",
@@ -216,37 +186,25 @@ func TestGetHistory_BeforeCursor_NotFound_ReturnsEmpty(t *testing.T) {
 // data. The legacy displayable-first filtering died with the tail.
 
 func TestGetHistory_PageIsRawSlice_TranslateAfterwards(t *testing.T) {
-	// 5 displayable + 5 non-displayable, interleaved.
-	// Non-displayable: role=system, or parts contain only step-start/step-finish.
-	upstream := []map[string]any{
-		{"info": map[string]any{"role": "user", "id": "msg_0000"},
-			"parts": []map[string]any{{"type": "text", "text": "hi"}}},
-		{"info": map[string]any{"role": "system", "id": "msg_0001"},
-			"parts": []map[string]any{{"type": "text", "text": "sys"}}},
-		{"info": map[string]any{"role": "assistant", "id": "msg_0002"},
-			"parts": []map[string]any{{"type": "step-start"}, {"type": "step-finish"}}},
-		{"info": map[string]any{"role": "assistant", "id": "msg_0003"},
-			"parts": []map[string]any{{"type": "text", "text": "reply"}}},
-		{"info": map[string]any{"role": "user", "id": "msg_0004"},
-			"parts": []map[string]any{{"type": "text", "text": "next"}}},
-		{"info": map[string]any{"role": "system", "id": "msg_0005"},
-			"parts": []map[string]any{{"type": "text", "text": "sys2"}}},
-		{"info": map[string]any{"role": "assistant", "id": "msg_0006"},
-			"parts": []map[string]any{{"type": "text", "text": "again"}}},
-		{"info": map[string]any{"role": "assistant", "id": "msg_0007"},
-			"parts": []map[string]any{{"type": "step-start"}}},
-		{"info": map[string]any{"role": "user", "id": "msg_0008"},
-			"parts": []map[string]any{{"type": "text", "text": "more"}}},
-		{"info": map[string]any{"role": "assistant", "id": "msg_0009"},
-			"parts": []map[string]any{{"type": "text", "text": "final"}}},
+	// 5 displayable + 5 non-displayable, interleaved (the 2.x store
+	// shapes). Non-displayable: type=system, or content holding only
+	// step-start/step-finish.
+	stepOnly := func(id string, created int64, parts ...string) string {
+		return v2AssistantRecord(id, created, parts...)
 	}
-	body, _ := json.Marshal(upstream)
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
-	}))
-	defer backend.Close()
+	upstream := []string{
+		v2UserRecord("msg_0000", "hi", 1000),
+		`{"id":"msg_0001","type":"system","text":"sys","time":{"created":1001}}`,
+		stepOnly("msg_0002", 1002, `{"type":"step-start"}`, `{"type":"step-finish"}`),
+		v2AssistantRecord("msg_0003", 1003, v2TextPart("reply")),
+		v2UserRecord("msg_0004", "next", 1004),
+		`{"id":"msg_0005","type":"system","text":"sys2","time":{"created":1005}}`,
+		v2AssistantRecord("msg_0006", 1006, v2TextPart("again")),
+		stepOnly("msg_0007", 1007, `{"type":"step-start"}`),
+		v2UserRecord("msg_0008", "more", 1008),
+		v2AssistantRecord("msg_0009", 1009, v2TextPart("final")),
+	}
+	backend, _ := newV2StoreBackend(t, upstream)
 	env := newE2EEnv(t, backend)
 
 	// ADAPTER CONTRACT (#828 batch 2 port; differs from the deleted
@@ -276,12 +234,7 @@ func TestGetHistory_PageIsRawSlice_TranslateAfterwards(t *testing.T) {
 // frontend's transformHistory calls .filter() on the parsed result. A
 // `null` body would throw at the parse + filter step.
 func TestGetHistory_EmptySession_ReturnsEmptyArrayNotNull(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, nil)
 	env := newE2EEnv(t, backend)
 
 	w := env.do("GET", "/api/v1/workspaces/ws-1/sessions/ses_1/message", nil)
@@ -299,17 +252,13 @@ func TestGetHistory_EmptySession_ReturnsEmptyArrayNotNull(t *testing.T) {
 // optimistic-cursor contract (supersedes the legacy start==0 boundary
 // rule): a FULL native first page may hide older messages, so the
 // handler emits the page's oldest id even when — as in this fixture,
-// whose fake upstream ignores ?limit — no older messages exist. The
+// whose whole store fits the adapter's first native page — no older
+// messages exist. The
 // spurious cursor costs one back-page fetch that returns empty and no
 // further cursor.
 
 func TestGetHistory_ExactLimitBoundary_EmitsOptimisticCursor(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(buildHistoryFixture(50)))
-	}))
-	defer backend.Close()
+	backend, _ := newV2StoreBackend(t, buildHistoryFixture(50))
 	env := newE2EEnv(t, backend)
 
 	w := env.do("GET",
@@ -323,8 +272,8 @@ func TestGetHistory_ExactLimitBoundary_EmitsOptimisticCursor(t *testing.T) {
 	// rule): a FULL native page may hide older messages, so the handler
 	// optimistically emits the page's oldest id. The spurious cursor
 	// costs one back-page fetch that returns empty and no further
-	// cursor — the fake upstream ignores ?limit, so this fixture's page
-	// is exactly-full and the optimistic cursor fires by design.
+	// cursor — this fixture's page is exactly-full and the optimistic
+	// cursor fires by design.
 	assert.Equal(t, "msg_0000", w.Header().Get("X-Next-Cursor"),
 		"full native page emits the optimistic #971 cursor")
 }

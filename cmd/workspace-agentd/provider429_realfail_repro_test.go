@@ -130,20 +130,14 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 	origAddr := agentAddrAtomic.Load()
 	t.Cleanup(func() { agentAddrAtomic.Store(origAddr) })
 	agentAddrAtomic.Store(spawn.BaseURL)
-	// The process's server-generation latch (server_generation.go — the
-	// boot /api/info body-read's verdict the seam constructions read):
-	// the resolve2xGen precedent. The spawned harness IS the 2.x server
-	// the probes above resolved, so the latch carries the same verdict
-	// the documented levers (the interrupter's seam client) dispatch on.
-	origGen := agentdServerGeneration.Load()
-	t.Cleanup(func() { agentdServerGeneration.Store(origGen) })
-	agentdServerGeneration.Store(true)
+	// The spawned harness IS the 2.x server: its /api/info must answer
+	// the 2.x verdict (the boot refusal's probe, server_generation.go).
 
 	oc := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 15 * time.Second}}
-	gen := newOCAskGeneration(oc)
-	ctxGen, genCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer genCancel()
-	require.True(t, gen.v2(ctxGen), "the spawned harness's /api/info must resolve the 2.x verdict the store arms dispatch on")
+	require.Eventually(t, func() bool {
+		v2, _ := probeServerGeneration(context.Background(), oc)
+		return v2
+	}, 30*time.Second, 250*time.Millisecond, "the spawned harness's /api/info must resolve the 2.x verdict")
 
 	ad := opencode.NewAdapter(
 		func(context.Context, string) (string, error) { return spawn.Password, nil },
@@ -156,8 +150,8 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		PlatformDir:     t.TempDir(),
 		Parser:          noEventsParser{},
 		Passwords:       []string{"pw"},
-		Admitter:        opencodeAdmitter{password: spawn.Password, client: oc, gen: gen},
-		Store:           opencodeStoreReader{client: oc, gen: gen},
+		Admitter:        opencodeAdmitter{password: spawn.Password, client: oc},
+		Store:           opencodeStoreReader{client: oc},
 		AdmitterTimeout: 90 * time.Second,
 		FastCursor:      true,
 	})
@@ -207,10 +201,10 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		assertReal429RowTerminal(t, ctx, abi, ack.Msg.GetEntryId())
 
 		// B1b: the prompt rides the transcript EXACTLY ONCE.
-		delivered, definitive, derr := ad.VerifyDelivery(ctx, "realfail-ic1", "ws-realfail-ic1", sid, recoveryPrompt, time.Now().Add(-10*time.Minute))
+		n, derr := localspawn.PromptCount(ctx, ad, "realfail-ic1", "ws-realfail-ic1", sid, recoveryPrompt)
 		require.NoError(t, derr)
-		assert.True(t, delivered && definitive,
-			"the recovery turn's prompt must ride the transcript EXACTLY ONCE (delivered=%v definitive=%v — B1b)", delivered, definitive)
+		assert.Equal(t, 1, n,
+			"the recovery turn's prompt must ride the transcript EXACTLY ONCE (count=%d — B1b)", n)
 	})
 
 	t.Run("wall", func(t *testing.T) {
@@ -291,10 +285,10 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		// B1b through the retry storm: the prompt rides the transcript
 		// EXACTLY ONCE (the #2257 arm at the real wire — the harness's
 		// own retries are the SAME request, never a re-drive).
-		delivered, definitive, derr := ad.VerifyDelivery(ctx, "realfail-ic1", "ws-realfail-ic1", sid, wallPrompt, time.Now().Add(-10*time.Minute))
+		n, derr := localspawn.PromptCount(ctx, ad, "realfail-ic1", "ws-realfail-ic1", sid, wallPrompt)
 		require.NoError(t, derr)
-		assert.True(t, delivered && definitive,
-			"the wall turn's prompt must ride the transcript EXACTLY ONCE through the retry storm (delivered=%v definitive=%v — B1b)", delivered, definitive)
+		assert.Equal(t, 1, n,
+			"the wall turn's prompt must ride the transcript EXACTLY ONCE through the retry storm (count=%d — B1b)", n)
 
 		// THE DOCUMENTED LEVER ENDS THE WEDGE: the #1342 force-path
 		// interrupt (the wedged-turn lever the platform's ladder drives)

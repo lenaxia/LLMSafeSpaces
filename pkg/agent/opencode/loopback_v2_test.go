@@ -13,34 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The loopback seam's V2 dispatch tests: the seam methods (the agent.SeamClient
-// surface) pinned to a 2.x server (WithServerGeneration(true)) route to
-// their V2 arms. Wire shapes verbatim from the spike captures. The V1
-// dispatch contract (unknown generation = V1, byte-identical) is pinned by
-// the EXISTING loopback seam tests, which run unchanged on the dual-stack
-// code (LEG 3) — TestSeam_V1DispatchUnchanged pins the discrimination
-// itself.
+// The loopback seam's V2 tests: the seam methods (the agent.SeamClient
+// surface) route to their 2.x arms. Wire shapes verbatim from the spike
+// captures.
 
 func newSeamV2Client(tb testing.TB, pw string) (*Client, *v245TestServer) {
 	ts := new245TestServer(tb, pw, true)
-	c := NewClient(ts.server.URL, pw, nil, WithServerGeneration(true))
+	c := NewClient(ts.server.URL, pw, nil)
 	return c, ts
-}
-
-func TestSeam_V1DispatchUnchanged(t *testing.T) {
-	// Unknown generation = the V1 route set: the seam method hits the
-	// V1 path (and the strict V1 mocks — the existing suite — pin the
-	// wire contract). Here: a 2.x-shaped server WITHOUT the pin must
-	// still get the V1 route (the caller did not tell the client).
-	ts := new245TestServer(t, "pw", true)
-	ts.handlers["GET /session"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`)) // V1 list shape
-	}
-	c := NewClient(ts.server.URL, "pw", nil) // generation UNKNOWN
-	raw, err := c.SessionListRaw(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "[]", strings.TrimSpace(string(raw)), "unknown generation must take the V1 route set")
 }
 
 func TestSeamV2_SessionLifecycle(t *testing.T) {
@@ -299,13 +279,10 @@ func TestSeamV2_ListsCountsCatalogs(t *testing.T) {
 }
 
 // TestSeamV2_GetSessionStatuses_ActiveMap pins the liveness registry's
-// V2 dispatch: a 2.x-pinned seam consults GET /api/session/active and
-// renders the presence-only map as the id → status-word registry
-// (present = the entry's type word, ABSENT = not in the map — never a
-// synthesized "idle" entry); the V1 /session/status route is never
-// touched. The unknown-generation leg (LEG 3, the V1 dispatch
-// contract) rides the same server: an UNPINNED client must take the
-// V1 route set, byte-identical.
+// 2.x arm: the seam consults GET /api/session/active and renders the
+// presence-only map as the id → status-word registry (present = the
+// entry's type word, ABSENT = not in the map — never a synthesized
+// "idle" entry); the deleted V1 /session/status route is never touched.
 func TestSeamV2_GetSessionStatuses_ActiveMap(t *testing.T) {
 	ts := new245TestServer(t, "pw", true)
 	ctx := context.Background()
@@ -322,21 +299,11 @@ func TestSeamV2_GetSessionStatuses_ActiveMap(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ses_v1":{"type":"busy"}}`))
 	}
 
-	c := NewClient(ts.server.URL, "pw", nil, WithServerGeneration(true))
+	c := NewClient(ts.server.URL, "pw", nil)
 	got, err := c.GetSessionStatuses(ctx)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"ses_run": "running"}, got,
 		"the 2.x arm renders the presence map as the status-word registry")
-	require.Equal(t, 1, activeHits, "the 2.x-pinned client reads the active map")
-	require.Zero(t, statusHits, "the 2.x-pinned client never touches the V1 status route")
-
-	// Unknown generation = the V1 route set (the strict single-wire-
-	// call discipline: no probe traffic, the V1 arm runs verbatim).
-	v1c := NewClient(ts.server.URL, "pw", nil)
-	gotV1, err := v1c.GetSessionStatuses(ctx)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"ses_v1": "busy"}, gotV1,
-		"unknown generation takes the V1 status route")
-	require.Equal(t, 1, statusHits)
-	require.Equal(t, 1, activeHits, "the unpinned client never probes the 2.x route")
+	require.Equal(t, 1, activeHits, "the client reads the active map")
+	require.Zero(t, statusHits, "the client never touches the V1 status route")
 }

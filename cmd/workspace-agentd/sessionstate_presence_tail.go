@@ -7,12 +7,6 @@ package main
 // readers (sessionstate.PresenceTailReader; tsk-windy-magnet-pearls). Each
 // harness's list order and timestamp unit, with the evidence:
 //
-//   - opencode V1: GET /session/{id}/message?limit=N answers the NEWEST N
-//     messages, ascending within the page (pkg/agent/opencode/
-//     verifydelivery.go's page contract; older pages ride &before=
-//     <X-Next-Cursor>). One request, no cursor. Timestamps are epoch ms
-//     (info.time.{created,completed}, the tool part's
-//     state.time.{start,end} — testdata/history_1_18_10_flat_tool.json).
 //   - opencode 2.x: GET /api/session/{id}/message?limit=N answers the
 //     NEWEST N, DESCENDING (the opaque cursor decodes to
 //     {"order":"desc"} — testdata/history_2_4_5_store_tool.json; the
@@ -29,7 +23,7 @@ package main
 //     store reader already does, and only the newest N translate into
 //     the tail.
 //
-// Payload (corner case 14): neither opencode route offers a field
+// Payload (corner case 14): the opencode route offers no field
 // projection, so the cheapest correct read is the smallest page (N=10)
 // decoded into METADATA-ONLY structs (ids, kinds, timestamps, part
 // types/status — content is skipped by the decoder, never retained),
@@ -62,20 +56,13 @@ import (
 const presenceTailPageCap = 8 << 20
 
 // SessionPresenceTail is the opencode store reader's tail read — one
-// GET of the newest limit messages through the construction-pinned
-// generation arm. 404 is the definitive not-found
+// GET of the newest limit messages. 404 is the definitive not-found
 // (sessionstate.ErrPresenceSessionGone); every other failure errors.
 func (r opencodeStoreReader) SessionPresenceTail(ctx context.Context, sessionID string, limit int) (sessionstate.PresenceTail, error) {
 	if limit <= 0 {
 		limit = sessionstate.PresenceTailLimit
 	}
-	v2 := r.gen != nil && r.gen.v2(ctx)
-	var path string
-	if v2 {
-		path = (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(limit)
-	} else {
-		path = "/session/" + sessionID + "/message?limit=" + strconv.Itoa(limit)
-	}
+	path := (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(limit)
 	resp, err := r.client.doRequest(ctx, path)
 	if err != nil {
 		return sessionstate.PresenceTail{}, fmt.Errorf("presence tail GET %s: %w", path, err)
@@ -87,11 +74,7 @@ func (r opencodeStoreReader) SessionPresenceTail(ctx context.Context, sessionID 
 	if resp.StatusCode >= 400 {
 		return sessionstate.PresenceTail{}, fmt.Errorf("presence tail GET %s: status %d", path, resp.StatusCode)
 	}
-	body := io.LimitReader(resp.Body, presenceTailPageCap)
-	if v2 {
-		return decodePresenceTailV2(body)
-	}
-	return decodePresenceTailV1(body)
+	return decodePresenceTailV2(io.LimitReader(resp.Body, presenceTailPageCap))
 }
 
 // tailTimes is a metadata-only time object: every clock field a harness
@@ -118,103 +101,8 @@ func (t *tailTimes) newest() int64 {
 	return out
 }
 
-// completed reports whether the object carries a completion clock.
-func (t *tailTimes) completed() bool {
-	if t == nil {
-		return false
-	}
-	_, ok := sessionstate.NormalizeStoreTimestamp(t.Completed)
-	return ok
-}
-
 func toolRunning(status string) bool {
 	return status == "pending" || status == "running"
-}
-
-// decodePresenceTailV1 decodes the V1 page: a bare array of
-// {info:{id,role,type,finish,error,time}, parts:[{type,tool,state:{status,time}}]}.
-func decodePresenceTailV1(body io.Reader) (sessionstate.PresenceTail, error) {
-	var msgs []struct {
-		Info struct {
-			ID     string          `json:"id"`
-			Role   string          `json:"role"`
-			Type   string          `json:"type"`
-			Finish string          `json:"finish"`
-			Error  json.RawMessage `json:"error"`
-			Time   *tailTimes      `json:"time"`
-		} `json:"info"`
-		Parts []struct {
-			Type  string `json:"type"`
-			Tool  string `json:"tool"`
-			State *struct {
-				Status string     `json:"status"`
-				Time   *tailTimes `json:"time"`
-			} `json:"state"`
-			Time *tailTimes `json:"time"`
-		} `json:"parts"`
-	}
-	if err := decodeStrict(body, &msgs); err != nil {
-		return sessionstate.PresenceTail{}, fmt.Errorf("presence tail (V1): decode: %w", err)
-	}
-	out := sessionstate.PresenceTail{}
-	type openFacts struct {
-		role, finish string
-		completed    bool
-		errored      bool
-		running      bool
-	}
-	facts := make([]openFacts, 0, len(msgs))
-	for _, m := range msgs {
-		kind := m.Info.Role
-		if m.Info.Type == "compaction" {
-			kind = "compaction"
-		}
-		tm := sessionstate.PresenceTailMessage{ID: m.Info.ID, Kind: kind, AtMs: m.Info.Time.newest()}
-		f := openFacts{
-			role:      kind,
-			finish:    m.Info.Finish,
-			completed: m.Info.Time.completed(),
-			errored:   len(m.Info.Error) > 0 && string(m.Info.Error) != "null",
-		}
-		for _, p := range m.Parts {
-			if p.Type == "compaction" {
-				tm.Kind, f.role = "compaction", "compaction"
-			}
-			if p.Type != "tool" {
-				continue
-			}
-			tool := sessionstate.PresenceTailTool{Name: p.Tool, AtMs: p.Time.newest()}
-			if p.State != nil {
-				tool.Running = toolRunning(p.State.Status)
-				if ms := p.State.Time.newest(); ms > tool.AtMs {
-					tool.AtMs = ms
-				}
-			}
-			if tool.Running {
-				f.running = true
-			}
-			tm.Tools = append(tm.Tools, tool)
-		}
-		out.Messages = append(out.Messages, tm)
-		facts = append(facts, f)
-	}
-	order := chronological(out.Messages)
-	out.Messages = reorder(out.Messages, order)
-	if len(order) > 0 {
-		// The open-turn verdict over the NEWEST message: a user message
-		// with no reply yet (a compaction request included), or an
-		// assistant that never completed, holds a running tool, or ended
-		// a step on tool-calls (more steps due). An assistant carrying
-		// its own error closed its turn.
-		f := facts[order[len(order)-1]]
-		switch f.role {
-		case "user", "compaction":
-			out.Open = f.role == "user" || !f.completed
-		case "assistant":
-			out.Open = !f.errored && (f.running || !f.completed || f.finish == "tool-calls")
-		}
-	}
-	return out, nil
 }
 
 // decodePresenceTailV2 decodes the 2.x page: the {data:[…], cursor}

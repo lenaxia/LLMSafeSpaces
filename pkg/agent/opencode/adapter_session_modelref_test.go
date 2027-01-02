@@ -61,26 +61,6 @@ func TestAdapterSessionModelRef_V2FixtureAnswersModel(t *testing.T) {
 	require.Equal(t, "thekaocloud", ref.Provider)
 }
 
-// TestAdapterSessionModelRef_V1FixtureAnswersModel pins the V1 half of
-// "BOTH generations": the 1.18.x row carries the model field directly
-// (GET /session/:id → model{id, providerID}) and the adapter arm
-// surfaces it through Client.SessionModelRef's generation dispatch.
-func TestAdapterSessionModelRef_V1FixtureAnswersModel(t *testing.T) {
-	f := newV2WireFake(t, false)
-	f.respond["GET /session/ses_v1"] = func(w http.ResponseWriter, _ string) {
-		// The V1 ROW shape Client.SessionModelRef strictly decodes: the
-		// model field at the TOP level (no data wrapper).
-		writeJSON(w, http.StatusOK, `{"id":"ses_v1","title":"board worker","model":{"id":"glm-5.3","providerID":"thekaocloud"}}`)
-	}
-	a := adapterAt(t, f)
-
-	ref, err := a.SessionModelRef(context.Background(), "user-1", "ws-1", "ses_v1")
-	require.NoError(t, err)
-	require.NotNil(t, ref, "the V1 row's model field answers through the same dedicated arm")
-	require.Equal(t, "glm-5.3", ref.ID)
-	require.Equal(t, "thekaocloud", ref.Provider)
-}
-
 // TestAdapterSessionModelRef_RowReadStaysNil pins the CONTRAST (the
 // design's critical §2.3 finding) on the SUPPORTED row shape: the 2.x
 // row now CARRIES the model (SessionInfoV2.Model — the recorded 2.4.5
@@ -164,6 +144,21 @@ func TestClientSessionSetModel_RefusalIsTyped(t *testing.T) {
 	err := c.SessionSetModel(context.Background(), "ses_s", agent.ModelRefWire{Provider: "thekaocloud", ID: "glm-5.3"})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, agent.ErrHTTPStatus), "the refusal is the typed HTTP status verdict: %v", err)
+}
+
+// TestClientSessionSetModel_TaggedNotFoundIsSessionNotFound: a 2.x 404
+// tagged SessionNotFoundError on the model route is the definitive
+// not-found verdict (#2190), not only an HTTP status.
+func TestClientSessionSetModel_TaggedNotFoundIsSessionNotFound(t *testing.T) {
+	c, ts := newSeamV2Client(t, "pw")
+	ts.handlers["POST /api/session/ses_s/model"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found"}`))
+	}
+	err := c.SessionSetModel(context.Background(), "ses_s", agent.ModelRefWire{Provider: "thekaocloud", ID: "glm-5.3"})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, agent.ErrSessionNotFound), "a tagged 404 on the model route is session-not-found: %v", err)
 }
 
 // compile-time: the adapter arm satisfies the dedicated-read shape the

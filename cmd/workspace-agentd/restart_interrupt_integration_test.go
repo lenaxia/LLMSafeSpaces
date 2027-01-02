@@ -31,10 +31,11 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 )
 
-// fakeHarnessOpencode serves the routes the restart path touches:
-// GET /session (live session list for the prune lister and the store
-// reader), GET /session/status (live turn registry), and POST
-// /session/:id/abort (the Act interrupt). Records abort calls.
+// fakeHarnessOpencode serves the 2.x routes the restart path touches:
+// GET /api/session (live session list for the prune lister and the
+// store reader), GET /api/session/active (live turn registry), the ask
+// lists, and POST /api/session/:id/interrupt (the Act interrupt).
+// Records interrupt calls.
 type fakeHarnessOpencode struct {
 	mu       sync.Mutex
 	aborts   []string
@@ -42,7 +43,7 @@ type fakeHarnessOpencode struct {
 	// abortStatus lets a test simulate a harness that rejects/ignores
 	// interrupts (non-2xx).
 	abortStatus int
-	// sessionFailures makes GET /session fail this many times before
+	// sessionFailures makes GET /api/session fail this many times before
 	// answering (a harness still booting after a restart).
 	sessionFailures int
 	srv             *httptest.Server
@@ -54,7 +55,13 @@ func newFakeHarnessOpencode(t *testing.T, sessions ...string) *fakeHarnessOpenco
 	orig := agentAddrAtomic.Load().(string)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/session":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/form" || r.URL.Path == "/api/permission/request"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
 			f.mu.Lock()
 			ids := append([]string{}, f.sessions...)
 			failures := f.sessionFailures
@@ -71,8 +78,8 @@ func newFakeHarnessOpencode(t *testing.T, sessions ...string) *fakeHarnessOpenco
 				out[i] = map[string]any{"id": id}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(out)
-		case r.Method == http.MethodPost && path.Base(r.URL.Path) == "abort":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": out, "cursor": map[string]any{"previous": nil, "next": nil}})
+		case r.Method == http.MethodPost && path.Base(r.URL.Path) == "interrupt":
 			f.mu.Lock()
 			f.aborts = append(f.aborts, path.Base(path.Dir(r.URL.Path)))
 			status := f.abortStatus

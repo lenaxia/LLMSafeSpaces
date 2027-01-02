@@ -143,7 +143,6 @@ func TestE2EBridge2480RealBrowserServe(t *testing.T) {
 	t.Logf("real binary: version=%s base=%s (localspawn)", spawn.Version, spawn.BaseURL)
 	setAgentAddr(spawn.BaseURL)
 	client := &OpenCodeClient{password: spawn.Password, client: &http.Client{Timeout: 10 * time.Second}}
-	client = client.withServerGeneration(true)
 
 	harnessID := livestreamSession(t, spawn)
 
@@ -167,11 +166,10 @@ func TestE2EBridge2480RealBrowserServe(t *testing.T) {
 	// own posture). The Store reader and the board-plane singletons stay
 	// out per the origin-pin's charter note.
 	var authority *sessionstate.Authority
-	askGen := newOCAskGeneration(client)
 	authority, err = sessionstate.New(sessionstate.Config{
 		PlatformDir: t.TempDir(),
 		Parser:      &opencode.ABITranslator{},
-		Admitter:    opencodeAdmitter{password: spawn.Password, client: client, gen: askGen},
+		Admitter:    opencodeAdmitter{password: spawn.Password, client: client},
 		Passwords:   []string{spawn.Password},
 		Logger:      zap.NewNop(),
 		// The EMISSION-surface id translation (#1817/#1821 piece 1, the

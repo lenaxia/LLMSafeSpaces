@@ -118,9 +118,6 @@ func (h *AdminSessionHandler) ForceAbortSession(c *gin.Context) {
 // agentd actually stopped the session (false: the marker-only
 // fallback is all that happens).
 func (h *AdminSessionHandler) forceStopInAgent(ctx context.Context, workspaceID, sessionID string) (outcome, detail string, stopped bool) {
-	if !h.proxyHandler.agentdTerminus.Load() {
-		return stopOutcomeMarkerOnly, "the agent stop path is not enabled on this deployment: cleared the busy marker only", false
-	}
 	res, err := h.proxyHandler.actSessionAction(ctx, workspaceID, sessionID, map[string]any{
 		"interrupt": map[string]any{"reason": "INTERRUPT_REASON_ADMIN", "force": true},
 	})

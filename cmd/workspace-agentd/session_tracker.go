@@ -485,19 +485,11 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	connCtx, cancel := context.WithTimeout(ctx, sseConnectionTimeout)
 	defer cancel()
 
-	// The SSE subscribe route dispatches on the client's CONSTRUCTION-
-	// time generation pin (#2238, the 2.4.5 port): the V1 wire stays
-	// GET /event byte-identically (same headers, same auth, same
-	// data:-only framing); a 2.x-pinned client subscribes GET
-	// /api/event (spike §2 — frames are data: {json} only in BOTH
-	// generations; only the payload's envelope field moves, which
-	// processEvent normalizes). Route knowledge is the seam dialect's
-	// (never a hand-rolled literal); no ?types= server-side filter —
-	// the tracker never filtered on V1, so it filters on neither.
-	streamPath := (&opencode.Dialect{}).EventStreamPath()
-	if client.serverGenerationV2() {
-		streamPath = (&opencode.DialectV2{}).EventStreamPath()
-	}
+	// The SSE subscribe route (#2238, the 2.4.5 port): GET /api/event
+	// (spike §2 — frames are data: {json} only; processEvent normalizes
+	// the payload envelope). Route knowledge is the seam dialect's
+	// (never a hand-rolled literal); no ?types= server-side filter.
+	streamPath := (&opencode.DialectV2{}).EventStreamPath()
 	req, err := http.NewRequestWithContext(connCtx, "GET", getAgentAddr()+streamPath, nil)
 	if err != nil {
 		return err
@@ -851,19 +843,12 @@ var registryFetchBudget = 2 * time.Second
 // that finished its turn cannot stay phantom-busy indefinitely.
 const registryStalenessGrace = 60 * time.Second
 
-// fetchLiveTurnRegistry is the status bridge's fetch — the ONE
-// generation dispatch on the client's CONSTRUCTION-time pin (#2238):
-// the V1 wire stays GET /session/status byte-identically (the
-// five-value registry); a 2.x-pinned client reads the ACTIVE MAP
-// (GET /api/session/active, presence-only) rendered into the same
-// map[string]string registry shape, so every registry consumer
-// (the #1672 busy floor, the settle gates) judges one vocabulary.
-// Never a wire probe: the pin was set at construction.
+// fetchLiveTurnRegistry is the status bridge's fetch (#2238): the
+// ACTIVE MAP (GET /api/session/active, presence-only) rendered into the
+// map[string]string registry shape, so every registry consumer (the
+// #1672 busy floor, the settle gates) judges one vocabulary.
 func fetchLiveTurnRegistry(ctx context.Context, client *OpenCodeClient) (map[string]string, error) {
-	if client.serverGenerationV2() {
-		return client.GetSessionActiveMap(ctx)
-	}
-	return client.GetSessionStatuses(ctx)
+	return client.GetSessionActiveMap(ctx)
 }
 
 // refreshRegistryLocked fetches the harness live-turn registry with its

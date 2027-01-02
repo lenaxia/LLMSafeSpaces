@@ -5,7 +5,6 @@ package agent
 
 import (
 	"context"
-	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -84,10 +83,9 @@ type Adapter interface {
 	//
 	// DEPRECATED on the opencode 1.18.x floor (#755, CLOSED SEV1): the
 	// V2 queue route this rides is DEAD there — every call 404s (#1959
-	// root cause). Deliver via Send (V1) instead. Remaining callers:
-	// the OPENCODE_V2_DELIVERY outbox regime (proxy_lifecycle.go,
-	// opencode ≥ 1.18.15 only) and the systemnotices pass-through. Do
-	// not add new callers.
+	// root cause). Deliver via Send instead. Remaining callers: the pi
+	// turn resume (cmd/workspace-agentd) and the systemnotices
+	// pass-through. Do not add new callers.
 	SendAsync(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (messageID string, err error)
 
 	// Abort stops any in-flight work on the session. The abort is
@@ -132,25 +130,6 @@ type Adapter interface {
 	// not this seam's). A session carrying no model answers (nil, nil)
 	// — honest absence, never a fabricated ref.
 	SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error)
-
-	// VerifyDelivery reports whether a user message whose text equals
-	// `text` was persisted in the agent's transcript at or after
-	// `since`. delivered=true proves the agent holds it;
-	// definitive=true with delivered=false proves absence (a re-send
-	// cannot duplicate); both false means inconclusive — recheck, never
-	// re-send. This is the #987 ambiguity oracle and the #1119
-	// promotion oracle.
-	//
-	// Promoted from a handlers-local type assertion to the interface by
-	// the 2026-08-29 incident: production adapters are WRAPPED
-	// (systemnotices.Wrap embeds this interface), and the handlers'
-	// deliveryVerifier assertion silently failed against the wrapper —
-	// every verification returned inconclusive without touching the
-	// network, breaking all V2 delivery. The wrapper was the "second
-	// consumer" the old comment said would fund this promotion.
-	// Adapters without transcript verification return the inconclusive
-	// shape (false, false, nil).
-	VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (delivered, definitive bool, err error)
 
 	// GetHistory returns the session transcript in platform shape.
 	// The adapter drops agent-specific parts (e.g. opencode's patch

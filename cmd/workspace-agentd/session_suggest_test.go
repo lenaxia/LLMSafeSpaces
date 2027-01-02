@@ -177,32 +177,36 @@ func withIncidentAgent(t *testing.T) {
 			return
 		}
 		path := r.URL.Path
-		if r.Method == http.MethodGet && path == "/session" {
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"id": incidentID, "title": "Worker: #1648 mobile viewport fix", "agent": "build", "version": "1.18.15"},
-				{"id": otherID, "title": "Worker: #1646 SSE staleness fix", "agent": "build", "version": "1.18.15"},
-			})
+		if r.Method == http.MethodGet && path == "/api/session" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"id": incidentID, "title": "Worker: #1648 mobile viewport fix"},
+				{"id": otherID, "title": "Worker: #1646 SSE staleness fix"},
+			}, "cursor": map[string]any{"previous": nil, "next": nil}})
 			return
 		}
-		if r.Method == http.MethodGet && path == "/session/status" {
-			_, _ = w.Write([]byte(`{}`))
+		if r.Method == http.MethodGet && path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
-		if strings.HasPrefix(path, "/session/") {
-			id := strings.Split(strings.TrimPrefix(path, "/session/"), "/")[0]
+		if strings.HasPrefix(path, "/api/session/") {
+			id := strings.Split(strings.TrimPrefix(path, "/api/session/"), "/")[0]
 			if !known[id] {
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"name":"NotFoundError","data":{"message":"Session not found: ` + id + `"}}`))
+				_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"Session not found: ` + id + `"}`))
 				return
 			}
 			if r.Method == http.MethodGet && strings.HasSuffix(path, "/message") {
-				_, _ = w.Write([]byte(`[]`))
+				_, _ = w.Write([]byte(`{"data":[],"cursor":{"previous":null,"next":null}}`))
+				return
+			}
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"id": id, "title": "t"}})
 				return
 			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	withAgentServer(t, handler.ServeHTTP)
 }
@@ -321,7 +325,7 @@ func TestSessionSuggestClause_ListFailureStaysSilent(t *testing.T) {
 	var mu sync.Mutex
 	listCalls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session" {
+		if r.URL.Path == "/api/session" {
 			mu.Lock()
 			listCalls++
 			mu.Unlock()

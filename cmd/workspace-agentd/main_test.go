@@ -32,19 +32,10 @@ func TestListSessions_HappyPath(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, "opencode", user)
 		assert.Equal(t, "testpw", pass)
-		switch r.URL.Path {
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{
-				{ID: "ses_1"},
-				{ID: "ses_2"},
-			})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"id": "ses_1", "title": "My Chat"})
-		case "/session/ses_2":
-			json.NewEncoder(w).Encode(map[string]string{"id": "ses_2", "title": ""})
-		}
+		ocV2Fake{sessions: []ocV2FakeSession{
+			{id: "ses_1", rowTitle: "My Chat"},
+			{id: "ses_2"},
+		}}.handler()(w, r)
 	}))
 	defer server.Close()
 
@@ -64,9 +55,7 @@ func TestListSessions_HappyPath(t *testing.T) {
 }
 
 func TestListSessions_EmptyList(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode([]struct{}{})
-	}))
+	server := httptest.NewServer(ocV2Fake{}.handler())
 	defer server.Close()
 
 	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
@@ -111,18 +100,11 @@ func TestCachedState_CachesWithinTTL(t *testing.T) {
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
-		switch r.URL.Path {
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{{ID: "ses_1"}})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"id": "ses_1", "title": "cached"})
-		}
+		ocV2Fake{
+			connected: []string{"opencode"},
+			models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
+			sessions:  []ocV2FakeSession{{id: "ses_1", rowTitle: "cached"}},
+		}.handler()(w, r)
 	}))
 	defer server.Close()
 
@@ -152,24 +134,12 @@ func TestCachedState_CachesWithinTTL(t *testing.T) {
 
 func TestStatuszEndpoint_IncludesSessionsAndDisk(t *testing.T) {
 	// Mock opencode server
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "1.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{
-				{ID: "ses_1"},
-			})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"id": "ses_1", "title": "Test Session"})
-		}
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{
+		version:   "1.0.0",
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
+		sessions:  []ocV2FakeSession{{id: "ses_1", rowTitle: "Test Session"}},
+	}.handler())
 	defer opencodeSrv.Close()
 
 	origAddr := getAgentAddr()
@@ -254,14 +224,7 @@ func TestStatuszEndpoint_ContextUsage_PerSessionContextUsed(t *testing.T) {
 }
 
 func TestStatuszEndpoint_ContextUsage_EmptySessions(t *testing.T) {
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"healthy": true, "version": "1.0.0",
-			"connected": []string{"opencode"},
-			"providers": []interface{}{},
-			"sessions":  []interface{}{},
-		})
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{version: "1.0.0", connected: []string{"opencode"}}.handler())
 	defer opencodeSrv.Close()
 
 	client, cache, tracker := newStatuszTestFixture(t, opencodeSrv)
@@ -282,27 +245,12 @@ func TestStatuszEndpoint_ContextUsage_EmptySessions(t *testing.T) {
 }
 
 func TestStatuszEndpoint_ContextUsage_ColdStart(t *testing.T) {
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "1.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID    string `json:"id"`
-				Model *struct {
-					ID string `json:"id"`
-				} `json:"model"`
-			}{{ID: "ses_1", Model: &struct {
-				ID string `json:"id"`
-			}{ID: "glm-5.1"}}})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"title": ""})
-		}
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{
+		version:   "1.0.0",
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
+		sessions:  []ocV2FakeSession{{id: "ses_1", model: "glm-5.1"}},
+	}.handler())
 	defer opencodeSrv.Close()
 
 	client, cache, tracker := newStatuszTestFixture(t, opencodeSrv)
@@ -320,22 +268,12 @@ func TestStatuszEndpoint_ContextUsage_ColdStart(t *testing.T) {
 }
 
 func TestStatuszEndpoint_OldFieldsUnchanged(t *testing.T) {
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "1.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{{ID: "ses_1"}})
-		case "/session/ses_1":
-			json.NewEncoder(w).Encode(map[string]string{"id": "ses_1", "title": "Test"})
-		}
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{
+		version:   "1.0.0",
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
+		sessions:  []ocV2FakeSession{{id: "ses_1", rowTitle: "Test"}},
+	}.handler())
 	defer opencodeSrv.Close()
 
 	origAddr := getAgentAddr()
@@ -368,44 +306,17 @@ func TestStatuszEndpoint_OldFieldsUnchanged(t *testing.T) {
 	}
 }
 
-// newOpenCodeTestServer creates a minimal opencode mock for statusz tests.
+// newOpenCodeTestServer creates a minimal opencode (2.x) mock for statusz tests.
 func newOpenCodeTestServer() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "1.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"providers": []map[string]interface{}{
-					{
-						"id": "opencode",
-						"models": map[string]interface{}{
-							"claude-sonnet-4-20250514": map[string]interface{}{
-								"id":    "claude-sonnet-4-20250514",
-								"limit": map[string]interface{}{"context": 200000},
-							},
-						},
-					},
-				},
-			})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID    string `json:"id"`
-				Model *struct {
-					ID string `json:"id"`
-				} `json:"model"`
-			}{
-				{ID: "ses_1", Model: &struct {
-					ID string `json:"id"`
-				}{ID: "claude-sonnet-4-20250514"}},
-				{ID: "ses_2"},
-			})
-		case "/session/ses_1", "/session/ses_2":
-			json.NewEncoder(w).Encode(map[string]string{"title": ""})
-		}
-	}))
+	return httptest.NewServer(ocV2Fake{
+		version:   "1.0.0",
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "claude-sonnet-4-20250514", context: 200000}},
+		sessions: []ocV2FakeSession{
+			{id: "ses_1", model: "claude-sonnet-4-20250514"},
+			{id: "ses_2"},
+		},
+	}.handler())
 }
 
 // newStatuszTestFixture sets up OpenCodeClient, providerCache, tracker, and agentAddr
@@ -425,39 +336,12 @@ func newStatuszTestFixture(t *testing.T, opencodeSrv *httptest.Server) (*OpenCod
 // so that any change to the production closure is automatically covered.
 
 func TestBuildStatuszHandler_ContextUsed_PerSession(t *testing.T) {
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "2.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"providers": []map[string]interface{}{
-					{
-						"id": "opencode",
-						"models": map[string]interface{}{
-							"big-pickle": map[string]interface{}{
-								"id":    "big-pickle",
-								"limit": map[string]interface{}{"context": 128000},
-							},
-						},
-					},
-				},
-			})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID    string `json:"id"`
-				Model *struct {
-					ID string `json:"id"`
-				} `json:"model"`
-			}{{ID: "ses_A", Model: &struct {
-				ID string `json:"id"`
-			}{ID: "big-pickle"}}})
-		case "/session/ses_A":
-			json.NewEncoder(w).Encode(map[string]string{"title": "integration test"})
-		}
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{
+		version:   "2.0.0",
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "big-pickle", context: 128000}},
+		sessions:  []ocV2FakeSession{{id: "ses_A", model: "big-pickle", rowTitle: "integration test"}},
+	}.handler())
 	defer opencodeSrv.Close()
 
 	origAddr := getAgentAddr()
@@ -491,22 +375,11 @@ func TestBuildStatuszHandler_ContextUsed_PerSession(t *testing.T) {
 }
 
 func TestBuildStatuszHandler_NoContextUsed_WhenTrackerEmpty(t *testing.T) {
-	opencodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/global/health":
-			json.NewEncoder(w).Encode(map[string]interface{}{"healthy": true, "version": "1.0.0"})
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string]interface{}{"providers": []interface{}{}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{{ID: "ses_cold"}})
-		case "/session/ses_cold":
-			json.NewEncoder(w).Encode(map[string]string{"title": "cold start"})
-		}
-	}))
+	opencodeSrv := httptest.NewServer(ocV2Fake{
+		version:   "1.0.0",
+		connected: []string{"opencode"},
+		sessions:  []ocV2FakeSession{{id: "ses_cold", rowTitle: "cold start"}},
+	}.handler())
 	defer opencodeSrv.Close()
 
 	origAddr := getAgentAddr()
@@ -676,20 +549,11 @@ func TestSessionStatusTracker_Prune(t *testing.T) {
 }
 
 func TestSessionStatusTracker_MergesIntoCachedState(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/provider":
-			json.NewEncoder(w).Encode(map[string][]string{"connected": {"opencode"}})
-		case "/config/providers":
-			json.NewEncoder(w).Encode(map[string][]struct{}{"providers": {{}}})
-		case "/session":
-			json.NewEncoder(w).Encode([]struct {
-				ID string `json:"id"`
-			}{{ID: "ses_1"}, {ID: "ses_2"}})
-		case "/session/ses_1", "/session/ses_2":
-			json.NewEncoder(w).Encode(map[string]string{"title": ""})
-		}
-	}))
+	server := httptest.NewServer(ocV2Fake{
+		connected: []string{"opencode"},
+		models:    []ocV2FakeModel{{providerID: "opencode", modelID: "m"}},
+		sessions:  []ocV2FakeSession{{id: "ses_1"}, {id: "ses_2"}},
+	}.handler())
 	defer server.Close()
 
 	origAddr := getAgentAddr()

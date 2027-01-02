@@ -36,8 +36,8 @@
 // §1.5 note): its registry-path cells type-skip NAMING the capability,
 // never silently untested; its declared-path cells run the universal
 // contract. The opencode leg's adapter rides the scripted harness's live
-// ask registry (the V1 /question + /permission lists the production
-// consult polls), so the REAL parse path produces every ask.
+// ask registry (the 2.x /api/form + /api/permission/request lists the
+// production consult polls), so the REAL parse path produces every ask.
 //
 // The world is the REAL board.Service over REAL PostgreSQL (the PG board
 // lane — the invariants under test ARE Postgres arbitration: server-side
@@ -148,8 +148,8 @@ func (r *piRegistry) adapter() agent.Adapter { return r.ad }
 
 // ocRegistry is the opencode leg's registry world: the REAL
 // opencode.Adapter over the adapter package's scripted harness, whose
-// ask registry arms the V1 /question + /permission lists the production
-// consult polls — the REAL parse path produces every ask.
+// ask registry arms the 2.x /api/form + /api/permission/request lists
+// the production consult polls — the REAL parse path produces every ask.
 type ocRegistry struct {
 	h  *opencode.ScriptedHarness
 	ad *opencode.Adapter
@@ -191,30 +191,33 @@ func jq(s string) string {
 	return string(b)
 }
 
-// ocQuestionWire renders one question ask as the V1 /question list entry
-// (the Dialect's ParseQuestionRequest shape: id + sessionID + the
-// questions array — the parse is the production path, the wire is its
-// input).
+// ocQuestionWire renders one question ask as the 2.x GET /api/form list
+// entry — a bare Form.Info (DialectV2.ParseQuestionListItem's shape: id
+// + sessionID + the fields array, the question on the field's
+// description and the header on its title, the tool reference under
+// metadata.tool {messageID, id} — the parse is the production path, the
+// wire is its input).
 func ocQuestionWire(a session.InputRequest) string {
-	tool := ""
+	meta := `{"kind":"question"`
 	if a.Tool != nil {
-		tool = `,"tool":{"messageID":` + jq(a.Tool.MessageID) + `,"callID":` + jq(a.Tool.CallID) + `}`
+		meta += `,"tool":{"messageID":` + jq(a.Tool.MessageID) + `,"id":` + jq(a.Tool.CallID) + `}`
 	}
-	custom := "true"
-	if !a.Custom {
-		custom = "false"
-	}
-	return `{"id":` + jq(a.ID) + `,"sessionID":` + jq(a.SessionID) + `,"questions":[{"question":` + jq(a.Question) +
-		`,"header":` + jq(a.Header) + `,"options":[` + ocOptionsWire(a.Options) + `],"multiple":` +
-		boolWire(a.Multiple) + `,"custom":` + custom + `}]` + tool + `}`
+	meta += `}`
+	return `{"id":` + jq(a.ID) + `,"sessionID":` + jq(a.SessionID) + `,"title":"Questions","metadata":` + meta +
+		`,"fields":[{"key":"q0","title":` + jq(a.Header) + `,"description":` + jq(a.Question) +
+		`,"type":"string","options":[` + ocOptionsWire(a.Options) + `],"multiple":` +
+		boolWire(a.Multiple) + `,"custom":` + boolWire(a.Custom) + `}]}`
 }
 
-// ocPermissionWire renders one permission ask as the V1 /permission list
-// entry (the Dialect's ParsePermissionRequest shape).
+// ocPermissionWire renders one permission ask as the 2.x GET
+// /api/permission/request list entry — a bare Permission.Request
+// (DialectV2.ParsePermissionListItem's shape: action ← permission,
+// resources ← patterns, save ← always, the tool reference under
+// source {type:"tool", messageID, id}).
 func ocPermissionWire(a session.InputRequest) string {
-	tool := ""
+	source := ""
 	if a.Tool != nil {
-		tool = `,"tool":{"messageID":` + jq(a.Tool.MessageID) + `,"callID":` + jq(a.Tool.CallID) + `}`
+		source = `,"source":{"type":"tool","messageID":` + jq(a.Tool.MessageID) + `,"id":` + jq(a.Tool.CallID) + `}`
 	}
 	pats := make([]string, 0, len(a.Patterns))
 	for _, p := range a.Patterns {
@@ -224,14 +227,14 @@ func ocPermissionWire(a session.InputRequest) string {
 	for _, a2 := range a.Always {
 		always = append(always, jq(a2))
 	}
-	return `{"id":` + jq(a.ID) + `,"sessionID":` + jq(a.SessionID) + `,"permission":` + jq(a.Permission) +
-		`,"patterns":[` + strings.Join(pats, ",") + `],"always":[` + strings.Join(always, ",") + `]` + tool + `}`
+	return `{"id":` + jq(a.ID) + `,"sessionID":` + jq(a.SessionID) + `,"action":` + jq(a.Permission) +
+		`,"resources":[` + strings.Join(pats, ",") + `],"save":[` + strings.Join(always, ",") + `]` + source + `}`
 }
 
 func ocOptionsWire(opts []session.InputOption) string {
 	parts := make([]string, 0, len(opts))
 	for _, o := range opts {
-		parts = append(parts, `{"label":`+jq(o.Label)+`,"description":`+jq(o.Description)+`}`)
+		parts = append(parts, `{"value":`+jq(o.Label)+`,"label":`+jq(o.Label)+`,"description":`+jq(o.Description)+`}`)
 	}
 	return strings.Join(parts, ",")
 }

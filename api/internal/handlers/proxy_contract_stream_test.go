@@ -34,34 +34,6 @@ type fakePodSource struct {
 func (f *fakePodSource) Frames() <-chan *abiv1.StreamFrame { return f.frames }
 func (f *fakePodSource) Err() error                        { return nil }
 
-func TestContractEvents_FlagOffIsTyped501(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	k8sMock := k8smocks.NewMockKubernetesClient()
-	llmMock := k8smocks.NewMockLLMSafespacesV1Interface()
-	wsMock := k8smocks.NewMockWorkspaceInterface()
-	k8sMock.On("LlmsafespacesV1").Return(llmMock, nil)
-	llmMock.On("Workspaces", "default").Return(wsMock)
-	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset())
-	handler, err := NewProxyHandler(k8sMock, &testLogger{}, "default", &http.Client{}, newLenientMockAdapter())
-	require.NoError(t, err)
-	// Flag off: the surface does not exist (D4).
-	handler.SetAgentdTerminus(false)
-
-	router := gin.New()
-	router.GET("/api/v1/workspaces/:id/contract-events", handler.ContractEvents)
-	srv := httptest.NewServer(router)
-	t.Cleanup(srv.Close)
-
-	res, err := http.Get(srv.URL + "/api/v1/workspaces/ws-1/contract-events")
-	require.NoError(t, err)
-	defer func() { _ = res.Body.Close() }()
-	body := make([]byte, 512)
-	n, _ := res.Body.Read(body)
-
-	require.Equal(t, http.StatusNotImplemented, res.StatusCode)
-	assert.Contains(t, string(body[:n]), "abi.contract_stream")
-}
-
 func TestContractEvents_SSEWireSnapshotFirst(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -73,7 +45,6 @@ func TestContractEvents_SSEWireSnapshotFirst(t *testing.T) {
 	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset())
 	handler, err := NewProxyHandler(k8sMock, &testLogger{}, "default", &http.Client{}, newLenientMockAdapter())
 	require.NoError(t, err)
-	handler.SetAgentdTerminus(true)
 
 	src := &fakePodSource{frames: make(chan *abiv1.StreamFrame, 4)}
 	handler.SetContractStreamManagerForTest(contractstream.NewManager(

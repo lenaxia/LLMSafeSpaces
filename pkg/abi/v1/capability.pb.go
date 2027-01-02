@@ -32,7 +32,7 @@ const (
 
 // Provenance is the 0054 provenance predicate relocated into the report
 // (M4): only PLATFORM_PINNED pods with the state-authority surface may arm
-// AGENTD_STATE_AUTHORITY; the wiring rejects the rest.
+// the agentd delivery terminus; the wiring rejects the rest.
 type Provenance int32
 
 const (

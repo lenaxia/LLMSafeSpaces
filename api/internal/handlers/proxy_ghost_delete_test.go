@@ -30,14 +30,21 @@ import (
 
 const ghostID = "ses_ghost0001"
 
-// v1NotFoundAdapter is the REAL opencode adapter against a harness
-// that 404s every route (V1 generation): its DeleteSession wraps
-// agent.ErrSessionNotFound.
-func v1NotFoundAdapter(t *testing.T) *opencode.Adapter {
+// v2NotFoundAdapter is the REAL opencode adapter against a 2.x harness
+// that answers the typed SessionNotFoundError on every session route:
+// its DeleteSession reads the miss as the idempotent already-gone
+// verdict (SessionDeleteV2, the #2176 rule).
+func v2NotFoundAdapter(t *testing.T) *opencode.Adapter {
 	t.Helper()
-	harness := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	harness := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not found: session"}`))
+		_, _ = w.Write([]byte(`{"_tag":"SessionNotFoundError","message":"session not found"}`))
 	}))
 	t.Cleanup(harness.Close)
 	host, portStr, ok := strings.Cut(strings.TrimPrefix(harness.URL, "http://"), ":")
@@ -72,16 +79,17 @@ func indexHas(idx *mockSessionIndex, workspaceID, sessionID string) bool {
 	return false
 }
 
-// Adapter regime: the definitive not-found in each of its producer
-// shapes → 204, both tombstones, the row gone, and the next reconcile
-// pass does not bring it back.
-func TestHardDeleteSession_GhostRow_AdapterRegime_TombstonesAndSucceeds(t *testing.T) {
+// The harness's definitive not-found in each of its producer shapes,
+// surfaced by agentd's actor as the connect not_found (the Act bridge
+// runs each through the handler's adapter) → 204, both tombstones, the
+// row gone, and the next reconcile pass does not bring it back.
+func TestHardDeleteSession_GhostRow_HarnessNotFound_TombstonesAndSucceeds(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		adapter func(t *testing.T) agent.Adapter
 	}{
-		{name: "v1 harness 404 (real adapter)", adapter: func(t *testing.T) agent.Adapter { return v1NotFoundAdapter(t) }},
-		{name: "2.x SessionNotFoundError", adapter: func(*testing.T) agent.Adapter {
+		{name: "2.x harness SessionNotFoundError (real adapter)", adapter: func(t *testing.T) agent.Adapter { return v2NotFoundAdapter(t) }},
+		{name: "typed SessionNotFoundError", adapter: func(*testing.T) agent.Adapter {
 			return &mockAdapter{deleteSessionFn: func(context.Context, string, string, string) error {
 				return &agent.SessionNotFoundError{Err: errors.New("DELETE /api/session/x (2.x) returned 404")}
 			}}
@@ -115,9 +123,9 @@ func TestHardDeleteSession_GhostRow_AdapterRegime_TombstonesAndSucceeds(t *testi
 	}
 }
 
-// Act regime: agentd's connect not_found is the same definitive verdict.
-func TestHardDeleteSession_GhostRow_ActRegime_TombstonesAndSucceeds(t *testing.T) {
-	env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: "not_found", failMessage: "session not found"})
+// agentd's connect not_found is the definitive verdict.
+func TestHardDeleteSession_GhostRow_ActNotFound_TombstonesAndSucceeds(t *testing.T) {
+	env := newSessionsActEnv(t, sessionsActOpts{fail: "not_found", failMessage: "session not found"})
 	idx := newMockSessionIndex()
 	idx.dropOnDelete = true
 	idx.seedRowCounted("ws-s1", ghostID, 40)
@@ -155,7 +163,7 @@ func TestHardDeleteSession_Indeterminate_FailsWithoutTombstone(t *testing.T) {
 	}
 	for _, code := range []string{"unavailable", "deadline_exceeded", "internal"} {
 		t.Run("act/"+code, func(t *testing.T) {
-			env := newSessionsActEnv(t, sessionsActOpts{terminus: true, fail: code})
+			env := newSessionsActEnv(t, sessionsActOpts{fail: code})
 			idx := newMockSessionIndex()
 			idx.dropOnDelete = true
 			idx.seedRowCounted("ws-s1", ghostID, 40)

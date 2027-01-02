@@ -112,12 +112,13 @@ func TestListPermissions_AdapterPath_ReturnsNormalizedEnvelope(t *testing.T) {
 	assert.Equal(t, "bash", got[0]["permission"])
 }
 
-func TestQuestionReply_AdapterPath_AnswerQuestionReceivesAnswers(t *testing.T) {
+func TestQuestionReply_ActReceivesAnswers(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	var gotID string
 	var gotAnswers [][]string
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("que_abc123"),
 		answerQuestionFn: func(_ context.Context, _, _, rid string, answers [][]string) error {
 			gotID, gotAnswers = rid, answers
 			return nil
@@ -129,12 +130,11 @@ func TestQuestionReply_AdapterPath_AnswerQuestionReceivesAnswers(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 
 	assert.Equal(t, "que_abc123", gotID)
-	require.Len(t, gotAnswers, 2)
-	assert.Equal(t, []string{"Go"}, gotAnswers[0])
-	assert.Equal(t, []string{"Yes", "No"}, gotAnswers[1])
+	require.Len(t, gotAnswers, 1, "Act carries the answer groups as one flattened optionIds list")
+	assert.Equal(t, []string{"Go", "Yes", "No"}, gotAnswers[0], "every answer group survives the flatten")
 }
 
-func TestQuestionReply_AdapterPath_EmptyAnswersRejected(t *testing.T) {
+func TestQuestionReply_EmptyAnswersRejected(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
@@ -150,11 +150,12 @@ func TestQuestionReply_AdapterPath_EmptyAnswersRejected(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "answers")
 }
 
-func TestQuestionReject_AdapterPath_RejectInputCalled(t *testing.T) {
+func TestQuestionReject_ActRejectCalled(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	var gotID string
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("que_abc123"),
 		rejectInputFn: func(_ context.Context, _, _, rid string) error {
 			gotID = rid
 			return nil
@@ -166,11 +167,12 @@ func TestQuestionReject_AdapterPath_RejectInputCalled(t *testing.T) {
 	assert.Equal(t, "que_abc123", gotID)
 }
 
-func TestPermissionReply_AdapterPath_ReplyPermissionReceivesDecision(t *testing.T) {
+func TestPermissionReply_ActReceivesDecision(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	var gotReply, gotMessage string
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("per_xyz789"),
 		replyPermissionFn: func(_ context.Context, _, _, _ string, reply, message string) error {
 			gotReply, gotMessage = reply, message
 			return nil
@@ -280,6 +282,7 @@ func TestQuestionReject_AdapterError_Returns502(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("que_abc123"),
 		rejectInputFn: func(_ context.Context, _, _, _ string) error {
 			return assert.AnError
 		},
@@ -293,6 +296,7 @@ func TestPermissionReply_AdapterError_Returns502(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("per_xyz789"),
 		replyPermissionFn: func(_ context.Context, _, _, _ string, _, _ string) error {
 			return assert.AnError
 		},
@@ -391,6 +395,7 @@ func TestQuestionReply_AdapterError_Returns502(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("que_abc123"),
 		answerQuestionFn: func(_ context.Context, _, _, _ string, _ [][]string) error {
 			return assert.AnError
 		},
@@ -407,6 +412,7 @@ func TestQuestionReply_2xx_MetersLLMRequest(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn:    livePending("que_abc123"),
 		answerQuestionFn: func(_ context.Context, _, _, _ string, _ [][]string) error { return nil },
 	}
 	ms := new(mocks.MockMeteringService)
@@ -425,6 +431,7 @@ func TestQuestionReject_2xx_MetersLLMRequest(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn: livePending("que_abc123"),
 		rejectInputFn: func(_ context.Context, _, _, _ string) error { return nil },
 	}
 	ms := new(mocks.MockMeteringService)
@@ -442,6 +449,7 @@ func TestPermissionReply_2xx_MetersLLMRequest(t *testing.T) {
 	env := newInputTestEnv(t)
 	env.setupWorkspacePodWithT(t, "ws-1", "10.0.0.1", "Active", "ws-1")
 	env.handler.adapter = &mockAdapter{
+		listPendingFn:     livePending("per_xyz789"),
 		replyPermissionFn: func(_ context.Context, _, _, _ string, _, _ string) error { return nil },
 	}
 	ms := new(mocks.MockMeteringService)

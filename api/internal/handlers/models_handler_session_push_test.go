@@ -38,10 +38,10 @@ func TestSetModel_LivePush_UpdatesExistingSessionModel(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
+			_, _ = w.Write([]byte(v2ModelCatalog(t, `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -120,10 +120,10 @@ func TestSetModel_LivePush_NilPusher_NoOp(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
+			_, _ = w.Write([]byte(v2ModelCatalog(t, `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -169,10 +169,10 @@ func TestSetModel_LivePush_ListSessionsError_StillSucceeds(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
+			_, _ = w.Write([]byte(v2ModelCatalog(t, `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -230,10 +230,10 @@ func TestSetModel_LivePush_SetSessionModelError_OtherSessionsStillPushed(t *test
 	}
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/provider":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/model":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/global/config":
+			_, _ = w.Write([]byte(v2ModelCatalog(t, `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{"global.anthropic.claude-opus-5-5":{"id":"global.anthropic.claude-opus-5-5","name":"Claude Opus 5.5"}}}]}`)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/experimental/config":
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)

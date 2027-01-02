@@ -67,7 +67,7 @@ The base image ([`runtimes/base/Dockerfile`](https://github.com/lenaxia/LLMSafeS
 
 | Binary | Version | Verification |
 |---|---|---|
-| **opencode** | NOT in the image (design 0053 S3) | Delivered as the `opencodeDelivery` digest-pinned image volume (`runtimes/opencode/Dockerfile`, pinned 1.18.15); the supervisor verifies its sha256 before spawn (exit 83/84). |
+| **opencode** | NOT in the image (design 0053 S3) | Delivered as the `opencodeDelivery` digest-pinned image volume (`runtimes/opencode/Dockerfile`, pinned 2.5.1); the supervisor verifies its sha256 before spawn (exit 83/84). |
 | **gh** (GitHub CLI) | 2.74.1 (pinned) | Downloaded over TLS; **checksum-verified** via `checksums.txt` (G9 partial fix). |
 | **AWS CLI v2** | 2.34.57 (pinned) | Full PGP verification (AWS CLI Team key). |
 | **mise** | 2026.5.15 (pinned) | `MISE_GITHUB_ATTESTATIONS=1` — verifies Sigstore-backed GitHub attestations on every tool install. |

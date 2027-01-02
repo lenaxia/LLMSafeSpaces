@@ -75,8 +75,7 @@ func serve245History(t *testing.T, fixture []byte) *httptest.Server {
 }
 
 // adapterFor245 wires an Adapter at the test server (the shared
-// adapter — the generation dispatch under test, not AdapterV2's
-// explicit store choice).
+// adapter — the generation dispatch under test).
 func adapterFor245(t *testing.T, srv *httptest.Server) *Adapter {
 	t.Helper()
 	hostPort := srv.URL[len("http://"):]

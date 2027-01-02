@@ -231,8 +231,7 @@ func assertSessionListShowsPhrase(t *testing.T, phrase, harnessID string) {
 	if err != nil {
 		t.Fatalf("session_list: %v", err)
 	}
-	var rows []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	rows := sessionListPageRows(t, out)
 	for _, row := range rows {
 		if id, _ := row["id"].(string); id == phrase || id == harnessID {
 			assert.Equal(t, phrase, id, "the spawned session must emit its ORIGINAL phrase as the id (row: %v)", row)

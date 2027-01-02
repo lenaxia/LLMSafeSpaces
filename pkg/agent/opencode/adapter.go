@@ -73,11 +73,6 @@ type Adapter struct {
 	port    int
 	differ  *filediff.Producer // nil on the API side; set by agentd-side construction
 	runtime *OpenCodeAgent     // delegates Type/ValidateCredentials/FormatProviderConfig
-	// verifyOnce lazily builds the dedicated delivery-verify HTTP
-	// client (#1119 follow-up 2): fresh connections per request and
-	// hard per-request bounds, immune to shared-pool wedges.
-	verifyOnce    sync.Once
-	verifyHTTPCli *http.Client
 	// capsCache holds positive capability classifications per workspace
 	// endpoint (see capabilities.go). sync.Map: written once per
 	// workspace endpoint, read on every model-ref send.
@@ -575,14 +570,9 @@ func (a *Adapter) SendAsync(ctx context.Context, userID, workspaceID, sessionID,
 	// the board bounce re-dispatch rode it and every bounce fell back
 	// to a fresh spawn (fixed: the board seams deliver via the V1 Send
 	// now; see api/internal/app/board_worker_comms.go). The LIVE
-	// delivery path is Send (V1 /session/:id/message). Remaining
-	// production callers, kept intentionally:
-	//   - api/internal/handlers/proxy_lifecycle.go — the
-	//     OPENCODE_V2_DELIVERY outbox regime, gated OFF by default and
-	//     requiring opencode ≥ 1.18.15 (where the V2 queue drains);
-	//   - pkg/agent/systemnotices — the pass-through wrapper, reachable
-	//     only through that regime.
-	// Do NOT add new callers on the 1.18.x floor.
+	// delivery path is Send (V1 /session/:id/message); the outbox
+	// delivers through the agentd ledger. The only remaining caller is
+	// the pkg/agent/systemnotices pass-through. Do NOT add new callers.
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return "", err
@@ -636,10 +626,8 @@ func (a *Adapter) Release(ctx context.Context, userID, workspaceID, sessionID st
 }
 
 // GetHistory returns the full message list, dispatched by the pod's
-// opencode generation: the V1 store on 1.x pods (the rollback state's
-// wire, unchanged), the V2 store on 2.x pods. AdapterV1/AdapterV2
-// remain the EXPLICIT store choices (the #1314 delivery/store
-// invariant) — the shared default follows the resolved generation.
+// opencode generation: the V1 store on 1.x pods, the V2 store on 2.x
+// pods.
 func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
@@ -735,17 +723,8 @@ func (a *Adapter) readCountPage(resp *http.Response, label string) (n int, next 
 	return len(msgs), resp.Header.Get("X-Next-Cursor"), nil
 }
 
-func (a *Adapter) getHistoryV1(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return a.historyFromV1Store(ctx, c, workspaceID, sessionID, limit)
-}
-
 // historyFromV1Store is the V1 store read on an already-resolved
-// client — the shared dispatch's 1.x arm and AdapterV1's explicit path
-// share this core so the wire is one code path (LEG 3: byte-identical
+// client — the shared dispatch's 1.x arm; one code path for the wire (LEG 3: byte-identical
 // to the pre-dispatch V1 posture — same routes, same order, the ONE
 // generation probe at the resolve).
 func (a *Adapter) historyFromV1Store(ctx context.Context, c *Client, workspaceID, sessionID string, limit int) ([]session.Message, error) {
@@ -862,17 +841,6 @@ func liveTurnStatus(s string) bool {
 	default:
 		return true
 	}
-}
-
-// getHistoryV2Store serves history from the V2 store (design 0052) on
-// a freshly resolved client — AdapterV2's explicit path. The shared
-// dispatch's 2.x arm shares the core (historyFromV2Store).
-func (a *Adapter) getHistoryV2Store(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return a.historyFromV2Store(ctx, c, workspaceID, sessionID, limit)
 }
 
 // historyFromV2Store is the V2 store read on an already-resolved

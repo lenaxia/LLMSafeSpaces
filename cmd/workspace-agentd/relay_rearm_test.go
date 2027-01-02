@@ -9,7 +9,7 @@ package main
 //	fault-injection e2e — catalog source down at T+0, up later → relay
 //	applied, no manual restart (no second startRelayInjector call)
 //	incident regression — the 2026-08-16 workspace 946a442f class
-//	(decode /provider: unexpected EOF → permanent unresolvable default)
+//	(1.x: decode /provider: unexpected EOF → permanent unresolvable default)
 //	now recovers within bounded backoff
 //	busy gate / deferred-kill gate — no attempt while sessions are busy
 //	or a deferred restart is outstanding; no stacked restarts
@@ -36,11 +36,13 @@ import (
 )
 
 // providerFaultServer is a fault-injectable stand-in for the opencode
-// /provider endpoint (the injector's catalog source). Modes:
+// 2.x catalog routes (the injector's catalog source). The fault lands on
+// GET /api/provider — the per-attempt probe, and what hits counts;
+// GET /api/model always answers the free-model catalog. Modes:
 //
 //	0 — HTTP 500 (the router/catalog-outage class)
-//	1 — truncated JSON body (the 2026-08-16 "decode /provider:
-//	    unexpected EOF" class, workspace 946a442f)
+//	1 — truncated JSON body (the 2026-08-16 decode-EOF class, workspace
+//	    946a442f; 1.x: "decode /provider: unexpected EOF")
 //	2 — healthy free-model catalog
 type providerFaultServer struct {
 	srv      *httptest.Server
@@ -59,7 +61,11 @@ const (
 func newProviderFaultServer(mode int32) *providerFaultServer {
 	p := &providerFaultServer{}
 	p.mode.Store(mode)
-	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/provider" {
+			serveRelayCatalog(w, r, []string{"opencode"}, relayFreeCatalog())
+			return
+		}
 		p.hits.Add(1)
 		cur := p.inFlight.Add(1)
 		for {
@@ -74,15 +80,9 @@ func newProviderFaultServer(mode int32) *providerFaultServer {
 			w.WriteHeader(http.StatusInternalServerError)
 		case providerModeTruncated:
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"connected":["open`)) // the EOF class
+			_, _ = w.Write([]byte(`{"data":[{"id":"open`)) // the EOF class
 		default:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
-				"connected": ["opencode"],
-				"all": [{"id":"opencode","models":{
-					"free-model":{"id":"free-model","name":"Free Model","cost":{"input":0,"output":0},"limit":{"context":100000,"output":10000}}
-				}}]
-			}`))
+			serveRelayCatalog(w, r, []string{"opencode"}, relayFreeCatalog())
 		}
 	}))
 	return p
@@ -203,7 +203,8 @@ func TestRelayRearm_BootFetchFailure_RearmsAndApplies(t *testing.T) {
 
 // TestRelayRearm_Incident20260816_Regression pins the 2026-08-16 incident
 // class (workspace 946a442f): a free-models fetch that dies with
-// `decode /provider: unexpected EOF` through the whole boot window
+// a decode EOF on GET /api/provider (1.x: `decode /provider: unexpected
+// EOF`) through the whole boot window
 // previously left the relay-only default model PERMANENTLY unresolvable
 // for the pod's lifetime. Now: bounded recovery — the re-arm loop keeps
 // retrying on the capped schedule and applies as soon as the catalog
@@ -709,7 +710,7 @@ func (w *cancelOnApplyWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 // TestRelayAttempt_CtxCanceledAfterAuthWrite_NoKill pins the second
 // shutdown-window guard: ctx dying between the config/auth writes and
 // the restart trigger must land canceled with NO kill. Driven
-// deterministically via a real healthy /provider server plus the
+// deterministically via a real healthy catalog server plus the
 // Apply-canceling writer wrapper — no transport race involved.
 func TestRelayAttempt_CtxCanceledAfterAuthWrite_NoKill(t *testing.T) {
 	withTestLogger(t)

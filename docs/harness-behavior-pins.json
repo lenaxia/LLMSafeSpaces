@@ -86,7 +86,7 @@
     {
       "id": "B8",
       "pins": [
-        { "path": "pkg/agent/opencode/verifydelivery_test.go", "lane": "battery-tier1", "selector": "TestVerifyDelivery", "note": "the paged history walk to the empty page (the delivery-oracle cursor walk) — the battery's opencode B8 leg gained it in #2480" },
+        { "path": "pkg/agent/opencode/adapter_v2_remaining_test.go", "lane": "battery-tier1", "selector": "TestAdapterV2Arms_GetHistory_Paged", "note": "the paged 2.x history walk until the body cursor exhausts (replaces the retired delivery-oracle cursor walk, tsk-obscure-recital-prosper)" },
         { "path": "pkg/agent/opencode/adapter_count_test.go", "lane": "battery-tier1", "selector": "TestAdapter_CountMessages", "note": "CountMessages-on-the-interface (the #1127 lesson)" },
         { "path": "api/internal/handlers/proxy_history_pagination_test.go", "lane": "battery-tier1", "selector": "TestGetHistory", "note": "the API history cursor-walk pins — battery leg added by #2480" },
         { "path": "api/internal/handlers/paginate_contract_history_test.go", "lane": "battery-tier1", "selector": "TestPaginateContractHistory", "note": "the contract-history paginator's explicit-end pins — same battery leg" }

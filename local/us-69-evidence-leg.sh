@@ -97,10 +97,10 @@ fi
 kill ${OC_PF_PID} 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
-# B. Authority-flip operational drill (#1218)
+# B. Outbox park operational drill (#1218)
 # ---------------------------------------------------------------------------
-ok "B. authority-flip operational drill"
-# API_BASE must NOT carry the /api/v1 prefix — authority-flip.sh's
+ok "B. outbox park operational drill"
+# API_BASE must NOT carry the /api/v1 prefix — outbox-park.sh's
 # admin_post paths already include it (first live run doubled it:
 # POST /api/v1/api/v1/admin/authority/park -> 404 -> "outbox unreachable").
 FLIP_ENV=(API_BASE="http://127.0.0.1:${PORTFWD_PORT}" ADMIN_TOKEN="${AUTH_TOKEN}")
@@ -108,8 +108,8 @@ FLIP_ENV=(API_BASE="http://127.0.0.1:${PORTFWD_PORT}" ADMIN_TOKEN="${AUTH_TOKEN}
 INFLIGHT=$(curl -sfm 15 -H "Authorization: Bearer ${AUTH_TOKEN}"     "http://127.0.0.1:${PORTFWD_PORT}/api/v1/admin/authority/inflight/${WS_ADMIT}" | jq -r '.inFlight')
 log_evidence "drain signal (ledger_in_flight on a live pod): ${INFLIGHT}"
 
-PARK_OUT=$(env "${FLIP_ENV[@]}" bash local/authority-flip.sh park "${WS_ADMIT}" "pool evidence drill" 2>&1 | tee -a "${EVIDENCE}")
-UNPARK_OUT=$(env "${FLIP_ENV[@]}" bash local/authority-flip.sh unpark "${WS_ADMIT}" 2>&1 | tee -a "${EVIDENCE}")
+PARK_OUT=$(env "${FLIP_ENV[@]}" bash local/outbox-park.sh park "${WS_ADMIT}" "pool evidence drill" 2>&1 | tee -a "${EVIDENCE}")
+UNPARK_OUT=$(env "${FLIP_ENV[@]}" bash local/outbox-park.sh unpark "${WS_ADMIT}" 2>&1 | tee -a "${EVIDENCE}")
 
 # The subcommands embed the JSON verdicts ({parked:N} / {unparked:N}).
 P_N=$(grep -oE '"parked":[0-9]+' <<<"${PARK_OUT}" | grep -oE '[0-9]+' || echo "?")

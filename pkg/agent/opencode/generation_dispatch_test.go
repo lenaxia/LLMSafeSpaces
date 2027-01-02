@@ -3,32 +3,24 @@
 
 package opencode
 
-// generation_dispatch_test.go — the resolve seam's generation-dispatch
-// pins (the opencode 2.x port lane, #2255's forward inventory: "needs
-// the generation pin wired into resolveWorkspaceClient"). The seam
-// under test is resolveWorkspaceClient itself — every client
-// resolution flows through it (WorkspaceClient.resolve,
-// agent_client.go:135; Adapter.resolve, adapter.go:146) — so these
-// pins drive the free function directly against the port's dual
-// dialect fixture (v245TestServer, client_245_test.go: gen2x=true
-// answers the live-observed 2.x JSON /api/info; gen2x=false answers
-// the live-observed 1.18.x HTML catch-all — the silent-200 trap).
+// generation_dispatch_test.go — the resolve seam's generation-gate
+// pins. The seam under test is resolveWorkspaceClient itself — every
+// client resolution flows through it (WorkspaceClient.resolve,
+// agent_client.go; Adapter.resolve, adapter.go) — so these pins drive
+// the free function directly against the dual-dialect fixture
+// (v245TestServer, client_245_test.go: gen2x=true answers the
+// live-observed 2.x JSON /api/info; gen2x=false answers the
+// live-observed 1.18.x HTML catch-all — the silent-200 trap).
 //
-// The dispatch contract under pin:
+// The gate contract under pin (opencode 1.x support was removed):
 //
-//   - a 1.x pod (HTML shell on /api/info) resolves the V1 client
-//     BYTE-IDENTICALLY to the pre-port construction — the 1.18.35
-//     rollback state keeps working untouched (LEG 3);
-//   - a 2.x pod (JSON {"version":…} on /api/info) resolves the V2
-//     route surface — the dual-stack arms (already on main from the
-//     port) take the /api/* routes;
+//   - a 2.x pod (JSON {"version":…} on /api/info) resolves a client
+//     built exactly as NewClient builds it — the probe never mutates it;
+//   - a 1.x pod (HTML shell on /api/info, a non-200 answer, a
+//     versionless body) is REFUSED with ErrUnsupportedGeneration;
 //   - an UNREADABLE generation (the transport refuses — no HTTP
 //     answer at all) REFUSES loudly: an error naming the workspace and
 //     the probe, never a guessed dialect (fail-closed);
-//   - a non-200 HTTP answer is the 1.x line, definitively — the port's
-//     own discipline (probeServerGeneration, sessionstate_wiring.go:
-//     "any other HTTP answer ⇒ the 1.x line, definitively"; the
-//     fakes' 404-on-unknown shape is exactly this class);
 //   - the probe is the ONE bounded /api/info read per resolution — no
 //     battery, and a hanging info route cannot hang the resolve.
 
@@ -86,29 +78,20 @@ func resolveAgainstFixture(t *testing.T, f *genDispatchFixture, hc *http.Client,
 	return resolveWorkspaceClient(context.Background(), ip, pw, f.port, hc, lg, "u-gen", "ws-gen")
 }
 
-// TestResolveWorkspaceClient_DispatchesByGeneration — THE dispatch pin
-// (born-red: the 2.x arm fails on the pre-change tree, where the seam
-// returns the V1 shape unconditionally). One fixture, two dialects:
-// the probe's verdict must select the route surface the resolved
-// client speaks — observable on the wire through a dual-stack seam
-// method (GetSessionStatuses: V1 GET /session/status vs the 2.x
-// presence map GET /api/session/active).
-func TestResolveWorkspaceClient_DispatchesByGeneration(t *testing.T) {
-	t.Run("1x pod keeps the V1 route surface", func(t *testing.T) {
+// TestResolveWorkspaceClient_GatesOnGeneration — THE gate pin. One
+// fixture, two dialects: a 2.x pod resolves a client whose calls land
+// on the /api/* route surface (observable on the wire through
+// GetSessionStatuses → the presence map GET /api/session/active); a
+// 1.x pod is refused with ErrUnsupportedGeneration and no client.
+func TestResolveWorkspaceClient_GatesOnGeneration(t *testing.T) {
+	t.Run("1x pod is refused", func(t *testing.T) {
 		f := newGenDispatchFixture(t, false)
-		f.ts.handlers["GET /session/status"] = func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ses_v1":{"type":"idle"}}`))
-		}
 		c, err := resolveAgainstFixture(t, f, nil, nil)
-		require.NoError(t, err, "the HTML-shell pod (1.18.35's live /api/info answer) must resolve")
-		require.False(t, c.isV2Server(context.Background()),
-			"the HTML catch-all is the 1.x verdict — the client must take V1 arms")
-		statuses, err := c.GetSessionStatuses(context.Background())
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"ses_v1": "idle"}, statuses)
-		assert.Equal(t, "/session/status", f.ts.lastPath,
-			"a 1.x pod's calls must keep the V1 routes (LEG 3 — the rollback state untouched)")
+		require.Error(t, err, "the HTML-shell pod (1.18.35's live /api/info answer) must be refused")
+		assert.Nil(t, c)
+		assert.ErrorIs(t, err, ErrUnsupportedGeneration)
+		assert.Contains(t, err.Error(), "ws-gen", "the refusal names the workspace")
+		assert.Equal(t, "/api/info", f.ts.lastPath, "the refusal costs only the probe — no V1 route is ever dialed")
 	})
 
 	t.Run("2x pod resolves the V2 route surface", func(t *testing.T) {
@@ -119,13 +102,11 @@ func TestResolveWorkspaceClient_DispatchesByGeneration(t *testing.T) {
 		}
 		c, err := resolveAgainstFixture(t, f, nil, nil)
 		require.NoError(t, err)
-		require.True(t, c.isV2Server(context.Background()),
-			"the JSON {\"version\":…} body is the 2.x verdict — the client must take the V2 arms")
 		statuses, err := c.GetSessionStatuses(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{"ses_v2": "running"}, statuses)
 		assert.Equal(t, "/api/session/active", f.ts.lastPath,
-			"a 2.x pod's calls must land on the /api/* route surface (the port's dual-stack arms)")
+			"a 2.x pod's calls must land on the /api/* route surface")
 	})
 }
 
@@ -139,8 +120,7 @@ func TestResolveWorkspaceClient_ProbeIsTheOneInfoRead(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/info" {
 			infoReads.Add(1)
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			writeV2Info(w)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -156,13 +136,13 @@ func TestResolveWorkspaceClient_ProbeIsTheOneInfoRead(t *testing.T) {
 	assert.Equal(t, int32(1), infoReads.Load(), "exactly ONE /api/info read per resolution")
 }
 
-// TestResolveWorkspaceClient_1xResolvesByteIdenticalToToday — the
-// rollback-state pin: against a 1.x pod the resolved client is
-// deep-equal to the pre-port construction (NewClient + the shared
-// http client), field for field. The probe must not mutate the client
-// on the 1.x verdict — no pin, no cache priming, nothing.
-func TestResolveWorkspaceClient_1xResolvesByteIdenticalToToday(t *testing.T) {
-	f := newGenDispatchFixture(t, false)
+// TestResolveWorkspaceClient_2xResolvesThePlainConstruction — against
+// a 2.x pod the resolved client is deep-equal to the plain
+// construction (NewClient + the shared http client), field for field.
+// The probe must not mutate the client — no pin, no cache priming,
+// nothing.
+func TestResolveWorkspaceClient_2xResolvesThePlainConstruction(t *testing.T) {
+	f := newGenDispatchFixture(t, true)
 	hc := newTunedHTTPClient()
 	lg := zap.NewNop()
 
@@ -171,7 +151,7 @@ func TestResolveWorkspaceClient_1xResolvesByteIdenticalToToday(t *testing.T) {
 
 	want := NewClient(fmt.Sprintf("http://%s:%d", f.host, f.port), "pw", lg, WithHTTPClient(hc))
 	if !reflect.DeepEqual(c, want) {
-		t.Fatalf("1.x resolution must be byte-identical to the pre-port construction:\n got %+v\nwant %+v", c, want)
+		t.Fatalf("2.x resolution must equal the plain construction:\n got %+v\nwant %+v", c, want)
 	}
 }
 
@@ -223,22 +203,32 @@ func TestResolveWorkspaceClient_HangingProbeRefusesWithinBound(t *testing.T) {
 		"the probe's own ceiling bounds the resolve even under a caller context with no deadline (took %v)", elapsed)
 }
 
-// TestResolveWorkspaceClient_Non200IsDefinitive1x — the port's own
-// discipline, held here as a pin: a real HTTP answer that is not the
-// 2.x info route is the 1.x line, DEFINITIVELY (never a refusal, never
-// a 2.x guess). The fakes' 404-on-unknown-path shape — the standard
-// fixture convention across the seam's suites — is exactly this
-// class, which is why the pre-existing suites resolve V1 against it.
-func TestResolveWorkspaceClient_Non200IsDefinitive1x(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound) // an answer, not the 2.x info route
-	}))
-	t.Cleanup(srv.Close)
-	host, port := hostPortOf(t, srv.URL)
+// TestResolveWorkspaceClient_Non2xAnswerIsRefused — a real HTTP
+// answer that is not the 2.x info route (a 404, a versionless JSON
+// body) is the 1.x line, DEFINITIVELY: refused with
+// ErrUnsupportedGeneration (never an unreadable-generation error, never
+// a 2.x guess).
+func TestResolveWorkspaceClient_Non2xAnswerIsRefused(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"404": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		},
+		"versionless JSON": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"opencode"}`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+			host, port := hostPortOf(t, srv.URL)
 
-	pw := func(_ context.Context, _ string) (string, error) { return "pw", nil }
-	ip := &stubIPResolver{ip: host}
-	c, err := resolveWorkspaceClient(context.Background(), ip, pw, port, nil, nil, "u-gen", "ws-404")
-	require.NoError(t, err, "a 404 answer is the definitive 1.x line, not a refusal")
-	require.False(t, c.isV2Server(context.Background()))
+			pw := func(_ context.Context, _ string) (string, error) { return "pw", nil }
+			ip := &stubIPResolver{ip: host}
+			c, err := resolveWorkspaceClient(context.Background(), ip, pw, port, nil, nil, "u-gen", "ws-404")
+			require.Error(t, err)
+			assert.Nil(t, c)
+			assert.ErrorIs(t, err, ErrUnsupportedGeneration, "a non-2.x answer is the refused 1.x line, not an unreadable generation")
+		})
+	}
 }
