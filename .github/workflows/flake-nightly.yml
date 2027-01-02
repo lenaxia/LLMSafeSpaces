@@ -108,7 +108,8 @@ jobs:
 
       # Same binaries as ci.yml's origin-plugin-pin: the Dockerfile pin
       # (production) and the frozen V1 floor for the #1722 leg.
-      - name: Fetch the opencode binary for this leg
+      - name: Resolve the opencode version for this leg
+        id: oc
         run: |
           set -euo pipefail
           pin="$(grep -oP 'ARG OPENCODE_VERSION=\K[0-9.]+' runtimes/opencode/Dockerfile | head -1)"
@@ -117,13 +118,36 @@ jobs:
             pin) version="${pin}" ;;
             v1) version="1.18.35" ;;
           esac
-          mkdir -p "$RUNNER_TEMP/opencode" && cd "$RUNNER_TEMP/opencode"
-          curl -fsSL --retry 5 \
-            "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" \
-            -o oc.tar.gz
-          tar -xzf oc.tar.gz opencode
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # The release asset comes through the API with the job token (gh
+      # release download), not an unauthenticated github.com download: the
+      # cells share one egress IP on the self-hosted runners. Cached per
+      # version, so most cells download nothing.
+      - name: Cache the opencode release asset
+        id: oc-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/opencode-dl
+          key: opencode-${{ steps.oc.outputs.version }}-linux-x64
+
+      - name: Fetch the opencode binary for this leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OC_VERSION: ${{ steps.oc.outputs.version }}
+          OC_CACHE_HIT: ${{ steps.oc-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/opencode-dl"
+          if [ "$OC_CACHE_HIT" != "true" ] || [ ! -s "$dl/opencode-linux-x64.tar.gz" ]; then
+            mkdir -p "$dl"
+            gh release download "v${OC_VERSION}" -R anomalyco/opencode \
+              -p opencode-linux-x64.tar.gz -D "$dl" --clobber
+          fi
+          mkdir -p "$RUNNER_TEMP/opencode"
+          tar -xzf "$dl/opencode-linux-x64.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
           echo "OPENCODE_BINARY=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
-          echo "OPENCODE_VERSION_USED=${version}" >> "$GITHUB_ENV"
+          echo "OPENCODE_VERSION_USED=${OC_VERSION}" >> "$GITHUB_ENV"
 
       # 2.x-only legs disarm at a 1.x Dockerfile pin, as in ci.yml.
       - name: Arm the leg

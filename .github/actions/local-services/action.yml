@@ -1,0 +1,43 @@
+# Postgres and Redis as plain processes of the runner user, in place of
+# `services:` containers. Works on GitHub-hosted ubuntu-24.04 (PostgreSQL 16
+# preinstalled; redis-server apt-installed on first use) and on the
+# home-cluster runners (both baked into the -home image, no Docker daemon,
+# no sudo). The data lives under $RUNNER_TEMP and dies with the job.
+name: local-services
+description: Start PostgreSQL 16 and/or redis-server on localhost without Docker
+inputs:
+  postgres:
+    description: Start PostgreSQL ('true'/'false')
+    default: "true"
+  postgres-port:
+    description: TCP port on localhost
+    default: "5432"
+  postgres-user:
+    description: The superuser role (the services image's POSTGRES_USER)
+    default: postgres
+  postgres-password:
+    description: Its password (scram-sha-256 over TCP)
+    default: postgres
+  postgres-db:
+    description: A database to create, owned by postgres-user ('' = none beyond the role's own)
+    default: ""
+  redis:
+    description: Start redis-server ('true'/'false')
+    default: "false"
+  redis-port:
+    description: TCP port on localhost
+    default: "6379"
+runs:
+  using: composite
+  steps:
+    - name: Start local services
+      shell: bash
+      env:
+        LS_POSTGRES: ${{ inputs.postgres }}
+        LS_PG_PORT: ${{ inputs.postgres-port }}
+        LS_PG_USER: ${{ inputs.postgres-user }}
+        LS_PG_PASSWORD: ${{ inputs.postgres-password }}
+        LS_PG_DB: ${{ inputs.postgres-db }}
+        LS_REDIS: ${{ inputs.redis }}
+        LS_REDIS_PORT: ${{ inputs.redis-port }}
+      run: bash "$GITHUB_ACTION_PATH/start.sh"

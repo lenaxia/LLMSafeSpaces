@@ -615,28 +615,24 @@ jobs:
   # testharness's own skip discipline against this job's service.
   board-generation-suite:
     name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
-    # Needs Docker (services/kind/buildx): always GitHub-hosted. The
-    # self-hosted runners are unprivileged pods with no Docker daemon
-    # (docs/ci/self-hosted-runners.md, TestSelfHosted_DockerJobsNeverRoutable).
+    # GitHub-hosted until the CI_RUNNER flip (then the large home set).
     runs-on: ubuntu-24.04
     needs: [changes]
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group' || needs.changes.outputs.docs_only != 'true'
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: llmsafespaces_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpass
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Postgres as a plain process (.github/actions/local-services), not a
+      # `services:` container: the same step works on the home runners,
+      # which have no Docker daemon. The job stays GitHub-hosted until the
+      # CI_RUNNER flip (docs/ci/self-hosted-runners.md).
+      - name: Postgres 16 on :5433
+        uses: ./.github/actions/local-services
+        with:
+          postgres-port: "5433"
+          postgres-user: postgres
+          postgres-password: testpass
+          postgres-db: llmsafespaces_test
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
