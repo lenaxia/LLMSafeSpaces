@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trigger gate scripts can message a session directly, with no LLM call**
+  (tsk-junior-henna-wounds B+C). A gate may return `{"proceed": false, "send":
+  {"to", "message"}}`. `to` is a session id or short name in the trigger's own
+  workspace, or `role:orchestrator` (resolved at delivery). The outcome is
+  recorded on the fire. A permanently gone destination (deleted session, gone
+  workspace) fails the fire and disables the trigger at once with a
+  `disabledReason` (migration 000079), shown by `trigger_list` and the Triggers
+  page. Temporary failures (`orchestrator_pending`, an indeterminate lookup,
+  delivery errors) keep the trigger enabled. Docs: gate-script-patterns Pattern 6.
+
 ### Security
 
 - **agentd logs every network-capable agent tool call** (tsk-leisure-cyclone-sings). The prod GuardDuty DNS findings of 2026-12-27 to 2026-12-30 (`169.254.169.254.nip.io` rebind probes, `manhwahub.to`) could not be traced to a session, because no tool-call network activity was logged anywhere.
@@ -21,16 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.44.85] - 2027-01-02
 
 ### Added
-
-- **Trigger gate scripts can message a session directly, with no LLM call**
-  (tsk-junior-henna-wounds B+C). A gate may return `{"proceed": false, "send":
-  {"to", "message"}}`. `to` is a session id or short name in the trigger's own
-  workspace, or `role:orchestrator` (resolved at delivery). The outcome is
-  recorded on the fire. A permanently gone destination (deleted session, gone
-  workspace) fails the fire and disables the trigger at once with a
-  `disabledReason` (migration 000079), shown by `trigger_list` and the Triggers
-  page. Temporary failures (`orchestrator_pending`, an indeterminate lookup,
-  delivery errors) keep the trigger enabled. Docs: gate-script-patterns Pattern 6.
 
 ### Changed
 
