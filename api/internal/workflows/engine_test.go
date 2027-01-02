@@ -55,6 +55,8 @@ type mockStore struct {
 	// envelope so the #1834 pin can assert the named cancel reason.
 	runErrCodes map[string]string
 	runErrMsgs  map[string]string
+	// staleRuns seeds FailStaleRunningRuns' next return (audit L4 pins).
+	staleRuns []*wf.WorkflowRunRow
 	// fireStatuses/fireResults capture UpdateTriggerFireResult writes
 	// (the #1834 audit-mirror assertion).
 	fireStatuses map[string]string
@@ -157,6 +159,28 @@ func (m *mockStore) UpdateWorkflowRunStatus(_ context.Context, runID, status str
 		m.runErrMsgs[runID] = string(errMsg)
 	}
 	return nil
+}
+
+// HeartbeatWorkflowRun / FailStaleRunningRuns: the audit-L4 lease. The
+// mock models no clock — heartbeats report the run alive while it is not
+// terminal, and the sweep recovers nothing unless staleRuns is seeded.
+func (m *mockStore) HeartbeatWorkflowRun(_ context.Context, runID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !types.IsTerminalRunStatus(m.statuses[runID]), nil
+}
+
+func (m *mockStore) FailStaleRunningRuns(_ context.Context, _ time.Duration, errMsg json.RawMessage) ([]*wf.WorkflowRunRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.staleRuns
+	m.staleRuns = nil
+	for _, r := range out {
+		m.statuses[r.ID] = types.RunStatusFailed
+		m.runErrCodes[r.ID] = types.RunErrorCodeAPIRestart
+		m.runErrMsgs[r.ID] = string(errMsg)
+	}
+	return out, nil
 }
 
 // GetTriggerByID serves the #1834 reconciler gate; store parity: a

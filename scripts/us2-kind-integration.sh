@@ -165,7 +165,11 @@ docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int
   -f cmd/workspace-agentd/Dockerfile -t "$REG/llmsafespaces/agentd:ci" .
 docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
   -f controller/Dockerfile -t "$REG/llmsafespaces/controller:ci" .
-docker build --network host --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
+# github_token secret: authenticates mise's GitHub API calls (shared CI
+# NAT egress exhausts the unauthenticated quota); empty/unset GITHUB_TOKEN
+# builds unauthenticated, as before. Never an ARG/ENV — secret mount only.
+docker build --network host --secret id=github_token,env=GITHUB_TOKEN \
+  --build-arg VERSION=ci --build-arg COMMIT_SHA=us2int \
   -f runtimes/base/Dockerfile -t "$REG/llmsafespaces/runtime-base:ci" .
 docker push "$REG/llmsafespaces/agentd:ci" >/dev/null
 docker push "$REG/llmsafespaces/controller:ci" >/dev/null

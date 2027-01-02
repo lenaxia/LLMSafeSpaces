@@ -2,6 +2,8 @@ package local
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -92,5 +94,89 @@ func TestRuntimeDockerfiles_ReleaseFetchesRetry(t *testing.T) {
 	// retries still trips above; silent shrinkage below six trips here.
 	if totalHits < 6 {
 		t.Fatalf("expected at least 6 pinned fetch sites across the runtime images, found %d", totalHits)
+	}
+}
+
+// dockerInstructions splits a Dockerfile into logical instructions:
+// backslash continuations joined, comment lines dropped.
+func dockerInstructions(doc string) []string {
+	var out []string
+	var cur strings.Builder
+	for _, ln := range strings.Split(doc, "\n") {
+		s := strings.TrimSpace(ln)
+		if strings.HasPrefix(s, "#") || (s == "" && cur.Len() == 0) {
+			continue
+		}
+		if strings.HasSuffix(s, "\\") {
+			cur.WriteString(strings.TrimSuffix(s, "\\") + " ")
+			continue
+		}
+		cur.WriteString(s)
+		out = append(out, cur.String())
+		cur.Reset()
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// TestRuntimeDockerfiles_GitHubTokenOnlyViaSecretMount: mise calls the
+// GitHub API (release lookup + attestation verification) and the
+// self-hosted runners' shared NAT egress exhausts the unauthenticated
+// 60/h quota, so CI hands the build the workflow GITHUB_TOKEN. It may
+// reach the build ONLY as the BuildKit secret `github_token`, mounted on
+// the mise step itself — an ARG or ENV would bake it into the image
+// config/history. The mount is required=false so local builds without the
+// secret stay unauthenticated, as before. The CI side (every build passes
+// the secret) is pinned by tests/ghaworkflows/mise_github_token_test.go.
+func TestRuntimeDockerfiles_GitHubTokenOnlyViaSecretMount(t *testing.T) {
+	const mount = "--mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false"
+	tokenRe := regexp.MustCompile(`(?i)token`)
+	files, err := filepath.Glob("../runtimes/*/Dockerfile*")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no runtime Dockerfiles found (%v)", err)
+	}
+	miseSteps := 0
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ins := range dockerInstructions(string(raw)) {
+			kw := strings.ToUpper(strings.SplitN(ins, " ", 2)[0])
+			switch kw {
+			case "ARG", "ENV", "LABEL":
+				if tokenRe.MatchString(ins) {
+					t.Errorf("%s: %s carries a token — it would persist in the image config/history; use the github_token secret mount: %s", f, kw, ins)
+				}
+			case "RUN":
+				usesMise := strings.Contains(ins, "mise install")
+				readsToken := strings.Contains(ins, "github_token") || strings.Contains(ins, "GITHUB_TOKEN")
+				if usesMise {
+					miseSteps++
+					if !strings.Contains(ins, mount) {
+						t.Errorf("%s: a `mise install` RUN lacks %s — mise's GitHub API calls go unauthenticated on shared-NAT runners: %.120s…", f, mount, ins)
+					}
+					// Attestation verification must stay on while authenticated.
+					if regexp.MustCompile(`MISE_[A-Z_]*GITHUB_ATTESTATIONS=(0|false)`).MatchString(ins) {
+						t.Errorf("%s: a `mise install` RUN disables GitHub attestation verification", f)
+					}
+				}
+				if readsToken && !strings.Contains(ins, mount) {
+					t.Errorf("%s: a RUN references the GitHub token without the github_token secret mount: %.120s…", f, ins)
+				}
+				// Shell tracing would print the token into the build log.
+				if readsToken && regexp.MustCompile(`set -[a-z]*x`).MatchString(ins) {
+					t.Errorf("%s: a RUN holding the GitHub token enables shell tracing (set -x) — the token would land in the build log", f)
+				}
+				if readsToken && regexp.MustCompile(`echo[^;&|]*(\$\{?(MISE_GITHUB_TOKEN|GITHUB_TOKEN)|/run/secrets/github_token)`).MatchString(ins) {
+					t.Errorf("%s: a RUN echoes the GitHub token into the build log", f)
+				}
+			}
+		}
+	}
+	if miseSteps == 0 {
+		t.Fatal("no `mise install` RUN found in runtimes/*/Dockerfile* — pin is vacuous, update it")
 	}
 }
