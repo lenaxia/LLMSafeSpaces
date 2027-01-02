@@ -1218,9 +1218,10 @@ networkPolicy:
   # through the Cilium DNS proxy, so Hubble records each query's name,
   # type, answers and the pod's labels (including the workspace id). It
   # never enables default-deny and allows every name. Cilium unions allow
-  # rules across policies, so each destination below is ALLOWED on port
-  # 53 even where another egress policy leaves it out; the defaults add
-  # none that the chart's egress posture does not already allow.
+  # rules across policies, so each destination is ALLOWED on port 53 even
+  # where another egress policy leaves it out; the defaults are exactly
+  # the resolvers the chart's egress NetworkPolicy allows (the workspace
+  # resolver; kube-dns only while workspaceDNS leaves it open).
   # Requires Cilium >= 1.15 (enableDefaultDeny) with Hubble.
   # The cluster side (Hubble exporter, log shipper, 30-day store,
   # admin-only access) is specified in docs/operator/dns-audit.md.
@@ -1229,19 +1230,17 @@ networkPolicy:
   dnsAudit:
     enabled: false
     # Also proxy (and so log) DNS sent straight to public resolvers
-    # (8.8.8.8 etc.): a port-53 rule to 0.0.0.0/0 minus
-    # blockedEgressCIDRs (never an internal destination).
-    #   auto   - render it only when the chart's egress NetworkPolicy
-    #            already allows that range on every port
-    #            (workspaceEgress.enabled, mode=public, 0.0.0.0/0 in
-    #            allowedEgressCIDRs), so it adds nothing. Not rendered
-    #            under mode=allowlist or with workspaceEgress disabled for
-    #            an operator CNP: direct public DNS is then not logged.
-    #   always - render it regardless. WIDENS a narrower egress policy
-    #            (mode=allowlist, an operator CNP) to public port 53,
-    #            re-opening direct DNS exfiltration. Only for clusters
-    #            with no other workspace egress policy.
-    #   never  - do not render it.
+    # (8.8.8.8 etc.): a port-53 rule to 0.0.0.0/0 minus the sandbox deny
+    # ranges (never an internal destination).
+    #   auto   - the default. No chart egress posture allows direct
+    #            public DNS (the public-mode internet rule skips 53 and
+    #            853; allowlist mode has no internet rule), so no rule is
+    #            rendered: direct public DNS is blocked, not logged.
+    #   never  - same, explicitly.
+    #   always - render it. WIDENS the egress posture to public port 53
+    #            (Cilium unions allows), re-opening direct DNS
+    #            exfiltration, unless networkPolicy.cilium.enabled's
+    #            egressDeny world:53 is on (deny wins).
     publicResolvers: auto
     # Internal resolvers a workspace pod may query directly, e.g. the VPC
     # resolver (VPC base + 2, 169.254.169.253/32). Empty by default:

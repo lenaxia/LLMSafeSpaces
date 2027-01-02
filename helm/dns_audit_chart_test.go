@@ -89,12 +89,46 @@ func TestDNSAudit_NetworkPolicyDisabled_NoPolicy(t *testing.T) {
 	assert.Empty(t, dnsAuditCNPs(t, "networkPolicy:\n  enabled: false\n  dnsAudit:\n    enabled: true\n"))
 }
 
+// dnsAuditRuleKinds classifies each egress rule of the rendered audit
+// CNP: "workspace-dns", "kube-dns", "public" (toCIDRSet) or "cidr".
+func dnsAuditRuleKinds(t *testing.T, cnp map[string]any) []string {
+	t.Helper()
+	var kinds []string
+	for _, r := range asList(t, asMap(t, cnp["spec"], "spec")["egress"], "egress") {
+		rule := asMap(t, r, "egress rule")
+		switch {
+		case rule["toEndpoints"] != nil:
+			ml := asMap(t, asMap(t, asList(t, rule["toEndpoints"], "toEndpoints")[0], "toEndpoints[0]")["matchLabels"], "matchLabels")
+			if ml["k8s:app.kubernetes.io/component"] == "workspace-dns" {
+				kinds = append(kinds, "workspace-dns")
+			} else {
+				kinds = append(kinds, "kube-dns")
+			}
+		case rule["toCIDRSet"] != nil:
+			kinds = append(kinds, "public")
+		case rule["toCIDR"] != nil:
+			kinds = append(kinds, "cidr")
+		default:
+			t.Fatalf("unexpected egress rule shape: %v", rule)
+		}
+	}
+	return kinds
+}
+
 // The policy must be visibility-only: it may never put a workspace pod
 // into default-deny (that would cut all non-DNS egress on a cluster with
 // no other egress policy), and every rule must be port 53 with the
 // allow-all DNS pattern (anything else is enforcement, not logging).
+// Rendered with every rule shape on so each one is checked.
 func TestDNSAudit_Enabled_VisibilityOnlyPolicy(t *testing.T) {
-	cnps := dnsAuditCNPs(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\n")
+	cnps := dnsAuditCNPs(t, `networkPolicy:
+  dnsAudit:
+    enabled: true
+    publicResolvers: always
+    resolverCIDRs: ["169.254.169.253/32"]
+workspaceDNS:
+  legacyClusterDNSEgress: true
+`)
 	require.Len(t, cnps, 1)
 	cnp := cnps[0]
 	assert.Equal(t, "cilium.io/v2", cnp["apiVersion"])
@@ -111,10 +145,8 @@ func TestDNSAudit_Enabled_VisibilityOnlyPolicy(t *testing.T) {
 	assert.NotContains(t, spec, "egressDeny")
 	assert.NotContains(t, spec, "ingressDeny")
 
-	egress := asList(t, spec["egress"], "egress")
-	require.Len(t, egress, 2, "default: cluster DNS + public resolvers")
-	var sawKubeDNS, sawPublic bool
-	for i, r := range egress {
+	assert.Equal(t, []string{"workspace-dns", "kube-dns", "public", "cidr"}, dnsAuditRuleKinds(t, cnp))
+	for i, r := range asList(t, spec["egress"], "egress") {
 		rule := asMap(t, r, "egress rule")
 		ports := asList(t, rule["toPorts"], "toPorts")
 		require.Len(t, ports, 1, "rule %d", i)
@@ -126,13 +158,8 @@ func TestDNSAudit_Enabled_VisibilityOnlyPolicy(t *testing.T) {
 		dns := asList(t, asMap(t, pr["rules"], "rules")["dns"], "rules.dns")
 		require.Len(t, dns, 1, "rule %d", i)
 		assert.Equal(t, "*", asMap(t, dns[0], "dns rule")["matchPattern"], "rule %d: log every name, filter none", i)
+		assert.NotContains(t, rule, "toEntities", "no entity-wide allow")
 
-		if eps, ok := rule["toEndpoints"]; ok {
-			ml := asMap(t, asMap(t, asList(t, eps, "toEndpoints")[0], "toEndpoints[0]")["matchLabels"], "matchLabels")
-			assert.Equal(t, "kube-system", ml["k8s:io.kubernetes.pod.namespace"])
-			assert.Equal(t, "kube-dns", ml["k8s:k8s-app"])
-			sawKubeDNS = true
-		}
 		if set, ok := rule["toCIDRSet"]; ok {
 			entry := asMap(t, asList(t, set, "toCIDRSet")[0], "toCIDRSet[0]")
 			assert.Equal(t, "0.0.0.0/0", entry["cidr"])
@@ -140,70 +167,84 @@ func TestDNSAudit_Enabled_VisibilityOnlyPolicy(t *testing.T) {
 			for _, e := range asList(t, entry["except"], "except") {
 				except = append(except, e.(string))
 			}
-			for _, internal := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"} {
+			for _, internal := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "0.0.0.0/8"} {
 				assert.Contains(t, except, internal, "the public-resolver rule must not add an internal destination")
 			}
-			sawPublic = true
 		}
-		assert.NotContains(t, rule, "toCIDR", "no internal resolver by default")
-		assert.NotContains(t, rule, "toEntities", "no entity-wide allow")
-	}
-	assert.True(t, sawKubeDNS, "cluster DNS rule missing")
-	assert.True(t, sawPublic, "public-resolver rule missing")
-}
-
-func TestDNSAudit_ResolverCIDRsAndPublicToggle(t *testing.T) {
-	cnps := dnsAuditCNPs(t, `networkPolicy:
-  dnsAudit:
-    enabled: true
-    publicResolvers: never
-    resolverCIDRs: ["169.254.169.253/32", "10.42.0.2/32"]
-`)
-	require.Len(t, cnps, 1)
-	egress := asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress")
-	require.Len(t, egress, 2, "cluster DNS + the listed resolvers; no public rule")
-	var cidrs []any
-	for _, r := range egress {
-		rule := asMap(t, r, "rule")
-		assert.NotContains(t, rule, "toCIDRSet")
 		if c, ok := rule["toCIDR"]; ok {
-			cidrs = asList(t, c, "toCIDR")
+			assert.Equal(t, []any{"169.254.169.253/32"}, c)
 		}
 	}
-	assert.Equal(t, []any{"169.254.169.253/32", "10.42.0.2/32"}, cidrs)
 }
 
-// publicResolvers=auto must never widen the egress posture: Cilium
-// unions allow rules, so a 0.0.0.0/0:53 rule re-opens direct public DNS
-// wherever a narrower egress policy (allowlist mode, or an operator CNP
-// with the chart NP disabled) leaves it out. It renders only where the
-// chart's public-mode NP already allows that range on every port.
-func TestDNSAudit_PublicResolvers_AutoNeverWidens(t *testing.T) {
-	hasPublic := func(t *testing.T, values string) bool {
-		t.Helper()
-		cnps := dnsAuditCNPs(t, values)
-		require.Len(t, cnps, 1)
-		for _, r := range asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress") {
-			if _, ok := asMap(t, r, "rule")["toCIDRSet"]; ok {
-				return true
-			}
-		}
-		return false
-	}
+// Cilium unions allow rules across policies, so every destination in the
+// audit CNP is ALLOWED on 53 even where the egress policy leaves it out.
+// The default rules must therefore be exactly the resolvers the chart's
+// egress NetworkPolicy already allows on 53: the workspace resolver, and
+// kube-dns only while it is open. Public resolvers and resolverCIDRs
+// widen and are opt-in ("always" / a listed CIDR).
+func TestDNSAudit_RulesMirrorTheEgressPosture(t *testing.T) {
+	const on = "networkPolicy:\n  dnsAudit:\n    enabled: true\n"
 	cases := []struct {
 		name, values string
-		want         bool
+		want         []string
 	}{
-		{"default public mode already allows it", "networkPolicy:\n  dnsAudit:\n    enabled: true\n", true},
-		{"allowlist mode", "networkPolicy:\n  workspaceEgress:\n    mode: allowlist\n  dnsAudit:\n    enabled: true\n", false},
-		{"chart egress NP disabled for an operator CNP", "networkPolicy:\n  workspaceEgress:\n    enabled: false\n  dnsAudit:\n    enabled: true\n", false},
-		{"public mode narrowed below 0.0.0.0/0", "networkPolicy:\n  allowedEgressCIDRs: [\"203.0.113.0/24\"]\n  dnsAudit:\n    enabled: true\n", false},
-		{"always overrides allowlist", "networkPolicy:\n  workspaceEgress:\n    mode: allowlist\n  dnsAudit:\n    enabled: true\n    publicResolvers: always\n", true},
-		{"never in public mode", "networkPolicy:\n  dnsAudit:\n    enabled: true\n    publicResolvers: never\n", false},
+		{"default", on, []string{"workspace-dns"}},
+		{"legacy kube-dns lever", on + "workspaceDNS:\n  legacyClusterDNSEgress: true\n", []string{"workspace-dns", "kube-dns"}},
+		{"workspace resolver off", on + "workspaceDNS:\n  enabled: false\n", []string{"kube-dns"}},
+		{"allowlist mode", "networkPolicy:\n  workspaceEgress:\n    mode: allowlist\n  dnsAudit:\n    enabled: true\n", []string{"workspace-dns"}},
+		{"chart egress NP off for the Cilium sandbox", "networkPolicy:\n  workspaceEgress:\n    enabled: false\n  cilium:\n    enabled: true\n  dnsAudit:\n    enabled: true\n", []string{"workspace-dns"}},
+		{"publicResolvers never", "networkPolicy:\n  dnsAudit:\n    enabled: true\n    publicResolvers: never\n", []string{"workspace-dns"}},
+		{"publicResolvers always", "networkPolicy:\n  dnsAudit:\n    enabled: true\n    publicResolvers: always\n", []string{"workspace-dns", "public"}},
+		{"resolverCIDRs", "networkPolicy:\n  dnsAudit:\n    enabled: true\n    resolverCIDRs: [\"10.42.0.2/32\"]\n", []string{"workspace-dns", "cidr"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, hasPublic(t, tc.values))
+			docs := helmTemplate(t, tc.values)
+			var cnp map[string]any
+			for _, d := range findByKind(docs, "CiliumNetworkPolicy") {
+				if strings.HasSuffix(metaName(d), "-workspace-dns-audit") {
+					cnp = d
+				}
+			}
+			require.NotNil(t, cnp)
+			kinds := dnsAuditRuleKinds(t, cnp)
+			assert.Equal(t, tc.want, kinds)
+
+			// Where the chart's egress NP renders, every in-cluster resolver
+			// rule of the audit CNP must match a port-53 rule of that NP.
+			var np map[string]any
+			for _, d := range findByKind(docs, "NetworkPolicy") {
+				if strings.HasSuffix(metaName(d), "-workspace-egress") {
+					np = d
+				}
+			}
+			if np == nil {
+				return
+			}
+			npDNS := map[string]bool{}
+			for _, r := range asList(t, asMap(t, np["spec"], "spec")["egress"], "np egress") {
+				rule := asMap(t, r, "np rule")
+				ports, _ := rule["ports"].([]any)
+				to, _ := rule["to"].([]any)
+				if len(ports) == 0 || len(to) == 0 || asMap(t, ports[0], "port")["port"] != float64(53) {
+					continue
+				}
+				peer := asMap(t, to[0], "peer")
+				if ps, ok := peer["podSelector"].(map[string]any); ok {
+					ml, _ := ps["matchLabels"].(map[string]any)
+					if ml["app.kubernetes.io/component"] == "workspace-dns" {
+						npDNS["workspace-dns"] = true
+					} else if ml["k8s-app"] == "kube-dns" {
+						npDNS["kube-dns"] = true
+					}
+				}
+			}
+			for _, k := range kinds {
+				if k == "workspace-dns" || k == "kube-dns" {
+					assert.True(t, npDNS[k], "audit CNP allows 53 to %s but the egress NP does not: the CNP would widen it", k)
+				}
+			}
 		})
 	}
 }
@@ -214,35 +255,36 @@ func TestDNSAudit_PublicResolvers_RejectsUnknownValue(t *testing.T) {
 	assert.Contains(t, err.Error(), `networkPolicy.dnsAudit.publicResolvers must be "auto", "always" or "never"`)
 }
 
-// With the chart's dedicated workspace resolver (workspaceDNS, the
-// sibling sandbox story) workspace pods stop querying kube-dns, so the
-// resolver needs its own L7 rule or every query goes unlogged.
+// Workspace pods query the chart's workspace resolver, so its rule must
+// select exactly the resolver's pods (the workspaceDNS selector labels in
+// the release namespace) or every query bypasses the proxy unlogged.
 func TestDNSAudit_WorkspaceResolverIsProxied(t *testing.T) {
-	sel := func(t *testing.T, values string) map[string]any {
-		t.Helper()
-		cnps := dnsAuditCNPs(t, values)
-		require.Len(t, cnps, 1)
-		for _, r := range asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress") {
-			eps, ok := asMap(t, r, "rule")["toEndpoints"]
-			if !ok {
-				continue
-			}
-			ml := asMap(t, asMap(t, asList(t, eps, "toEndpoints")[0], "toEndpoints[0]")["matchLabels"], "matchLabels")
-			if ml["k8s:app.kubernetes.io/component"] == "workspace-dns" {
-				return ml
-			}
-		}
-		return nil
-	}
-	assert.Nil(t, sel(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\nworkspaceDNS:\n  enabled: false\n"))
-	ml := sel(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\nworkspaceDNS:\n  enabled: true\n")
-	require.NotNil(t, ml, "workspace resolver rule missing")
+	cnps := dnsAuditCNPs(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\n")
+	require.Len(t, cnps, 1)
+	egress := asList(t, asMap(t, cnps[0]["spec"], "spec")["egress"], "egress")
+	require.NotEmpty(t, egress)
+	ml := asMap(t, asMap(t, asList(t, asMap(t, egress[0], "rule")["toEndpoints"], "toEndpoints")[0], "toEndpoints[0]")["matchLabels"], "matchLabels")
 	assert.Equal(t, map[string]any{
 		"k8s:io.kubernetes.pod.namespace": "test-ns",
 		"k8s:app.kubernetes.io/name":      "llmsafespaces",
 		"k8s:app.kubernetes.io/instance":  "test-release",
 		"k8s:app.kubernetes.io/component": "workspace-dns",
 	}, ml)
+
+	var dep map[string]any
+	for _, d := range findByKind(helmTemplate(t, "networkPolicy:\n  dnsAudit:\n    enabled: true\n"), "Deployment") {
+		if strings.HasSuffix(metaName(d), "-workspace-dns") {
+			dep = d
+		}
+	}
+	require.NotNil(t, dep, "workspace resolver Deployment not rendered")
+	podLabels := asMap(t, asMap(t, asMap(t, asMap(t, dep["spec"], "spec")["template"], "template")["metadata"], "metadata")["labels"], "labels")
+	for k, v := range ml {
+		if k == "k8s:io.kubernetes.pod.namespace" {
+			continue
+		}
+		assert.Equal(t, v, podLabels[strings.TrimPrefix(k, "k8s:")], "the rule's %s must match the resolver pods", k)
+	}
 }
 
 // The exporter writes only workspace DNS flows, for both directions, and

@@ -4,13 +4,11 @@
 {{- if not (has $publicMode (list "auto" "always" "never")) -}}
   {{- fail (printf "networkPolicy.dnsAudit.publicResolvers must be \"auto\", \"always\" or \"never\", got %q" $publicMode) -}}
 {{- end -}}
-{{- $egress := .Values.networkPolicy.workspaceEgress | default dict -}}
-{{- $egressEnabled := true -}}
-{{- if hasKey $egress "enabled" -}}{{- $egressEnabled = $egress.enabled -}}{{- end -}}
-{{- $egressMode := $egress.mode | default "public" -}}
-{{- $publicAlreadyAllowed := and $egressEnabled (eq $egressMode "public") (has "0.0.0.0/0" (.Values.networkPolicy.allowedEgressCIDRs | default list)) -}}
-{{- $renderPublic := or (eq $publicMode "always") (and (eq $publicMode "auto") $publicAlreadyAllowed) -}}
-{{- $wsDNS := .Values.workspaceDNS | default dict -}}
+{{- /* No chart egress posture allows port 53 straight to the internet
+       (the public-mode internet rule skips 53 and 853; allowlist mode has
+       no internet rule), so "auto" never renders the public rule. */ -}}
+{{- $renderPublic := eq $publicMode "always" -}}
+{{- $clusterDNSOpen := eq (include "llmsafespaces.workspaceDNS.clusterDNSOpen" .) "true" -}}
 {{- /*
 Workspace DNS audit (tsk-olive-teapot-generates): a VISIBILITY-ONLY
 CiliumNetworkPolicy. Cilium records a DNS query's name, type and answers
@@ -27,27 +25,22 @@ nothing else:
     filter. Name-based refusals (DNS-rebind names) belong to CoreDNS,
     not to a Cilium DNS rule: Cilium has no L7 deny, and allow rules
     union, so a "*" here would widen any narrower Cilium DNS rule.
-  - DNS destinations: the cluster DNS pods, public resolvers
-    (0.0.0.0/0 minus blockedEgressCIDRs, so no internal range is added)
-    and, opt-in, dnsAudit.resolverCIDRs (e.g. the VPC resolver).
-    Port 53 only, UDP and TCP.
+  - DNS destinations, port 53 only (UDP and TCP), mirroring the chart's
+    workspace egress NetworkPolicy DNS rules: the workspace resolver
+    (workspaceDNS.enabled), the cluster DNS pods only while
+    workspaceDNS.clusterDNSOpen (resolver off, or the
+    legacyClusterDNSEgress lever), and opt-in public resolvers
+    (0.0.0.0/0 minus the sandbox deny ranges) and dnsAudit.resolverCIDRs.
   - Cilium UNIONS allow rules across policies (NetworkPolicy + CNP), so
     any destination here is ALLOWED even if another egress policy leaves
-    it out. To keep this policy from widening the egress posture, the
-    public-resolver rule (dnsAudit.publicResolvers=auto, the default)
-    renders only when the chart's own egress NetworkPolicy already
-    allows 0.0.0.0/0 minus blockedEgressCIDRs on every port
-    (workspaceEgress enabled, mode=public, 0.0.0.0/0 in
-    allowedEgressCIDRs). Under mode=allowlist, or with workspaceEgress
-    disabled in favour of an operator CNP, it is NOT rendered, and
-    direct queries to public resolvers are not proxied (so not logged)
-    there. "always" renders it regardless and WIDENS a narrower egress
-    policy to public port 53; "never" drops it. resolverCIDRs is an
-    explicit operator opt-in and likewise widens.
-  - With the chart's dedicated workspace resolver (workspaceDNS.enabled)
-    workspace pods query it instead of kube-dns, so it gets its own
-    rule. It is an in-release platform endpoint every workspace egress
-    posture already allows on port 53.
+    it out. So the default rules name only resolvers the chart's egress
+    policy already allows on 53. The public-resolver rule
+    (dnsAudit.publicResolvers) renders only with "always": no chart
+    egress posture allows direct public DNS, so "auto" (the default)
+    and "never" leave it out, and "always" WIDENS the egress posture to
+    public port 53 unless the Cilium internal deny (egressDeny world:53,
+    networkPolicy.cilium.enabled) is on, which wins over it.
+    resolverCIDRs is an explicit operator opt-in and likewise widens.
 
 The flows reach durable storage through the Hubble exporter + the log
 shipper on the cluster side; see docs/operator/dns-audit.md for the
@@ -74,6 +67,22 @@ spec:
     egress: false
     ingress: false
   egress:
+    {{- if .Values.workspaceDNS.enabled }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- range $k, $v := (include "llmsafespaces.workspaceDNS.selectorLabels" . | fromYaml) }}
+            k8s:{{ $k }}: {{ $v | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- end }}
+    {{- if $clusterDNSOpen }}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Values.networkPolicy.dnsNamespace | quote }}
@@ -87,31 +96,14 @@ spec:
           rules:
             dns:
               - matchPattern: "*"
-    {{- if $wsDNS.enabled }}
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
-            {{- range $k, $v := (include "llmsafespaces.selectorLabels" . | fromYaml) }}
-            k8s:{{ $k }}: {{ $v | quote }}
-            {{- end }}
-            k8s:app.kubernetes.io/component: workspace-dns
-      toPorts:
-        - ports:
-            - port: "53"
-              protocol: ANY
-          rules:
-            dns:
-              - matchPattern: "*"
     {{- end }}
     {{- if $renderPublic }}
     - toCIDRSet:
         - cidr: 0.0.0.0/0
-          {{- with .Values.networkPolicy.blockedEgressCIDRs }}
+          {{- with (include "llmsafespaces.sandbox.denyV4" . | fromJsonArray) }}
           except:
             {{- range . }}
-            {{- if not (contains ":" .) }}
             - {{ . | quote }}
-            {{- end }}
             {{- end }}
           {{- end }}
       toPorts:
